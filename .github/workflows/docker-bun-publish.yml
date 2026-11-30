@@ -337,20 +337,38 @@ jobs:
 
           docker = Path("Dockerfile.bun")
           source = docker.read_text()
-          # Support both the reproducible upstream install and older release tags.
-          # Keep every upstream flag and the continuation (including the pinned Bun check).
+          # Current upstream builds the locked dependency tree with npm before
+          # copying it into the Bun builder. Preserve that verified install intact.
+          # Older release tags still use Bun; hoist only their known install command.
           install_variants = (
               "RUN bun install --frozen-lockfile --ignore-scripts --include=optional --quiet",
               "RUN bun install --include=optional --quiet",
           )
           matches = [command for command in install_variants if command in source]
-          if len(matches) != 1 or source.count(matches[0]) != 1:
-              raise SystemExit("Unexpected Bun dependency install; review upstream Dockerfile")
-          install = matches[0]
-          # Avoid build-only isolated store links in the standalone module tree.
-          source = source.replace(
-              install, install.replace("RUN bun install ", "RUN bun install --linker hoisted ", 1), 1
+          npm_install = "RUN npm ci --include=optional --no-audit --no-fund --ignore-scripts"
+          npm_contract = (
+              " AS node-deps\n",
+              "COPY package.json package-lock.json .npmrc ./",
+              npm_install,
+              "node scripts/ci/verify-ci-install.mjs",
+              "node scripts/ci/prepare-install-scripts.mjs --profile ci-bun-gates --verify",
+              "COPY --from=node-deps /app/ ./",
           )
+          if not matches and all(source.count(marker) == 1 for marker in npm_contract):
+              print("Bun builder: preserving upstream verified npm dependency installation")
+          elif (
+              len(matches) == 1
+              and source.count(matches[0]) == 1
+              and " AS node-deps\n" not in source
+              and "RUN npm ci " not in source
+          ):
+              install = matches[0]
+              # Avoid build-only isolated store links in the standalone module tree.
+              source = source.replace(
+                  install, install.replace("RUN bun install ", "RUN bun install --linker hoisted ", 1), 1
+              )
+          else:
+              raise SystemExit("Unexpected Bun dependency install; review upstream Dockerfile")
           anchor = "RUN bun run --quiet build\n"
           if source.count(anchor) != 1:
               raise SystemExit("Unexpected Bun builder")

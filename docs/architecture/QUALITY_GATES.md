@@ -193,7 +193,7 @@ The CI source of truth is `.github/workflows/ci.yml`.
 `.github/workflows/quality.yml` complements CI on main/release PRs, pushes to `main`,
 dispatch and merge groups. PRs use path-filtered fast checks. The permanently
 disabled duplicate build was removed; the real build/package/boot checks remain in CI.
-The unit suite and vitest run only in CI (`Unit Tests (N/8)` and `Vitest`).
+The unit suite and vitest run only in CI (`Unit Tests (N/16)` and `Vitest`).
 
 | Job                                              | Scope                                                                                                            | Blocking             |
 | ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- | -------------------- |
@@ -321,7 +321,7 @@ the `test-coverage` job (check "Coverage"), no longer "Quality Ratchet".
 
 #### Unit coverage: merged per shard
 
-Each `test-unit` shard folds its own raw V8 coverage, and `test-coverage` folds the eight
+Each `test-unit` shard folds its own raw V8 coverage, and `test-coverage` folds the 16
 results into the report that decides. On every event (a pull request, a push, an omni-queue
 candidate, `merge_group`, a dispatch):
 
@@ -331,10 +331,10 @@ candidate, `merge_group`, a dispatch):
   `coverage-partial-<attempt>-<shard>`. The partial carries the sealed raw manifest it was folded
   from (`pack-manifest.json`, byte for byte). A green shard uploads nothing else; a red shard
   still uploads its raw files as `failed-unit-coverage-<attempt>-<shard>`;
-- `test-coverage` picks the producer of each shard with `select-v8-coverage.mjs <receipt> 8
+- `test-coverage` picks the producer of each shard with `select-v8-coverage.mjs <receipt> 16
 partial` (the latest attempt of the shard, successful, with its packaging, merge and upload
   steps done: the rule the raw artifacts followed, under its own receipt policy
-  `v8-shard-partial-provenance-v1`), downloads those eight partials by artifact id, folds them
+  `v8-shard-partial-provenance-v1`), downloads those 16 partials by artifact id, folds them
   (`prepare-v8-coverage.mjs combine`) and renders the c8 report with the thresholds and the
   coverage ratchet above.
 
@@ -951,10 +951,10 @@ PRs rewrote `PROVIDER_REFERENCE.md`, 26–28 rewrote the README diagrams).
 **The guard.** `check:pr-derived-paths` (job `pr-test-policy`) fails a feature PR that touches a
 file of a family in `config/quality/derived-paths/`:
 
-| Family      | Files                                                                                                                                                                                                                    | Rewritten by                                                                                                                           |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `generated` | `docs/reference/derived-facts.json`; `docs/badges/docker-pulls.json`; `docs/reference/PROVIDER_REFERENCE.md`; the twelve generated README SVGs; `skills/*/references/**`; the `SKILL.md` files that have no custom block | `release:refresh-derived` (facts, docker-pulls), `gen:provider-reference`, `docs:readme-diagrams`, `generate-agent-skills.mjs --apply` |
-| `baselines` | `config/quality/e2e-timings.json`                                                                                                                                                                                        | `balance-e2e-shards.mjs --sync` (`syncE2eTimings()`)                                                                                   |
+| Family      | Files                                                                                                                                                                                                                                                       | Rewritten by                                                                                                                                                                             |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `generated` | `docs/reference/derived-facts.json`; `docs/reference/reach-facts.json`; `docs/badges/docker-pulls.json`; `docs/reference/PROVIDER_REFERENCE.md`; the twelve generated README SVGs; `skills/*/references/**`; the `SKILL.md` files that have no custom block | `release:refresh-derived` (facts, docker-pulls), `node scripts/release/reach-facts.mjs` (nightly), `gen:provider-reference`, `docs:readme-diagrams`, `generate-agent-skills.mjs --apply` |
+| `baselines` | `config/quality/e2e-timings.json`                                                                                                                                                                                                                           | `balance-e2e-shards.mjs --sync` (`syncE2eTimings()`)                                                                                                                                     |
 
 Writers (`release/v*`, `chore/derived-*`, and `chore/bank-ratchet-*` for baselines) are exempt; so is
 a PR that changes only one family plus its companions (for `generated`: the generator scripts, their
