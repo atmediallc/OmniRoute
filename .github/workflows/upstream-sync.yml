@@ -3,7 +3,7 @@ name: Upstream Sync (PR Only)
 on:
   workflow_dispatch:
   schedule:
-    - cron: '17 11 * * 1' # Monday 11:17 UTC
+    - cron: '17 11 * * *' # Daily 11:17 UTC
 
 permissions:
   contents: write
@@ -61,8 +61,8 @@ jobs:
 
           PR_ROWS="$(gh pr list --repo "$GITHUB_REPOSITORY" \
             --base "$TARGET_BRANCH" --state open --limit 100 \
-            --json number,headRefName,headRepositoryOwner \
-            --jq '.[] | select(.headRefName | startswith("sync/upstream-")) | select(.headRepositoryOwner.login == env.GITHUB_REPOSITORY_OWNER) | "\(.number)\t\(.headRefName)"')"
+            --json number,headRefName,headRepositoryOwner,isCrossRepository \
+            --jq '.[] | select(.headRefName | startswith("sync/upstream-")) | select(.isCrossRepository == false) | select(.headRepositoryOwner.login == env.GITHUB_REPOSITORY_OWNER) | "\(.number)\t\(.headRefName)"')"
           if [[ "$(printf '%s\n' "$PR_ROWS" | grep -c . || true)" -gt 1 ]]; then
             echo '::error::Multiple sync PRs found. Please resolve them manually.'
             exit 1
@@ -84,6 +84,15 @@ jobs:
             if ! git merge --no-ff --no-edit "$REF"; then
               echo "::error::Merge conflict with $REF. Nothing was pushed; manual resolution required."
               git status --short
+              {
+                echo "## Upstream sync blocked by conflicts"
+                echo "Conflicting paths:"
+                echo '```'
+                git diff --name-only --diff-filter=U
+                echo '```'
+                echo "Resolve on a fork-owned sync branch; never overwrite upstream or force-push."
+              } >> "$GITHUB_STEP_SUMMARY"
+              git merge --abort
               exit 1
             fi
           done
