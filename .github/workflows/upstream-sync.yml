@@ -82,6 +82,20 @@ jobs:
 
           for REF in "$BASE" "$UPSTREAM"; do
             if ! git merge --no-ff --no-edit "$REF"; then
+              # Only resolve the known upstream pricing conflict when the fork
+              # differs solely by its legacy Neon entries. Never discard other edits.
+              PRICING=src/shared/constants/pricing/oauth-subscriptions.ts
+              if [[ "$REF" == "$UPSTREAM" && "$(git diff --name-only --diff-filter=U)" == "$PRICING" ]]; then
+                git show ":2:$PRICING" > "$RUNNER_TEMP/pricing-ours.ts"
+                git show ":1:$PRICING" > "$RUNNER_TEMP/pricing-base.ts"
+                if diff -u "$RUNNER_TEMP/pricing-base.ts" <(sed '/GEMINI_4_NEON_PRICING/d' "$RUNNER_TEMP/pricing-ours.ts") >/dev/null; then
+                  git checkout --theirs -- "$PRICING"
+                  git add "$PRICING"
+                  git commit --no-edit
+                  echo 'Resolved legacy Neon pricing conflict using upstream catalog.' >> "$GITHUB_STEP_SUMMARY"
+                  continue
+                fi
+              fi
               echo "::error::Merge conflict with $REF. Nothing was pushed; manual resolution required."
               git status --short
               {
