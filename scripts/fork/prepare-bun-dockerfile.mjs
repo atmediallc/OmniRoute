@@ -31,7 +31,8 @@ export function prepareBunDockerfile(source) {
   const required = [
     /^FROM oven\/bun:\S+ AS base$/m,
     /^FROM cgr\.dev\/chainguard\/wolfi-base:\S+@sha256:[a-f0-9]{64} AS runtime-os$/m,
-    /^RUN apk add --no-cache libsecret libstdc\+\+ ca-certificates-bundle tzdata \\/m,
+    // Wolfi installs these packages either directly or after upstream's apk upgrade.
+    /^(?:RUN |  && )apk add --no-cache libsecret libstdc\+\+ ca-certificates-bundle tzdata \\/m,
     /^COPY --from=base \/usr\/local\/bin\/bun \/usr\/local\/bin\/bun$/m,
     /^COPY --from=builder \/opt\/playwright \/opt\/playwright$/m,
     /cp -RL node_modules\/playwright node_modules\/playwright-core \/opt\/playwright\/node_modules\//,
