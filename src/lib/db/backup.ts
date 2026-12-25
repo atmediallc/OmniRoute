@@ -16,6 +16,7 @@ import {
   DATA_DIR,
 } from "./core";
 import { listBackupIds, resolveBackupFile, verifyContentAddressedSnapshot } from "./backupPaths";
+import { waitForDbFileUsers } from "./dbFileUsers";
 import { chmodQuiet, DB_SECRET_DIR_MODE, DB_SECRET_FILE_MODE } from "./filePermissions";
 import { resetAllDbModuleState } from "./stateReset";
 import {
@@ -737,6 +738,10 @@ async function restoreDbBackupFromDisk(backupId: string, options: RestoreDbBacku
     );
   }
 
+  // The swap waits for other readers too. Wait here first: requests are still served meanwhile, and
+  // what they write must be in the safety copy.
+  await waitForDbFileUsers();
+
   // Force pre-restore backup (bypass throttle) and await so the DB is not closed while backup runs.
   // This copy is mandatory, not routine: DISABLE_SQLITE_AUTO_BACKUP and the dashboard toggle
   // switch off routine backups only, and must not remove the restore safety net.
@@ -753,8 +758,9 @@ async function restoreDbBackupFromDisk(backupId: string, options: RestoreDbBacku
       );
       try {
         stampKeyFingerprint(); // the copy below carries the running key's fingerprint
-        const dbForBackup = getDbInstance();
-        await dbForBackup.backup(preBackupPath);
+        // Copy to a temp name and publish by rename: a failed or killed copy must not leave a
+        // partial `db_*_pre-restore.sqlite` that the backup list and the restore treat as whole.
+        await writeBackupFile(preBackupPath);
       } catch (e: unknown) {
         // The restore stops here, before any live data is touched. Say which step failed.
         const message = e instanceof Error ? e.message : String(e);
@@ -796,40 +802,6 @@ async function restoreDbBackupFromDisk(backupId: string, options: RestoreDbBacku
 }
 
 // ──────────────── Export-All helpers (for /api/db-backups/exportAll) ────────────────
-
-export const SCRUBBED_SYSTEM_API_KEY_MARKER = "scrubbed-system-key:";
-
-/** Remove system API key secrets from a staged download before publishing it. */
-export async function scrubSystemApiKeySecretsInCopy(filePath: string): Promise<void> {
-  const { openDatabaseAsync } = await import("./adapters/driverFactory");
-  const db = await openDatabaseAsync(filePath, { fileMustExist: true });
-  const persistedCopy = db.driver === "sql.js" ? `${filePath}.scrubbed` : null;
-  try {
-    const journalMode = db.pragma("journal_mode = DELETE", { simple: true });
-    if (journalMode !== "delete" && !(persistedCopy && journalMode === "memory")) {
-      throw new Error("Could not disable WAL on the database export copy");
-    }
-    db.pragma("secure_delete = ON");
-
-    // The row-specific marker satisfies UNIQUE(key). Keeping the original key_hash
-    // makes the marker unusable as a credential, including after an import.
-    db.prepare("UPDATE api_keys SET key = ? || id, key_prefix = '' WHERE source = ?").run(
-      SCRUBBED_SYSTEM_API_KEY_MARKER,
-      SYSTEM_API_KEY_SOURCE
-    );
-    // Rebuild the file to discard stale bytes in freed pages and indexes.
-    db.exec("VACUUM");
-    // The WASM adapter's close is best-effort. Its backup propagates write errors.
-    if (persistedCopy) await db.backup(persistedCopy);
-  } finally {
-    db.close();
-  }
-
-  if (persistedCopy) fs.renameSync(persistedCopy, filePath);
-  if (["-wal", "-shm", "-journal"].some((suffix) => fs.existsSync(`${filePath}${suffix}`))) {
-    throw new Error("Database export copy has unexpected journal files");
-  }
-}
 
 export interface ExportAllRows {
   settings: Record<string, string>;
