@@ -18,6 +18,7 @@ import {
   buildDecisionMenu,
   describeDecisionMenu,
   extractDecisionUserText,
+  extractDecisionUserTurn,
 } from "../../../open-sse/services/decision/menu.ts";
 
 test("decider kinds and failure reasons are the documented closed sets", () => {
@@ -74,6 +75,97 @@ test("never sends the Claude top-level system prompt or tool results", () => {
     ],
   });
   assert.equal(text, "summarize the diff");
+});
+
+test("Claude tool-result continuations recover only the latest human instruction", () => {
+  const body = {
+    system: "SECRET SYSTEM",
+    messages: [
+      { role: "user", content: "old task" },
+      { role: "assistant", content: "old answer" },
+      { role: "user", content: [{ type: "text", text: "implement a cache" }] },
+      {
+        role: "assistant",
+        content: [{ type: "tool_use", id: "t1", name: "bash", input: { command: "SECRET" } }],
+      },
+      {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: "t1",
+            content: [{ type: "text", text: "SECRET TOOL OUTPUT" }],
+          },
+          { type: "tool_result", tool_use_id: "t2", content: "SECRET PARALLEL OUTPUT" },
+          { type: "text", text: " " },
+        ],
+      },
+      { role: "assistant", content: "intermediate response" },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "t3", content: "SECRET" }] },
+    ],
+  };
+  assert.deepEqual(extractDecisionUserTurn(body), {
+    state: "implement a cache",
+    source: "messages",
+    index: 2,
+    continuation: true,
+  });
+  assert.equal(extractDecisionUserText(body), "implement a cache");
+});
+
+test("new human text takes precedence over tool results; non-text new turns stop the scan", () => {
+  const history = [
+    { role: "user", content: "old task" },
+    { role: "user", content: [{ type: "tool_result", content: "SECRET" }] },
+  ];
+  const fresh = extractDecisionUserTurn({
+    messages: [
+      ...history,
+      {
+        role: "user",
+        content: [
+          { type: "tool_result", content: "SECRET" },
+          { type: "text", text: "new task" },
+        ],
+      },
+    ],
+  });
+  assert.equal(fresh?.state, "new task");
+  assert.equal(fresh?.continuation, false);
+  for (const content of [[{ type: "image", source: {} }], "   ", []]) {
+    assert.equal(
+      extractDecisionUserText({ messages: [...history, { role: "user", content }] }),
+      null
+    );
+  }
+  assert.equal(extractDecisionUserText({ messages: history.slice(1) }), null);
+});
+
+test("Chat Completions and Responses tool outputs mark a continuation without exposing output", () => {
+  assert.deepEqual(
+    extractDecisionUserTurn({
+      messages: [
+        { role: "user", content: "inspect tests" },
+        { role: "assistant", content: null, tool_calls: [{ id: "t1" }] },
+        { role: "tool", content: "SECRET", tool_call_id: "t1" },
+      ],
+    }),
+    { state: "inspect tests", source: "messages", index: 0, continuation: true }
+  );
+  assert.deepEqual(
+    extractDecisionUserTurn({
+      input: [
+        { type: "message", role: "user", content: [{ type: "input_text", text: "inspect" }] },
+        { type: "function_call", call_id: "c", arguments: "SECRET" },
+        { type: "function_call_output", call_id: "c", output: "SECRET" },
+      ],
+    }),
+    { state: "inspect", source: "input", index: 0, continuation: true }
+  );
+  assert.equal(
+    extractDecisionUserText({ input: [{ type: "function_call_output", output: "SECRET" }] }),
+    null
+  );
 });
 
 test("reads Responses `input` (string or message items) and ignores `instructions`", () => {

@@ -1142,13 +1142,21 @@ off, a `decision` combo reads no credential, makes no call and routes with `rule
 says `fallback (disabled)`. A stored key alone never turns it on. Combos without a decision
 block are not affected at all.
 
-**What leaves the box.** Only the text of the last user message (up to 8000 characters;
+**What leaves the box.** Only the latest human instruction (up to 8000 characters;
 chat/Claude `messages` or Responses `input`) and the menu of model ids with their
-descriptions. Never the system prompt, Responses `instructions`, tools, history, headers or
-account data. Network calls go through the provider outbound guard with no retries, no
+descriptions. Explicit tool-result continuations can refer back to that instruction;
+tool output, system prompts, Responses `instructions`, other history, headers and account
+data are never sent. Network calls go through the provider outbound guard with no retries, no
 redirects and a 64 KB response cap. The `combo-model` call is non-streaming, tool-free,
 `temperature: 0`, with a 256-token budget; a decision started inside a decision call is
 refused.
+
+For authenticated, tracked conversations, tool-result continuations reuse a successful
+model decision for up to 15 minutes when the task, combo configuration, menu and eligible
+targets match. Rules still select the connection. A new human instruction always asks
+again; a cold continuation with human text available asks normally. Untracked requests
+do not share a decision cache. The log marks cache hits with `task decision reused`.
+This is task-level continuity, independent of session-wide model pinning.
 
 **Failure behavior** is fail-open: any failure resolves to the `rules` decision, and the
 reason reads `decision(<decider>): fallback (<reason>)`, with `<reason>` one of

@@ -1,6 +1,6 @@
 /**
  * What a decider is shown: the menu of model ids, one description per entry, and the
- * bounded text of the last user message. Nothing else of the request leaves the process:
+ * bounded text of the latest human instruction. Nothing else of the request leaves the process:
  * no system prompt, tools, assistant turns, tool output, headers or account data.
  *
  * Menu and descriptions ported from #18555 (decisionModelStrategy.ts).
@@ -30,30 +30,105 @@ function readContentText(content: unknown): string | null {
   return text || null;
 }
 
-/** Text of the last `role: "user"` item of a messages / Responses input array. */
-function lastUserText(items: unknown): string | null {
+export interface DecisionUserTurn {
+  state: string;
+  source: "messages" | "input";
+  index: number;
+  continuation: boolean;
+}
+
+/** Anthropic encodes tool results as user-role messages. Never inspect their payloads. */
+function isToolResultOnly(content: unknown): boolean {
+  if (!Array.isArray(content)) return false;
+  let hasToolResult = false;
+  for (const part of content) {
+    const item = part as Part;
+    if (item?.type === "tool_result") {
+      hasToolResult = true;
+      continue;
+    }
+    if (
+      (item?.type === "text" || item?.type === "input_text") &&
+      typeof item.text === "string" &&
+      !item.text.trim()
+    ) {
+      continue;
+    }
+    return false;
+  }
+  return hasToolResult;
+}
+
+const RESPONSE_TOOL_OUTPUT_TYPES = new Set([
+  "function_call_output",
+  "custom_tool_call_output",
+  "computer_call_output",
+  "local_shell_call_output",
+  "shell_call_output",
+  "apply_patch_call_output",
+]);
+
+function lastUserTurn(
+  items: unknown,
+  source: DecisionUserTurn["source"]
+): DecisionUserTurn | null {
   if (!Array.isArray(items)) return null;
+  let continuation = false;
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index] as { role?: unknown; type?: unknown; content?: unknown } | null;
-    if (!item || item.role !== "user") continue;
+    if (!item) continue;
+    if (
+      item.role === "tool" ||
+      item.role === "function" ||
+      (source === "input" &&
+        typeof item.type === "string" &&
+        RESPONSE_TOOL_OUTPUT_TYPES.has(item.type))
+    ) {
+      continuation = true;
+      continue;
+    }
+    if (item.role !== "user") continue;
     if (item.type !== undefined && item.type !== "message") continue;
-    return readContentText(item.content);
+    if (isToolResultOnly(item.content)) {
+      continuation = true;
+      continue;
+    }
+    // A genuine new user message with no text (e.g. an image) is a boundary:
+    // do not silently route it according to an older, unrelated task.
+    const text = readContentText(item.content);
+    return text
+      ? { state: text.slice(0, MAX_DECISION_STATE_CHARS), source, index, continuation }
+      : null;
   }
   return null;
 }
 
 /**
- * Bounded text of the last user message: chat/Claude `messages`, else Responses `input`
- * (a string or message items). Claude's top-level `system` and Responses `instructions`
- * are never read. `null` when the request carries no user text.
+ * Bounded latest human instruction, skipping explicit tool-result continuations.
+ * Only top-level user text is read; never system/assistant messages or tool payloads.
+ * With no human text in the available history, keep the normal no_user_text fallback.
  */
-export function extractDecisionUserText(body: unknown): string | null {
+export function extractDecisionUserTurn(body: unknown): DecisionUserTurn | null {
   if (!body || typeof body !== "object") return null;
   const record = body as { messages?: unknown; input?: unknown };
-  const text =
-    lastUserText(record.messages) ??
-    (typeof record.input === "string" ? record.input.trim() || null : lastUserText(record.input));
-  return text ? text.slice(0, MAX_DECISION_STATE_CHARS) : null;
+  const fromMessages = lastUserTurn(record.messages, "messages");
+  if (fromMessages) return fromMessages;
+  if (typeof record.input === "string") {
+    const text = record.input.trim();
+    return text
+      ? {
+          state: text.slice(0, MAX_DECISION_STATE_CHARS),
+          source: "input",
+          index: 0,
+          continuation: false,
+        }
+      : null;
+  }
+  return lastUserTurn(record.input, "input");
+}
+
+export function extractDecisionUserText(body: unknown): string | null {
+  return extractDecisionUserTurn(body)?.state ?? null;
 }
 
 /** Unique pool models in pool order, capped at `MAX_DECISION_MENU_ITEMS`. */

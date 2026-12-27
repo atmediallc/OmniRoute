@@ -233,6 +233,138 @@ test("a one-model pool, a request without user text, or a nested decision never 
   assert.equal(spy.requests.length, 0);
 });
 
+const taskScope = { apiKeyId: "key-a", conversationId: "conv-a", comboId: "combo-a" };
+const firstTaskBody = { messages: [{ role: "user", content: "implement the cache" }] };
+const continuedTaskBody = {
+  messages: [
+    ...firstTaskBody.messages,
+    { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "bash" }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "SECRET" }] },
+  ],
+};
+
+function scopedTaskContext(
+  body: unknown,
+  scope = taskScope,
+  config: unknown = { decider: "systemone" }
+) {
+  const base = context(config, body);
+  return { ...base, decision: { ...base.decision, taskScope: scope } };
+}
+
+test("agentic tool continuations reuse the semantic choice but a new human task asks again", async () => {
+  const requests: DecisionChoiceRequest[] = [];
+  const strategy = new DecisionStrategyImpl({
+    fallback: rules,
+    isEnabled: () => true,
+    createDecider: () => async (request) => {
+      requests.push(request);
+      return picked(request.state === "implement the cache" ? "capable" : "cheap");
+    },
+  });
+  const first = await strategy.selectAsync(pool, scopedTaskContext(firstTaskBody));
+  assert.equal(first.model, "capable");
+  for (let i = 0; i < 2; i += 1) {
+    const result = await strategy.selectAsync(pool, scopedTaskContext(continuedTaskBody));
+    assert.equal(result.model, "capable");
+    assert.equal(result.connectionId, "b2");
+    assert.match(result.reason, /task decision reused/);
+  }
+  assert.equal(requests.length, 1);
+
+  const next = await strategy.selectAsync(
+    pool,
+    scopedTaskContext({
+      messages: [...continuedTaskBody.messages, { role: "user", content: "write a commit message" }],
+    })
+  );
+  assert.equal(next.model, "cheap");
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].state, "write a commit message");
+  assert.doesNotMatch(JSON.stringify(requests), /SECRET/);
+  // Even identical human text in a fresh user turn is a new decision.
+  await strategy.selectAsync(pool, scopedTaskContext(firstTaskBody));
+  assert.equal(requests.length, 3);
+});
+
+test("cold agentic continuations still classify the human task without transmitting tool output", async () => {
+  const spy = spyDecider(picked("capable"));
+  const strategy = new DecisionStrategyImpl({
+    fallback: rules,
+    isEnabled: () => true,
+    createDecider: spy.createDecider,
+  });
+  const result = await strategy.selectAsync(pool, scopedTaskContext(continuedTaskBody));
+  assert.equal(result.model, "capable");
+  assert.equal(spy.requests[0].state, "implement the cache");
+  assert.doesNotMatch(JSON.stringify(spy.requests[0]), /SECRET/);
+});
+
+test("task decisions are isolated by caller, conversation, combo, configuration and eligibility", async () => {
+  const spy = spyDecider(picked("capable"));
+  const strategy = new DecisionStrategyImpl({
+    fallback: rules,
+    isEnabled: () => true,
+    createDecider: spy.createDecider,
+  });
+  await strategy.selectAsync(pool, scopedTaskContext(firstTaskBody));
+  for (const scope of [
+    { ...taskScope, apiKeyId: "key-b" },
+    { ...taskScope, conversationId: "conv-b" },
+    { ...taskScope, comboId: "combo-b" },
+  ]) {
+    const result = await strategy.selectAsync(pool, scopedTaskContext(continuedTaskBody, scope));
+    assert.doesNotMatch(result.reason, /task decision reused/);
+  }
+  const changedConfig = await strategy.selectAsync(
+    pool,
+    scopedTaskContext(continuedTaskBody, taskScope, {
+      decider: "systemone",
+      descriptions: { capable: "changed description" },
+    })
+  );
+  assert.doesNotMatch(changedConfig.reason, /task decision reused/);
+  const changedPool = await strategy.selectAsync(pool.slice(0, 2), scopedTaskContext(continuedTaskBody));
+  assert.equal(changedPool.connectionId, "b1");
+  assert.doesNotMatch(changedPool.reason, /task decision reused/);
+  assert.equal(spy.requests.length, 6);
+
+  const otherPool = [pool[0], { ...pool[1], model: "other" }];
+  const unavailable = await strategy.selectAsync(otherPool, scopedTaskContext(continuedTaskBody));
+  assert.equal(unavailable.model, "other");
+  assert.match(unavailable.reason, /fallback \(out_of_menu\)/);
+});
+
+test("unscoped requests and rejected decisions never populate a reusable task choice", async () => {
+  const spy = spyDecider(picked("capable"));
+  const strategy = new DecisionStrategyImpl({
+    fallback: rules,
+    isEnabled: () => true,
+    createDecider: spy.createDecider,
+  });
+  for (let i = 0; i < 2; i += 1) {
+    const result = await strategy.selectAsync(
+      pool,
+      context({ decider: "systemone" }, continuedTaskBody)
+    );
+    assert.doesNotMatch(result.reason, /task decision reused/);
+  }
+  assert.equal(spy.requests.length, 2);
+
+  const rejected = spyDecider(picked("capable", 0.2));
+  const weakStrategy = new DecisionStrategyImpl({
+    fallback: rules,
+    isEnabled: () => true,
+    createDecider: rejected.createDecider,
+  });
+  const config = { decider: "systemone", minConfidence: 0.65 };
+  for (const body of [firstTaskBody, continuedTaskBody]) {
+    const result = await weakStrategy.selectAsync(pool, scopedTaskContext(body, taskScope, config));
+    assert.match(result.reason, /fallback \(low_confidence\)/);
+  }
+  assert.equal(rejected.requests.length, 2);
+});
+
 test("the sync select path never calls out", () => {
   const spy = spyDecider(picked("capable"));
   const strategy = new DecisionStrategyImpl({
