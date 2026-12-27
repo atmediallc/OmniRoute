@@ -16,11 +16,13 @@ export interface DecisionRuntime {
   /** The combo's `handleSingleModel` (for the `combo-model` decider). */
   dispatch?: HandleSingleModel;
   allCombos?: ComboCollectionLike;
+  /** Authenticated conversation scope for task decisions; absent means no reuse. */
+  taskScope?: { apiKeyId: string; conversationId: string; comboId: string };
 }
 
 export interface DecisionRoutingContext extends DecisionRuntime {
   config?: DecisionConfigResolution;
-  /** The client request body; only the last user text and its wire shape are read. */
+  /** The client request body; only human instruction text and its wire shape are read. */
   body?: Record<string, unknown>;
   apiKeyAllowedConnections?: string[] | null;
 }

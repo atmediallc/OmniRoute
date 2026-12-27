@@ -1418,6 +1418,7 @@ async function handleAdmittedChat(
     const perRequestAutoControls = resolveRequestAutoControls(request.headers);
     const relayOptions = {
       sessionId,
+      conversationId,
       occupancySessionKey: sessionAffinityKey,
       ...(affinityBindingPending
         ? {

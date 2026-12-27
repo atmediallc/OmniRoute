@@ -103,6 +103,7 @@ export interface ResolveAutoStrategyDeps {
     sessionId?: string | null;
     occupancySessionKey?: string | null;
     apiKeyId?: string | null;
+    conversationId?: string | null;
     /** Per-request X-OmniRoute-Mode value (#6024/#6025). */
     mode?: string | null;
     /** Per-request X-OmniRoute-Budget value in USD (#6023). */
@@ -665,7 +666,17 @@ export async function resolveAutoStrategyOrder(
             nadir: nadirConfig,
             decision: buildDecisionRoutingContext(
               decisionConfig,
-              deps.decisionRuntime,
+              {
+                ...deps.decisionRuntime,
+                taskScope:
+                  relayOptions?.apiKeyId && relayOptions.conversationId
+                    ? {
+                        apiKeyId: relayOptions.apiKeyId,
+                        conversationId: relayOptions.conversationId,
+                        comboId: combo.id || combo.name,
+                      }
+                    : undefined,
+              },
               body,
               deps.apiKeyAllowedConnections
             ),

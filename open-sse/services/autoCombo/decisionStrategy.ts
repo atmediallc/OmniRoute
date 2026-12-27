@@ -15,12 +15,16 @@
  * COMBO_DECISION_ROUTER_ENABLED (default off) gates every decider: while it is off no
  * decider is built, so no credential is read and nothing is fetched.
  */
+import { randomBytes } from "node:crypto";
 import { isRegisteredFeatureFlagEnabled } from "../../utils/registeredFeatureFlag.ts";
+import { lruMap } from "../../utils/lruMap.ts";
+import { opaqueTokenFingerprint } from "../../utils/opaqueTokenFingerprint.ts";
 import { createDeciderForConfig, type DecisionRoutingContext } from "../decision/factory.ts";
 import {
   buildDecisionMenu,
   describeDecisionMenu,
-  extractDecisionUserText,
+  extractDecisionUserTurn,
+  type DecisionUserTurn,
 } from "../decision/menu.ts";
 import type { DecisionRoutingConfig } from "../decision/schema.ts";
 import { decisionDepth } from "../decision/scope.ts";
@@ -34,6 +38,11 @@ import type { ProviderCandidate } from "./scoring.ts";
 import type { RouterStrategy, RoutingContext, RoutingDecision } from "./routerStrategy.ts";
 
 export const DECISION_ROUTER_FLAG = "COMBO_DECISION_ROUTER_ENABLED";
+
+const TASK_DECISION_TTL_MS = 15 * 60 * 1000;
+const MAX_TASK_DECISIONS = 1024;
+type ChosenModel = Pick<DecisionChoiceSuccess, "choice" | "confidence" | "backendModel">;
+type CachedTaskDecision = { chosen: ChosenModel; expiresAt: number };
 
 export interface DecisionStrategyOptions {
   fallback: RouterStrategy;
@@ -49,7 +58,7 @@ type Prepared =
       config: DecisionRoutingConfig;
       decision: DecisionRoutingContext;
       options: Record<string, string>;
-      state: string;
+      turn: DecisionUserTurn;
       menuSize: number;
     };
 
@@ -80,6 +89,8 @@ export class DecisionStrategyImpl implements RouterStrategy {
   private readonly fallback: RouterStrategy;
   private readonly isEnabled: () => boolean;
   private readonly createDecider: NonNullable<DecisionStrategyOptions["createDecider"]>;
+  private readonly taskDecisions = lruMap<CachedTaskDecision>(MAX_TASK_DECISIONS);
+  private readonly taskKeySecret = randomBytes(32);
 
   constructor(options: DecisionStrategyOptions) {
     this.fallback = options.fallback;
@@ -100,19 +111,41 @@ export class DecisionStrategyImpl implements RouterStrategy {
     if ("skip" in prepared) {
       return this.fallbackDecision(candidates, context, prepared.skip, prepared.kind);
     }
-    const { config, decision, options, state, menuSize } = prepared;
+    const { config, decision, options, turn, menuSize } = prepared;
     const kind = config.decider;
-    const result = await this.createDecider(
-      config,
-      decision
-    )({
-      state,
-      options,
-      signal: decision.signal,
-    });
-    const rejected = rejectionReason(result, options, config.minConfidence);
-    if (rejected) return this.fallbackDecision(candidates, context, rejected, kind);
-    const chosen = result as DecisionChoiceSuccess;
+    const taskKey = this.taskDecisionKey(prepared, candidates);
+    const cached =
+      taskKey && turn.continuation && !decision.signal?.aborted
+        ? this.taskDecisions.get(taskKey)
+        : undefined;
+    const reused = !!cached && cached.expiresAt > Date.now();
+    let chosen: ChosenModel;
+    if (reused && cached) {
+      chosen = cached.chosen;
+    } else {
+      const result = await this.createDecider(
+        config,
+        decision
+      )({
+        state: turn.state,
+        options,
+        signal: decision.signal,
+      });
+      const rejected = rejectionReason(result, options, config.minConfidence);
+      if (rejected) return this.fallbackDecision(candidates, context, rejected, kind);
+      const answer = result as DecisionChoiceSuccess;
+      chosen = {
+        choice: answer.choice,
+        confidence: answer.confidence,
+        backendModel: answer.backendModel,
+      };
+      if (taskKey && !decision.signal?.aborted) {
+        this.taskDecisions.set(taskKey, {
+          chosen,
+          expiresAt: Date.now() + TASK_DECISION_TTL_MS,
+        });
+      }
+    }
 
     const matching = candidates.filter((item) => item.model === chosen.choice);
     const picked = this.fallback.select(matching, context);
@@ -125,7 +158,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
       candidatesConsidered: candidates.length,
       reason: `decision(${kind}): selected ${chosen.choice} from ${menuSize}; confidence ${formatScore(
         chosen.confidence
-      )}${model} (${picked.reason})`,
+      )}${model}${reused ? "; task decision reused" : ""} (${picked.reason})`,
     };
   }
 
@@ -140,10 +173,43 @@ export class DecisionStrategyImpl implements RouterStrategy {
     const { config } = resolved;
     const menu = buildDecisionMenu(candidates);
     if (menu.length < 2) return { skip: "single_option", kind: config.decider };
-    const state = extractDecisionUserText(decision.body ?? { messages: context.messages });
-    if (!state) return { skip: "no_user_text", kind: config.decider };
+    const turn = extractDecisionUserTurn(decision.body ?? { messages: context.messages });
+    if (!turn) return { skip: "no_user_text", kind: config.decider };
     const options = describeDecisionMenu(menu, candidates, config.descriptions);
-    return { config, decision, options, state, menuSize: menu.length };
+    return { config, decision, options, turn, menuSize: menu.length };
+  }
+
+  /**
+   * Cache a model choice, never a connection, prompt or tool transcript.
+   * Only authenticated, tracked conversations may reuse a choice. Configuration,
+   * menu or eligible-target changes force a fresh decision; a new human turn
+   * always asks even if the text is identical. The digest is process-local.
+   */
+  private taskDecisionKey(
+    prepared: Exclude<Prepared, { skip: string }>,
+    candidates: ProviderCandidate[]
+  ): string | null {
+    const { config, decision, options, turn } = prepared;
+    const scope = decision.taskScope;
+    if (!scope?.apiKeyId || !scope.conversationId || !scope.comboId) return null;
+    const targets = candidates
+      .map((item) => JSON.stringify([item.provider, item.model, item.connectionId ?? null]))
+      .sort();
+    return opaqueTokenFingerprint(
+      JSON.stringify([
+        scope.apiKeyId,
+        scope.conversationId,
+        scope.comboId,
+        config,
+        options,
+        targets,
+        decision.apiKeyAllowedConnections?.slice().sort() ?? null,
+        turn.source,
+        turn.index,
+        turn.state,
+      ]),
+      { key: this.taskKeySecret }
+    );
   }
 
   private fallbackDecision(
