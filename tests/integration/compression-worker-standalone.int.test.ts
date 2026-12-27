@@ -113,6 +113,7 @@ test(
       platform: "node",
       packages: "external",
       format: "esm",
+      define: { module: "undefined" },
       tsconfig: join(root, "tsconfig.json"),
     });
     await writeFile(join(workerDir, "package.json"), '{"type":"module"}\n', "utf8");
@@ -151,5 +152,66 @@ test(
       role: "system",
       content: "Keep this instruction unchanged.",
     });
+  }
+);
+
+// Exercise the actual colocated artifact with the Bun runtime used by -bun images,
+// not a source import or a Node-only Worker smoke test.
+test(
+  "real standalone compression worker runs under Bun without CommonJS import errors",
+  {
+    skip: process.env.RUN_STANDALONE_INT !== "1" && "requires a real npm run build artifact",
+    timeout: 45_000,
+  },
+  async (context) => {
+    const root = resolve(import.meta.dirname, "../..");
+    const bun = join(root, "node_modules", ".bin", process.platform === "win32" ? "bun.exe" : "bun");
+    assert.ok(existsSync(bun), "install the pinned Bun runtime before running standalone integration");
+    assert.ok(existsSync(workerFile), "build the real standalone worker first");
+    const temporary = await mkdtemp(join(tmpdir(), "compression-bun-"));
+    context.after(() => rm(temporary, { recursive: true, force: true, maxRetries: 5 }));
+    const script = join(temporary, "worker-probe.mjs");
+    await writeFile(script, `
+      import { Worker } from "node:worker_threads";
+      const worker = new Worker(process.argv[2], { execArgv: [] });
+      const timer = setTimeout(() => {
+        console.error("compression worker timed out");
+        process.exit(1);
+      }, 30000);
+      worker.once("error", (error) => {
+        clearTimeout(timer);
+        console.error(error.message);
+        process.exit(1);
+      });
+      worker.on("message", async (message) => {
+        if (message.type !== "result" && message.type !== "error") return;
+        clearTimeout(timer);
+        const ok = message.type === "result" && message.id === 12797 &&
+          !!message.result?.body?.messages && !!message.result?.stats;
+        if (!ok) console.error(message.type === "error" ? message.error : "invalid worker result");
+        await worker.terminate();
+        process.exit(ok ? 0 : 1);
+      });
+      worker.postMessage({
+        id: 12797,
+        mode: "stacked",
+        body: { messages: [{ role: "user",
+          content: "Please basically actually simply carefully help with this task. ".repeat(80)
+        }] },
+        options: { config: { stackedPipeline: [{ engine: "rtk" }, { engine: "caveman" }] } },
+      });
+    `);
+    const env: NodeJS.ProcessEnv = { DATA_DIR: join(temporary, "data") };
+    for (const key of ["PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "TEMP", "TMP"]) {
+      if (process.env[key]) env[key] = process.env[key];
+    }
+    const child = spawn(bun, [script, workerFile], {
+      cwd: standalone,
+      env,
+      stdio: "inherit",
+      signal: AbortSignal.timeout(40_000),
+    });
+    const [code] = await once(child, "exit");
+    assert.equal(code, 0, "Bun must receive a real compression result from the packaged worker");
   }
 );
