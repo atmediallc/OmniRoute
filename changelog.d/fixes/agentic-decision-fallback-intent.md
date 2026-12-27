@@ -1,0 +1,1 @@
+- **fix(combo):** Strip known coding-harness wrappers before decision classification; preserve human task intent on tool continuations in Rules; narrow genuinely ambiguous, normalized low-confidence decisions to plausible options before Rules scoring, and log confidence and candidate exclusions without logging request text.

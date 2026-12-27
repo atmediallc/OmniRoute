@@ -351,6 +351,10 @@ export async function resolveAutoStrategyOrder(
         supportsToolCalling(target.modelStr) || providerSupportsEmulatedToolCalling(target.provider)
     );
     if (filtered.length > 0) {
+      const excluded = eligibleTargets.filter((target) => !filtered.includes(target));
+      if (excluded.length) {
+        log.info("COMBO", `Auto strategy: tool compatibility excluded ${excluded.map((target) => target.modelStr).join(", ")}`);
+      }
       eligibleTargets = filtered;
     } else if (compatFilterFailOpen) {
       log.warn(
@@ -398,6 +402,10 @@ export async function resolveAutoStrategyOrder(
         "COMBO",
         `Auto strategy: context-window filter kept ${filteredByContext.length}/${eligibleTargets.length} candidates (est. ${estimatedInputTokens} tokens)`
       );
+      const excluded = eligibleTargets.filter((target) => !filteredByContext.includes(target));
+      if (excluded.length) {
+        log.info("COMBO", `Auto strategy: context compatibility excluded ${excluded.map((target) => target.modelStr).join(", ")}`);
+      }
       eligibleTargets = filteredByContext;
     } else {
       log.warn(
@@ -643,6 +651,10 @@ export async function resolveAutoStrategyOrder(
     let strategyRanking: StrategyRankingEntry[] | undefined;
 
     if (routingStrategy !== "rules") {
+      if (routingStrategy === "decision") {
+        const models = [...new Set(selectionCandidates.map((candidate) => candidate.model))];
+        log.debug?.("COMBO", `Decision candidate models (${models.length}): ${models.join(", ")}`);
+      }
       try {
         const decision = await selectWithStrategyAsync(
           selectionCandidates,

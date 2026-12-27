@@ -244,3 +244,22 @@ test("an upstream model name only reaches the log when it looks like a model id"
   assert.equal(toLoggableModelName("x".repeat(101)), undefined);
   assert.equal(toLoggableModelName(42), undefined);
 });
+
+test("Claude harness wrappers do not pollute the decision or replace the human task", () => {
+  const instruction = "Implement the approved TypeScript migration";
+  const body = {
+    messages: [
+      { role: "user", content: "<system-reminder>" + "x".repeat(9000) + "</system-reminder>" + instruction },
+      { role: "assistant", content: [{ type: "tool_use", id: "a" }] },
+      { role: "user", content: [
+        { type: "tool_result", content: "SECRET TOOL" },
+        { type: "text", text: "<system-reminder>SECRET HARNESS</system-reminder>" },
+      ] },
+    ],
+  };
+  assert.equal(extractDecisionUserText(body), instruction);
+  assert.equal(extractDecisionUserTurn(body)?.continuation, true);
+  assert.equal(extractDecisionUserText({ messages: [
+    { role: "user", content: "<system-reminder>SECRET</system-reminder>" },
+  ] }), null);
+});

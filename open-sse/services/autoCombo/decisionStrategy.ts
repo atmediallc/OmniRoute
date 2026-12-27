@@ -76,6 +76,33 @@ function rejectionReason(
   return null;
 }
 
+/**
+ * A genuinely ambiguous distribution can still rule out irrelevant models.
+ * Keep Rules in charge of the choice; never accept an isolated below-threshold
+ * winner, malformed distribution or unknown model as a semantic decision.
+ */
+function lowConfidenceShortlist(
+  candidates: ProviderCandidate[],
+  options: Record<string, string>,
+  answer: DecisionChoiceSuccess
+): ProviderCandidate[] {
+  const probabilities = Object.entries(answer.probabilities ?? {});
+  if (
+    probabilities.length !== Object.keys(options).length ||
+    probabilities.some(([model, p]) =>
+      !Object.prototype.hasOwnProperty.call(options, model) ||
+      !Number.isFinite(p) || p < 0 || p > 1
+    ) ||
+    Math.abs(probabilities.reduce((sum, [, p]) => sum + p, 0) - 1) > 0.02
+  ) return candidates;
+  const max = Math.max(...probabilities.map(([, p]) => p));
+  const plausible = new Set(
+    probabilities.filter(([, p]) => p >= 0.2 && p >= max - 0.15).map(([model]) => model)
+  );
+  if (plausible.size < 2 || !plausible.has(answer.choice)) return candidates;
+  return candidates.filter((item) => plausible.has(item.model));
+}
+
 /** Score rounded to four decimals for the log. */
 function formatScore(value: number): string {
   return String(Number(value.toFixed(4)));
@@ -132,7 +159,18 @@ export class DecisionStrategyImpl implements RouterStrategy {
         signal: decision.signal,
       });
       const rejected = rejectionReason(result, options, config.minConfidence);
-      if (rejected) return this.fallbackDecision(candidates, context, rejected, kind);
+      if (rejected) {
+        if (rejected === "low_confidence" && result.ok) {
+          const answer = result as DecisionChoiceSuccess;
+          const shortlist = lowConfidenceShortlist(candidates, options, answer);
+          const picked = this.fallbackDecision(shortlist, context, rejected, kind);
+          return {
+            ...picked,
+            reason: `${picked.reason}; confidence=${formatScore(answer.confidence)}; minimum=${config.minConfidence}; shortlist=${new Set(shortlist.map((item) => item.model)).size}/${menuSize}`,
+          };
+        }
+        return this.fallbackDecision(candidates, context, rejected, kind);
+      }
       const answer = result as DecisionChoiceSuccess;
       chosen = {
         choice: answer.choice,

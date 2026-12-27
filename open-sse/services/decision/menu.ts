@@ -6,6 +6,7 @@
  * Menu and descriptions ported from #18555 (decisionModelStrategy.ts).
  */
 import type { ProviderCandidate } from "../autoCombo/scoring.ts";
+import { stripHarnessWrappers } from "../specificityRules.ts";
 
 /** Menu cap shared by every decider (and by the `descriptions` schema). */
 export const MAX_DECISION_MENU_ITEMS = 50;
@@ -50,7 +51,7 @@ function isToolResultOnly(content: unknown): boolean {
     if (
       (item?.type === "text" || item?.type === "input_text") &&
       typeof item.text === "string" &&
-      !item.text.trim()
+      !stripHarnessWrappers(item.text).trim()
     ) {
       continue;
     }
@@ -95,7 +96,13 @@ function lastUserTurn(
     }
     // A genuine new user message with no text (e.g. an image) is a boundary:
     // do not silently route it according to an older, unrelated task.
-    const text = readContentText(item.content);
+    const rawText = readContentText(item.content);
+    const text = rawText ? stripHarnessWrappers(rawText).trim() : null;
+    // Harness-generated reminders/command output are not a fresh human task.
+    if (rawText && !text) {
+      continuation = true;
+      continue;
+    }
     return text
       ? { state: text.slice(0, MAX_DECISION_STATE_CHARS), source, index, continuation }
       : null;
@@ -114,7 +121,7 @@ export function extractDecisionUserTurn(body: unknown): DecisionUserTurn | null 
   const fromMessages = lastUserTurn(record.messages, "messages");
   if (fromMessages) return fromMessages;
   if (typeof record.input === "string") {
-    const text = record.input.trim();
+    const text = stripHarnessWrappers(record.input).trim();
     return text
       ? {
           state: text.slice(0, MAX_DECISION_STATE_CHARS),
