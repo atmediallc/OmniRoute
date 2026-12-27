@@ -1,0 +1,1 @@
+- **fix(memory):** Use portable positional SQLite bindings for semantic and hybrid vector search, preserving the API-key scope in both vector and FTS branches.
