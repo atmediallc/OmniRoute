@@ -411,3 +411,14 @@ test("the routing context carries the allowlist and request seams, and is absent
   assert.equal(built?.body, body);
   assert.equal(built?.config, config);
 });
+
+test("low-confidence ambiguity uses Rules among plausible models, not an unrelated cheap model", async () => {
+  const three = [...pool, { ...pool[0], model: "other", connectionId: "c1" }];
+  const spy = spyDecider({ ok: true, choice: "capable", confidence: 0.42,
+    probabilities: { capable: 0.52, cheap: 0.01, other: 0.47 }, latencyMs: 3 });
+  const strategy = new DecisionStrategyImpl({ fallback: rules, isEnabled: () => true, createDecider: spy.createDecider });
+  const result = await strategy.selectAsync(three, context({ decider: "systemone", minConfidence: 0.65 }));
+  assert.match(result.reason, /fallback \(low_confidence\)/);
+  assert.match(result.reason, /confidence=0.42; minimum=0.65; shortlist=2\/3/);
+  assert.deepEqual([...new Set(fallbackPools.at(-1)?.map((item) => item.model))], ["capable", "other"]);
+});
