@@ -132,6 +132,8 @@ function DecisionAnalyticsCard({ metrics }: { metrics: ComboControlCenterMetrics
         {metricValue(label("decisionFallback", "Rules fallbacks"), String(d.fallback))}
         {metricValue(label("decisionAccepted", "Accepted requests"), String(d.accepted), d.accepted ? fmtPercent(100 * d.totalConfidence / d.accepted) : "—")}
         {metricValue(label("decisionRecovery", "Recovery affinity hits"), String(d.recovery))}
+        {metricValue(label("decisionMatched", "Selected model won"), String(d.matchedExecutions))}
+        {metricValue(label("decisionChanged", "Different target won"), String(d.changedExecutions))}
       </div>
       <div className="mt-4 grid gap-4 md:grid-cols-2">
         <div>

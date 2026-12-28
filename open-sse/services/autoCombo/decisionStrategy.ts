@@ -115,6 +115,8 @@ export class DecisionStrategyImpl implements RouterStrategy {
   private readonly taskDecisions = lruMap<CachedTaskDecision>(MAX_TASK_DECISIONS);
   private readonly taskKeySecret = randomBytes(32);
   private readonly flights = new DecisionSingleFlight();
+  private readonly taskGenerations = lruMap<symbol>(MAX_TASK_DECISIONS);
+  private readonly resultChoices = new WeakMap<DecisionChoiceSuccess, ChosenModel>();
 
   constructor(options: DecisionStrategyOptions) {
     this.fallback = options.fallback;
@@ -153,14 +155,36 @@ export class DecisionStrategyImpl implements RouterStrategy {
       chosen = cached.chosen;
       recordDecisionMetric(metricName, { kind: "reused" });
     } else {
-      // Never resurrect a previously accepted decision after reclassification fails.
-      if (taskKey) {
-        const previous = this.taskDecisions.get(taskKey);
-        if (previous) this.taskDecisions.set(taskKey, { ...previous, expiresAt: 0 });
-      }
       const instructions = decisionInstructions(config.contextAware, context);
-      const execute = (signal: AbortSignal | null | undefined) =>
-        this.createDecider(config, decision)({ state: turn.state, options, instructions, signal });
+      const execute = async (signal: AbortSignal | null | undefined) => {
+        // The producer owns the generation and cache write, not each waiter.
+        // This prevents older results or cancelled callers from overwriting
+        // a later classification of the same task.
+        const generation = Symbol();
+        if (taskKey && !signal?.aborted) {
+          this.taskGenerations.set(taskKey, generation);
+          const previous = this.taskDecisions.get(taskKey);
+          if (previous) this.taskDecisions.set(taskKey, { ...previous, expiresAt: 0 });
+        }
+        const result = await this.createDecider(config, decision)({
+          state: turn.state,
+          options,
+          instructions,
+          signal,
+        });
+        if (result.ok && !decisionRejectionReason(result, options, config.minConfidence)) {
+          // Give each actual producer a distinct result identity, even if a
+          // test or an injected decider returns a shared object.
+          const answer = { ...result };
+          const choice = this.toChosen(answer, config, options);
+          this.resultChoices.set(answer, choice);
+          if (taskKey && !signal?.aborted && this.taskGenerations.get(taskKey) === generation) {
+            this.taskDecisions.set(taskKey, { chosen: choice, expiresAt: Date.now() + ttlMs });
+          }
+          return answer;
+        }
+        return result;
+      };
       // Never share a request-bound in-process dispatcher. Include the
       // actual transmitted hints in the flight key, not the long-lived cache.
       const flightKey = taskKey && config.decider !== "combo-model"
@@ -193,24 +217,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
         return this.fallbackDecision(candidates, context, rejected, kind);
       }
       const answer = result as DecisionChoiceSuccess;
-      chosen = {
-        choice: answer.choice,
-        confidence: answer.confidence,
-        backendModel: answer.backendModel,
-        probabilities: config.semanticFailover ? validatedDecisionProbabilities(answer, options) : undefined,
-      };
-      if (taskKey && !decision.signal?.aborted) {
-        const current = this.taskDecisions.get(taskKey);
-        // A concurrent waiter may already have stored this shared result.
-        // Retain the existing entry (and its runtime recovery feedback).
-        if (joined && current && current.expiresAt > Date.now() &&
-            current.chosen.choice === chosen.choice &&
-            current.chosen.confidence === chosen.confidence) {
-          chosen = current.chosen;
-        } else {
-          this.taskDecisions.set(taskKey, { chosen, expiresAt: Date.now() + ttlMs });
-        }
-      }
+      chosen = this.resultChoices.get(answer) ?? this.toChosen(answer, config, options);
     }
 
     const entry = taskKey ? this.taskDecisions.get(taskKey) : undefined;
@@ -278,6 +285,21 @@ export class DecisionStrategyImpl implements RouterStrategy {
     };
   }
 
+  private toChosen(
+    answer: DecisionChoiceSuccess,
+    config: DecisionRoutingConfig,
+    options: Record<string, string>
+  ): ChosenModel {
+    return {
+      choice: answer.choice,
+      confidence: answer.confidence,
+      backendModel: answer.backendModel,
+      probabilities: config.semanticFailover
+        ? validatedDecisionProbabilities(answer, options)
+        : undefined,
+    };
+  }
+
   /** Every check that happens before a decider is built; the flag comes first. */
   private prepare(candidates: ProviderCandidate[], context: RoutingContext): Prepared {
     // Off means no credential read and no fetch: nothing below runs.
@@ -311,9 +333,12 @@ export class DecisionStrategyImpl implements RouterStrategy {
     const { config, decision, options, turn } = prepared;
     const scope = decision.taskScope;
     if (!scope?.apiKeyId || !scope.conversationId || !scope.comboId) return null;
-    const targets = candidates
-      .map((item) => JSON.stringify([item.provider, item.model, item.connectionId ?? null]))
-      .sort();
+    // Revalidate the eligible provider/model set and explicit allowlist, but
+    // don't invalidate a semantic decision just because a sibling account
+    // changes. Rules still selects a current eligible account on every call.
+    const targets = [...new Set(
+      candidates.map((item) => JSON.stringify([item.provider, item.model]))
+    )].sort();
     return opaqueTokenFingerprint(
       JSON.stringify([
         scope.apiKeyId,

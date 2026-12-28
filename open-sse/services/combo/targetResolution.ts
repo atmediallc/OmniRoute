@@ -149,6 +149,7 @@ export interface ResolveComboTargetPipelineDeps {
 
 export interface ResolvedComboTargetPipeline {
   taskRecoveryFeedback?: TaskRecoveryFeedback;
+  decisionExecutionFeedback?: (winner: ResolvedComboTarget) => void;
   familyRecoveryBudget?: ComboFamilyBudget;
   /** Token owning this execution's candidate bucket (auto strategy); the caller releases it. */
   candidateToken?: number;
@@ -515,6 +516,7 @@ async function orderByStrategy(
       primaryTierKeys?: ReadonlySet<string>;
       familyRecoveryBudget?: ComboFamilyBudget;
       taskRecoveryFeedback?: TaskRecoveryFeedback;
+      decisionExecutionFeedback?: (winner: ResolvedComboTarget) => void;
       quotaShareRelease: (() => void) | null;
       stickyOverride?: ApplyStickinessResult;
       candidateToken?: number;
@@ -1204,6 +1206,7 @@ export async function resolveComboTargetPipeline(
       : continuity.compatRejectedTargets,
     familyRecoveryBudget: ordering.familyRecoveryBudget,
     taskRecoveryFeedback: ordering.taskRecoveryFeedback,
+    decisionExecutionFeedback: ordering.decisionExecutionFeedback,
     candidateToken: ordering.candidateToken,
     emptyPoolQuotaExhausted: quotaOnlyExclusionVerdict(expansionExclusions),
   };

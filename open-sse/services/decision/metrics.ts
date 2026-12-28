@@ -7,6 +7,8 @@ export interface DecisionMetrics {
   accepted: number;
   fallback: number;
   recovery: number;
+  matchedExecutions: number;
+  changedExecutions: number;
   totalDecisionLatencyMs: number;
   totalConfidence: number;
   selected: Record<string, number>;
@@ -17,7 +19,7 @@ type Event =
   | { kind: "fresh"; latencyMs: number }
   | { kind: "accepted"; model: string; confidence: number }
   | { kind: "fallback"; reason: string }
-  | { kind: "reused" | "coalesced" | "recovery" };
+  | { kind: "reused" | "coalesced" | "recovery" | "matchedExecutions" | "changedExecutions" };
 
 const entries = new Map<string, DecisionMetrics>();
 
@@ -34,6 +36,7 @@ export function recordDecisionMetric(name: string | undefined, event: Event): vo
   }
   const entry = entries.get(name) ?? {
     fresh: 0, coalesced: 0, reused: 0, accepted: 0, fallback: 0, recovery: 0,
+    matchedExecutions: 0, changedExecutions: 0,
     totalDecisionLatencyMs: 0, totalConfidence: 0,
     selected: Object.create(null) as Record<string, number>,
     fallbackReasons: Object.create(null) as Record<string, number>,

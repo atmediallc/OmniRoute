@@ -95,6 +95,7 @@ export type AttemptLoopState = {
 export type AttemptLoopDeps = {
   strategy: string;
   taskRecoveryFeedback?: TaskRecoveryFeedback;
+  decisionExecutionFeedback?: (winner: ResolvedComboTarget) => void;
   combo: ComboLike;
   config: Record<string, unknown> & {
     zeroLatencyOptimizationsEnabled?: boolean;

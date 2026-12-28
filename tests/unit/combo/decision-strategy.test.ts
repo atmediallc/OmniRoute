@@ -610,3 +610,37 @@ test("a retained message ID survives compaction; a new human turn still reclassi
   await strategy.selectAsync(pool, scopedTaskContext({ messages: [{ ...human, id: "turn-2" }] }));
   assert.equal(spy.requests.length, 2);
 });
+
+
+test("a sibling account change keeps a semantic decision but selects a current account", async () => {
+  const spy = spyDecider(picked("capable"));
+  const strategy = new DecisionStrategyImpl({ fallback: rules, isEnabled: () => true, createDecider: spy.createDecider });
+  await strategy.selectAsync(pool, scopedTaskContext(firstTaskBody));
+  const changedAccounts = pool.map((candidate) => ({ ...candidate, connectionId: candidate.connectionId + "-new" }));
+  const result = await strategy.selectAsync(changedAccounts, scopedTaskContext(continuedTaskBody));
+  assert.equal(result.connectionId, "b2-new");
+  assert.match(result.reason, /task decision reused/);
+  assert.equal(spy.requests.length, 1);
+});
+
+test("a late older classification cannot overwrite a newer generation", async () => {
+  const pending: Array<(value: Awaited<ReturnType<Decider>>) => void> = [];
+  const strategy = new DecisionStrategyImpl({
+    fallback: rules, isEnabled: () => true,
+    createDecider: () => async () => new Promise((resolve) => pending.push(resolve)),
+  });
+  const config = { decider: "systemone", contextAware: true };
+  const contextA = { ...scopedTaskContext(firstTaskBody, taskScope, config), estimatedInputTokens: 1000 };
+  const contextB = { ...scopedTaskContext(firstTaskBody, taskScope, config), estimatedInputTokens: 2000 };
+  const first = strategy.selectAsync(pool, contextA);
+  const second = strategy.selectAsync(pool, contextB);
+  await Promise.resolve();
+  assert.equal(pending.length, 2);
+  pending[1](picked("cheap"));
+  await second;
+  pending[0](picked("capable"));
+  await first;
+  const result = await strategy.selectAsync(pool, scopedTaskContext(continuedTaskBody, taskScope, config));
+  assert.equal(result.model, "cheap");
+  assert.match(result.reason, /task decision reused/);
+});

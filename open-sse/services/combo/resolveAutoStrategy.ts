@@ -14,6 +14,7 @@ import { getDecisionOnlyModels, isDecisionModelAllowed, ordinaryDecisionCandidat
 import { buildComplexityRoutingHint } from "../autoCombo/complexityRouter";
 import { getModePack } from "../autoCombo/modePacks.ts";
 import { recordComboIntent } from "../comboMetrics.ts";
+import { recordDecisionMetric } from "../decision/metrics.ts";
 import { classifyWithConfig } from "../intentClassifier.ts";
 import type { RoutingHint } from "../manifestAdapter";
 import { parseModel } from "../model.ts";
@@ -131,6 +132,7 @@ export type ResolveAutoStrategyResult =
       primaryTierKeys?: ReadonlySet<string>;
       familyRecoveryBudget?: ComboFamilyBudget;
       taskRecoveryFeedback?: TaskRecoveryFeedback;
+      decisionExecutionFeedback?: (winner: ResolvedComboTarget) => void;
       /** Token owning this execution's candidate bucket; the caller releases it when done. */
       candidateToken?: number;
     };
@@ -338,6 +340,7 @@ export async function resolveAutoStrategyOrder(
   let semanticRanking = false;
   let primaryTierKeys: ReadonlySet<string> | undefined;
   let taskRecoveryFeedback: TaskRecoveryFeedback | undefined;
+  let decisionExecutionFeedback: ((winner: ResolvedComboTarget) => void) | undefined;
 
   const requestHasTools = Array.isArray(body?.tools) && body.tools.length > 0;
   let eligibleTargets = [...orderedTargets];
@@ -813,6 +816,13 @@ export async function resolveAutoStrategyOrder(
     // Only learn from a real different-model recovery following repeated
     // pre-content empty responses of the semantic primary. Do not learn from
     // auth, quota, malformed input, or skipped/hedged targets.
+    if (routingStrategy === "decision" && acceptedDecisionModel) {
+      const semanticModel = acceptedDecisionModel;
+      decisionExecutionFeedback = (winner) => {
+        const model = parseModel(winner.modelStr).model || winner.modelStr;
+        recordDecisionMetric(combo.name, { kind: model === semanticModel ? "matchedExecutions" : "changedExecutions" });
+      };
+    }
     const feedback = recordTaskRecovery;
     if (feedback) {
       taskRecoveryFeedback = (winner, failures) => {
@@ -891,6 +901,7 @@ export async function resolveAutoStrategyOrder(
     semanticRanking,
     primaryTierKeys,
     taskRecoveryFeedback,
+    decisionExecutionFeedback,
     familyRecoveryBudget: createComboFamilyBudget(
       strictBudgetCap || (softBudget ? budgetCap : undefined),
       estimatedInputTokens,
