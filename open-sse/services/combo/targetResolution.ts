@@ -1153,6 +1153,15 @@ export async function resolveComboTargetPipeline(
       continuity.sticky.stuck
     );
     const { primaryTierKeys } = ordering;
+    if (ordering.authoritativeDecisionModel) {
+      const model = ordering.authoritativeDecisionModel;
+      // Only reorder surviving primary-tier targets; never restore a model or
+      // account removed by a hard eligibility/compatibility filter.
+      orderedTargets = prioritizeDecisionTarget(orderedTargets, target =>
+        !!primaryTierKeys?.has(target.executionKey) &&
+        (parseModel(target.modelStr).model || target.modelStr) === model
+      );
+    }
     const lookupConnectionId = deps.relayOptions?.lookupSessionAffinityConnectionId;
     orderedTargets = await preferSessionAccountTarget(
       orderedTargets,
@@ -1165,15 +1174,6 @@ export async function resolveComboTargetPipeline(
         primaryTierKeys,
         lookupConnectionId,
       });
-    }
-    if (ordering.authoritativeDecisionModel) {
-      const model = ordering.authoritativeDecisionModel;
-      // Only reorder surviving primary-tier targets; never restore a model or
-      // account removed by a hard eligibility/compatibility filter.
-      orderedTargets = prioritizeDecisionTarget(orderedTargets, target =>
-        !!primaryTierKeys?.has(target.executionKey) &&
-        (parseModel(target.modelStr).model || target.modelStr) === model
-      );
     }
     if (
       ordering.decisionOwnsOrder &&

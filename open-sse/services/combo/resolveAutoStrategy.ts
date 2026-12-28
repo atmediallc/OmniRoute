@@ -793,15 +793,15 @@ export async function resolveAutoStrategyOrder(
         .filter(allowsTarget),
       accountPreferences
     );
-    let selectedTarget = rankedTargets.find((target) => {
-        const parsed = parseModel(target.modelStr);
-        const modelId = parsed.model || target.modelStr;
-        return (
-          target.provider === selectedProvider &&
-          modelId === selectedModel &&
-          (!selectedConnectionId || target.connectionId === selectedConnectionId)
-        );
-      });
+    let chosenTarget = rankedTargets.find((target) => {
+      const parsed = parseModel(target.modelStr);
+      const modelId = parsed.model || target.modelStr;
+      return (
+        target.provider === selectedProvider &&
+        modelId === selectedModel &&
+        (!selectedConnectionId || target.connectionId === selectedConnectionId)
+      );
+    });
     // Native Jev owns the model, not a specific account. A stale account may
     // be replaced only by another eligible account for the accepted model.
     if (routingStrategy === "decision" && decisionConfig?.valid &&
@@ -810,20 +810,21 @@ export async function resolveAutoStrategyOrder(
       const matches = (target: ResolvedComboTarget) =>
         primaryKeys.has(target.executionKey) &&
         (parseModel(target.modelStr).model || target.modelStr) === acceptedDecisionModel;
-      selectedTarget = selectedTarget && matches(selectedTarget)
-        ? selectedTarget : rankedTargets.find(matches);
-      if (selectedTarget) {
+      chosenTarget = chosenTarget && matches(chosenTarget)
+        ? chosenTarget : rankedTargets.find(matches);
+      if (chosenTarget) {
         authoritativeDecisionModel = acceptedDecisionModel;
       } else {
         log.warn("COMBO", "Accepted Jev model no longer eligible; using ordinary fallback");
         recordDecisionMetric(combo.name, { kind: "fallback", reason: "accepted_model_unavailable" });
         acceptedDecisionModel = undefined;
+        recordTaskRecovery = undefined;
         decisionOwnsOrder = false;
         selectionReason = "decision(systemone): fallback (accepted_model_unavailable)";
         rankedTargets = rankedTargets.filter(allowsTarget);
       }
     }
-    selectedTarget ??= rankedTargets[0] ??
+    const selectedTarget = chosenTarget ?? rankedTargets[0] ??
       (!(softBudget || strictBudgetCap) ? eligibleTargets.find(allowsTarget) : undefined);
     if (!selectedTarget) {
       _unregisterExecutionCandidates([candidateToken]);
