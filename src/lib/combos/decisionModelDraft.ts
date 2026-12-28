@@ -167,6 +167,32 @@ export function setDecisionOnlyModel(draft: DecisionDraft, id: string, enabled: 
   return patchDecisionDraft(draft, { decisionOnlyModels: [...models] });
 }
 
+/** UI projection of existing model preferences; no new persisted fields. */
+export type DecisionModelRole = "standard" | "economy" | "strategic" | "both";
+
+export function getDecisionModelRole(draft: DecisionDraft, id: string): DecisionModelRole {
+  const economy = draft.economyModel === id;
+  const strategic = draft.strategicModel === id;
+  return economy && strategic ? "both" : economy ? "economy" : strategic ? "strategic" : "standard";
+}
+
+/** Assigning a role moves that preference only. Economy must allow ordinary fallback. */
+export function setDecisionModelRole(
+  draft: DecisionDraft,
+  id: string,
+  role: DecisionModelRole
+): DecisionDraft {
+  const economy = role === "economy" || role === "both";
+  const strategic = role === "strategic" || role === "both";
+  return patchDecisionDraft(draft, {
+    economyModel: economy ? id : draft.economyModel === id ? undefined : draft.economyModel,
+    strategicModel: strategic ? id : draft.strategicModel === id ? undefined : draft.strategicModel,
+    decisionOnlyModels: economy
+      ? (draft.decisionOnlyModels ?? []).filter((model) => model !== id)
+      : draft.decisionOnlyModels,
+  });
+}
+
 /** Plain model steps as `provider/model` strings; combo refs and wildcards are skipped. */
 export function toDecisionPreviewModels(steps: unknown[]): string[] {
   return steps.flatMap((step) => {

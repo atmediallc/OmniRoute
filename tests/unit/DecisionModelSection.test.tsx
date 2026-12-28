@@ -75,6 +75,7 @@ describe("DecisionModelSection", () => {
   it("persists opt-in decision policy from the dashboard", () => {
     const onConfig = vi.fn();
     render(<Harness initial={{ routerStrategy: "decision" }} onConfig={onConfig} />);
+    fireEvent.click(screen.getByText("Advanced settings"));
     fireEvent.click(screen.getByLabelText("Preserve decision order"));
     fireEvent.click(screen.getByLabelText("Rank fallbacks by decision probabilities"));
     fireEvent.click(screen.getByLabelText("Include context size and tool requirements"));
@@ -95,6 +96,7 @@ describe("DecisionModelSection", () => {
         onConfig={onConfig}
       />
     );
+    fireEvent.click(screen.getByText("Advanced settings"));
     const field = screen.getByLabelText("Decision candidate limit (models)");
     fireEvent.change(field, { target: { value: "6" } });
     expect(lastDecision(onConfig).maxCandidates).toBe(6);
@@ -126,6 +128,7 @@ describe("DecisionModelSection", () => {
     });
     fireEvent.change(screen.getByLabelText("Wire format"), { target: { value: "openai-chat" } });
     fireEvent.change(screen.getByLabelText("Decision model"), { target: { value: "qwen-small" } });
+    fireEvent.click(screen.getByText("Advanced settings"));
     fireEvent.change(screen.getByLabelText("Connection ID (optional)"), {
       target: { value: "conn-1" },
     });
@@ -191,6 +194,44 @@ describe("DecisionModelSection", () => {
     expect(lastDecision(onConfig).decisionOnlyModels).toBeUndefined();
   });
 
+  it("assigns roles directly from model descriptions and preserves advanced values", async () => {
+    const onConfig = vi.fn();
+    render(<Harness initial={{
+      routerStrategy: "decision",
+      decision: { decider: "systemone", taskCacheMinutes: 5, minConfidence: 0.65, decisionOnlyModels: ["cheap", "capable"] },
+    }} onConfig={onConfig} />);
+    const cheap = await screen.findByLabelText("cheap: Model role", {}, { timeout: 8000 });
+    const capable = await screen.findByLabelText("capable: Model role", {}, { timeout: 8000 });
+    fireEvent.change(cheap, { target: { value: "economy" } });
+    expect(lastDecision(onConfig)).toMatchObject({ economyModel: "cheap", decisionOnlyModels: ["capable"], minConfidence: 0.65, taskCacheMinutes: 5 });
+    expect((screen.getByLabelText("cheap: Decision only (no automatic fallback)") as HTMLInputElement).disabled).toBe(true);
+    fireEvent.change(capable, { target: { value: "strategic" } });
+    expect(lastDecision(onConfig)).toMatchObject({ economyModel: "cheap", strategicModel: "capable", decisionOnlyModels: ["capable"] });
+    fireEvent.change(capable, { target: { value: "economy" } });
+    expect(lastDecision(onConfig)).toMatchObject({ economyModel: "capable" });
+    expect(lastDecision(onConfig).strategicModel).toBeUndefined();
+    expect(lastDecision(onConfig).decisionOnlyModels).toBeUndefined();
+    expect((cheap as HTMLSelectElement).value).toBe("standard");
+    fireEvent.change(capable, { target: { value: "standard" } });
+    expect(lastDecision(onConfig).economyModel).toBeUndefined();
+    expect(comboRuntimeConfigSchema.safeParse(onConfig.mock.calls.at(-1)?.[0]).success).toBe(true);
+  });
+
+  it("keeps advanced settings collapsed and retains existing combined roles", async () => {
+    const onConfig = vi.fn();
+    render(<Harness initial={{
+      routerStrategy: "decision",
+      decision: { decider: "systemone", economyModel: "cheap", strategicModel: "cheap", confidenceFloor: 0.3, confidenceMargin: 0.15 },
+    }} onConfig={onConfig} />);
+    const cheap = await screen.findByLabelText("cheap: Model role", {}, { timeout: 8000 }) as HTMLSelectElement;
+    expect(cheap.value).toBe("both");
+    expect(screen.getByText("Advanced settings").closest("details")?.open).toBe(false);
+    expect(onConfig).not.toHaveBeenCalled();
+    fireEvent.change(cheap, { target: { value: "strategic" } });
+    expect(lastDecision(onConfig)).toMatchObject({ strategicModel: "cheap", confidenceFloor: 0.3, confidenceMargin: 0.15 });
+    expect(lastDecision(onConfig).economyModel).toBeUndefined();
+  });
+
   it("runs a one-off test through the preview route and shows the choice", async () => {
     render(<Harness initial={{ routerStrategy: "decision" }} onConfig={() => {}} />);
     await screen.findByLabelText("cheap", {}, { timeout: 8000 });
@@ -207,6 +248,7 @@ describe("DecisionModelSection", () => {
         },
       })
     );
+    fireEvent.click(screen.getByText("Test decision"));
     fireEvent.change(screen.getByPlaceholderText("Example prompt"), {
       target: { value: "prove this theorem" },
     });
