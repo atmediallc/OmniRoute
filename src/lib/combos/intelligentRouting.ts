@@ -72,6 +72,7 @@ export const MODE_PACK_OPTIONS = [
   { id: "custom", label: "Custom / None (Use Sliders)", emoji: "tune" },
   { id: "ship-fast", label: "Ship Fast", emoji: "rocket_launch" },
   { id: "cost-saver", label: "Cost Saver", emoji: "savings" },
+  { id: "agentic-coding", label: "Agentic Coding", emoji: "code" },
   { id: "quality-first", label: "Quality First", emoji: "target" },
   { id: "offline-friendly", label: "Offline Friendly", emoji: "cloud_off" },
   { id: "reliability-first", label: "Reliability First", emoji: "shield" },

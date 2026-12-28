@@ -90,3 +90,23 @@ test("with a prompt: selected answer, failure reason, and the live-only combo-mo
   );
   assert.deepEqual(missing.test, { status: "skipped", reason: "not_configured" });
 });
+
+test("preview labels below-threshold answers as fallback, not accepted selection", async () => {
+  const result = await buildDecisionPreview(
+    { models, decision: { decider: "systemone", minConfidence: 0.65 }, prompt: "hello" },
+    {
+      getPricing: pricing,
+      isEnabled: () => true,
+      createDecider: spy({
+        ok: true,
+        choice: "gpt-4o",
+        confidence: 0.4,
+        probabilities: { "gpt-4o": 0.4, "gpt-4o-mini": 0.6 },
+        latencyMs: 2,
+      }).createDecider,
+    }
+  );
+  assert.equal(result.test?.status, "fallback");
+  assert.equal(result.test?.reason, "low_confidence");
+  assert.equal(result.test?.confidence, 0.4);
+});

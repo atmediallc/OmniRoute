@@ -33,9 +33,25 @@ function readContentText(content: unknown): string | null {
 
 export interface DecisionUserTurn {
   state: string;
+  /** Only needed when the transmitted state was truncated; never sent to the decider. */
+  fullStateDigest?: string;
   source: "messages" | "input";
   index: number;
   continuation: boolean;
+}
+
+type StateFingerprint = (text: string) => string;
+
+function boundedState(
+  text: string,
+  fingerprint?: StateFingerprint
+): Pick<DecisionUserTurn, "state" | "fullStateDigest"> {
+  return {
+    state: text.slice(0, MAX_DECISION_STATE_CHARS),
+    ...(fingerprint && text.length > MAX_DECISION_STATE_CHARS && {
+      fullStateDigest: fingerprint(text),
+    }),
+  };
 }
 
 /** Anthropic encodes tool results as user-role messages. Never inspect their payloads. */
@@ -71,7 +87,8 @@ const RESPONSE_TOOL_OUTPUT_TYPES = new Set([
 
 function lastUserTurn(
   items: unknown,
-  source: DecisionUserTurn["source"]
+  source: DecisionUserTurn["source"],
+  fingerprint?: StateFingerprint
 ): DecisionUserTurn | null {
   if (!Array.isArray(items)) return null;
   let continuation = false;
@@ -104,7 +121,7 @@ function lastUserTurn(
       continue;
     }
     return text
-      ? { state: text.slice(0, MAX_DECISION_STATE_CHARS), source, index, continuation }
+      ? { ...boundedState(text, fingerprint), source, index, continuation }
       : null;
   }
   return null;
@@ -115,23 +132,26 @@ function lastUserTurn(
  * Only top-level user text is read; never system/assistant messages or tool payloads.
  * With no human text in the available history, keep the normal no_user_text fallback.
  */
-export function extractDecisionUserTurn(body: unknown): DecisionUserTurn | null {
+export function extractDecisionUserTurn(
+  body: unknown,
+  fingerprint?: StateFingerprint
+): DecisionUserTurn | null {
   if (!body || typeof body !== "object") return null;
   const record = body as { messages?: unknown; input?: unknown };
-  const fromMessages = lastUserTurn(record.messages, "messages");
+  const fromMessages = lastUserTurn(record.messages, "messages", fingerprint);
   if (fromMessages) return fromMessages;
   if (typeof record.input === "string") {
     const text = stripHarnessWrappers(record.input).trim();
     return text
       ? {
-          state: text.slice(0, MAX_DECISION_STATE_CHARS),
+          ...boundedState(text, fingerprint),
           source: "input",
           index: 0,
           continuation: false,
         }
       : null;
   }
-  return lastUserTurn(record.input, "input");
+  return lastUserTurn(record.input, "input", fingerprint);
 }
 
 export function extractDecisionUserText(body: unknown): string | null {

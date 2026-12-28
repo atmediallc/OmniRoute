@@ -20,10 +20,11 @@ import {
   type DecisionRoutingContext,
 } from "@omniroute/open-sse/services/decision/factory.ts";
 import {
-  MAX_DECISION_STATE_CHARS,
+  extractDecisionUserText,
   buildDecisionMenu,
   describeDecisionMenu,
 } from "@omniroute/open-sse/services/decision/menu.ts";
+import { decisionRejectionReason } from "@omniroute/open-sse/services/decision/policy.ts";
 import type { DecisionRoutingConfig } from "@omniroute/open-sse/services/decision/schema.ts";
 import type {
   Decider,
@@ -40,7 +41,7 @@ export interface DecisionPreviewInput {
 
 /** `reason` is log-safe: never a URL, key, prompt or upstream body. */
 export interface DecisionPreviewTest {
-  status: "selected" | "skipped" | "failed";
+  status: "selected" | "fallback" | "skipped" | "failed";
   reason?: string;
   httpStatus?: number;
   choice?: string;
@@ -100,9 +101,10 @@ export async function buildDecisionPreview(
     config: { valid: true, config },
     apiKeyAllowedConnections: null,
   });
+  const decisionOptions = describeDecisionMenu(menu, candidates, config.descriptions);
   const result = await decide({
-    state: prompt.slice(0, MAX_DECISION_STATE_CHARS),
-    options: describeDecisionMenu(menu, candidates, config.descriptions),
+    state: extractDecisionUserText({ input: prompt }) ?? "",
+    options: decisionOptions,
   });
   if (!result.ok) {
     // `strict: false` does not narrow the `ok` union, so name the failure variant.
@@ -117,11 +119,13 @@ export async function buildDecisionPreview(
       },
     };
   }
+  const rejected = decisionRejectionReason(result, decisionOptions, config.minConfidence);
   return {
     menu,
     generated,
     test: {
-      status: "selected",
+      status: rejected === "low_confidence" ? "fallback" : rejected ? "failed" : "selected",
+      ...(rejected ? { reason: rejected } : {}),
       choice: result.choice,
       confidence: result.confidence,
       probabilities: result.probabilities,

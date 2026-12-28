@@ -105,3 +105,17 @@ test("descriptions: at most 50 entries, key ≤300 and value ≤1000 characters"
   assert.equal(ok({ ["k".repeat(301)]: "d" }), false);
   assert.equal(ok({ m: "d".repeat(1001) }), false);
 });
+
+test("optional agentic settings round-trip and reject invalid values", () => {
+  const decision = {
+    decider: "systemone", semanticFailover: true, preserveDecisionOrder: true,
+    taskCacheMinutes: 30, contextAware: true,
+  };
+  assert.deepEqual(createComboSchema.parse({ ...base, config: { decision } }).config?.decision, decision);
+  for (const extra of [
+    { taskCacheMinutes: -1 }, { taskCacheMinutes: 61 }, { taskCacheMinutes: 0.5 },
+    { semanticFailover: "true" }, { preserveDecisionOrder: 1 }, { contextAware: "yes" },
+  ]) {
+    assert.equal(decisionRoutingConfigSchema.safeParse({ decider: "systemone", ...extra }).success, false);
+  }
+});

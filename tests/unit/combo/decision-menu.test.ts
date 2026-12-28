@@ -307,3 +307,13 @@ test("blank and malformed user content produces no decision text", () => {
     );
   }
 });
+
+test("truncated human instructions have distinct full-state digests, never tool content", () => {
+  const prefix = "x".repeat(MAX_DECISION_STATE_CHARS);
+  const fingerprint = (text: string) => text.endsWith("first") ? "first-digest" : "second-digest";
+  const a = extractDecisionUserTurn({ input: prefix + "first" }, fingerprint);
+  const b = extractDecisionUserTurn({ input: prefix + "second" }, fingerprint);
+  assert.equal(a?.state, b?.state);
+  assert.ok(a?.fullStateDigest);
+  assert.notEqual(a?.fullStateDigest, b?.fullStateDigest);
+});

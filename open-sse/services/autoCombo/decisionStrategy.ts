@@ -27,11 +27,15 @@ import {
   type DecisionUserTurn,
 } from "../decision/menu.ts";
 import type { DecisionRoutingConfig } from "../decision/schema.ts";
+import {
+  decisionRejectionReason,
+  validatedDecisionProbabilities,
+  buildSemanticRanking,
+  decisionInstructions,
+} from "../decision/policy.ts";
 import { decisionDepth } from "../decision/scope.ts";
 import type {
   Decider,
-  DecisionChoiceFailure,
-  DecisionChoiceResult,
   DecisionChoiceSuccess,
 } from "../decision/types.ts";
 import type { ProviderCandidate } from "./scoring.ts";
@@ -43,7 +47,9 @@ const TASK_DECISION_TTL_MS = 15 * 60 * 1000;
 const MAX_TASK_DECISIONS = 1024;
 const TASK_RECOVERY_TTL_MS = 120_000;
 const TASK_RECOVERY_FAILURE_THRESHOLD = 2;
-type ChosenModel = Pick<DecisionChoiceSuccess, "choice" | "confidence" | "backendModel">;
+type ChosenModel = Pick<DecisionChoiceSuccess, "choice" | "confidence" | "backendModel"> & {
+  probabilities?: Record<string, number>;
+};
 type CachedTaskDecision = {
   chosen: ChosenModel;
   expiresAt: number;
@@ -68,20 +74,6 @@ type Prepared =
       menuSize: number;
     };
 
-/** Why a decider answer cannot route, or `null` when it can. */
-function rejectionReason(
-  result: DecisionChoiceResult,
-  options: Record<string, string>,
-  minConfidence: number | undefined
-): string | null {
-  // `strict: false` does not narrow the `ok` union, so name each variant.
-  if (!result.ok) return (result as DecisionChoiceFailure).reason;
-  const chosen = result as DecisionChoiceSuccess;
-  if (!Object.prototype.hasOwnProperty.call(options, chosen.choice)) return "out_of_menu";
-  if (minConfidence !== undefined && chosen.confidence < minConfidence) return "low_confidence";
-  return null;
-}
-
 /**
  * A genuinely ambiguous distribution can still rule out irrelevant models.
  * Keep Rules in charge of the choice; never accept an isolated below-threshold
@@ -92,15 +84,9 @@ function lowConfidenceShortlist(
   options: Record<string, string>,
   answer: DecisionChoiceSuccess
 ): ProviderCandidate[] {
-  const probabilities = Object.entries(answer.probabilities ?? {});
-  if (
-    probabilities.length !== Object.keys(options).length ||
-    probabilities.some(([model, p]) =>
-      !Object.prototype.hasOwnProperty.call(options, model) ||
-      !Number.isFinite(p) || p < 0 || p > 1
-    ) ||
-    Math.abs(probabilities.reduce((sum, [, p]) => sum + p, 0) - 1) > 0.02
-  ) return candidates;
+  const distribution = validatedDecisionProbabilities(answer, options);
+  if (!distribution) return candidates;
+  const probabilities = Object.entries(distribution);
   const max = Math.max(...probabilities.map(([, p]) => p));
   const plausible = new Set(
     probabilities.filter(([, p]) => p >= 0.2 && p >= max - 0.15).map(([model]) => model)
@@ -146,7 +132,9 @@ export class DecisionStrategyImpl implements RouterStrategy {
     }
     const { config, decision, options, turn, menuSize } = prepared;
     const kind = config.decider;
-    const taskKey = this.taskDecisionKey(prepared, candidates);
+    const ttlMs =
+      config.taskCacheMinutes === undefined ? TASK_DECISION_TTL_MS : config.taskCacheMinutes * 60_000;
+    const taskKey = ttlMs > 0 ? this.taskDecisionKey(prepared, candidates) : null;
     const cached =
       taskKey && turn.continuation && !decision.signal?.aborted
         ? this.taskDecisions.get(taskKey)
@@ -156,15 +144,21 @@ export class DecisionStrategyImpl implements RouterStrategy {
     if (reused && cached) {
       chosen = cached.chosen;
     } else {
+      // Never resurrect a previously accepted decision after reclassification fails.
+      if (taskKey) {
+        const previous = this.taskDecisions.get(taskKey);
+        if (previous) this.taskDecisions.set(taskKey, { ...previous, expiresAt: 0 });
+      }
       const result = await this.createDecider(
         config,
         decision
       )({
         state: turn.state,
         options,
+        instructions: decisionInstructions(config.contextAware, context),
         signal: decision.signal,
       });
-      const rejected = rejectionReason(result, options, config.minConfidence);
+      const rejected = decisionRejectionReason(result, options, config.minConfidence);
       if (rejected) {
         if (rejected === "low_confidence" && result.ok) {
           const answer = result as DecisionChoiceSuccess;
@@ -182,11 +176,12 @@ export class DecisionStrategyImpl implements RouterStrategy {
         choice: answer.choice,
         confidence: answer.confidence,
         backendModel: answer.backendModel,
+        probabilities: config.semanticFailover ? validatedDecisionProbabilities(answer, options) : undefined,
       };
       if (taskKey && !decision.signal?.aborted) {
         this.taskDecisions.set(taskKey, {
           chosen,
-          expiresAt: Date.now() + TASK_DECISION_TTL_MS,
+          expiresAt: Date.now() + ttlMs,
         });
       }
     }
@@ -240,6 +235,10 @@ export class DecisionStrategyImpl implements RouterStrategy {
     return {
       ...picked,
       strategy: this.name,
+      preserveDecisionOrder: config.preserveDecisionOrder === true,
+      ranking: chosen.probabilities
+        ? buildSemanticRanking(candidates, chosen.probabilities)
+        : undefined,
       recordTaskRecovery,
       candidatesConsidered: candidates.length,
       reason: `decision(${kind}): selected ${chosen.choice} from ${menuSize}; confidence ${formatScore(
@@ -259,7 +258,10 @@ export class DecisionStrategyImpl implements RouterStrategy {
     const { config } = resolved;
     const menu = buildDecisionMenu(candidates);
     if (menu.length < 2) return { skip: "single_option", kind: config.decider };
-    const turn = extractDecisionUserTurn(decision.body ?? { messages: context.messages });
+    const turn = extractDecisionUserTurn(
+      decision.body ?? { messages: context.messages },
+      (text) => opaqueTokenFingerprint(text, { key: this.taskKeySecret })
+    );
     if (!turn) return { skip: "no_user_text", kind: config.decider };
     const options = describeDecisionMenu(menu, candidates, config.descriptions);
     return { config, decision, options, turn, menuSize: menu.length };
@@ -287,11 +289,12 @@ export class DecisionStrategyImpl implements RouterStrategy {
         scope.conversationId,
         scope.comboId,
         config,
-        options,
+        Object.entries(options).sort(([a], [b]) => a.localeCompare(b)),
         targets,
         decision.apiKeyAllowedConnections?.slice().sort() ?? null,
         turn.source,
         turn.index,
+        turn.fullStateDigest ?? null,
         turn.state,
       ]),
       { key: this.taskKeySecret }

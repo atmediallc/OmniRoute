@@ -25,6 +25,10 @@ export interface DecisionDraft {
   wire?: DecisionWireOption;
   timeoutMs?: number;
   minConfidence?: number;
+  semanticFailover?: boolean;
+  preserveDecisionOrder?: boolean;
+  taskCacheMinutes?: number;
+  contextAware?: boolean;
   descriptions?: Record<string, string>;
 }
 
@@ -67,6 +71,11 @@ export function readDecisionDraft(config: unknown): DecisionDraft {
     wire,
     timeoutMs: finite(raw.timeoutMs),
     minConfidence: finite(raw.minConfidence),
+    semanticFailover: typeof raw.semanticFailover === "boolean" ? raw.semanticFailover : undefined,
+    preserveDecisionOrder:
+      typeof raw.preserveDecisionOrder === "boolean" ? raw.preserveDecisionOrder : undefined,
+    taskCacheMinutes: finite(raw.taskCacheMinutes),
+    contextAware: typeof raw.contextAware === "boolean" ? raw.contextAware : undefined,
     descriptions,
   };
 }
@@ -96,6 +105,12 @@ export function patchDecisionDraft(
   }
   if (typeof next.minConfidence === "number" && Number.isFinite(next.minConfidence)) {
     cleaned.minConfidence = next.minConfidence;
+  }
+  for (const key of ["semanticFailover", "preserveDecisionOrder", "contextAware"] as const) {
+    if (typeof next[key] === "boolean") cleaned[key] = next[key];
+  }
+  if (typeof next.taskCacheMinutes === "number" && Number.isFinite(next.taskCacheMinutes)) {
+    cleaned.taskCacheMinutes = next.taskCacheMinutes;
   }
   const descriptions = Object.entries(next.descriptions ?? {}).filter(
     ([key, value]) => key.trim() && value.trim()

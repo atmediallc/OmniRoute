@@ -41,6 +41,10 @@ export const decisionRoutingConfigSchema = z
       .max(MAX_DECISION_TIMEOUT_MS)
       .optional(),
     minConfidence: z.coerce.number().min(0).max(1).optional(),
+    semanticFailover: z.boolean().optional(),
+    preserveDecisionOrder: z.boolean().optional(),
+    taskCacheMinutes: z.number().int().min(0).max(60).optional(),
+    contextAware: z.boolean().optional(),
     // Keyed by model id or provider/model; capped like the decision menu.
     descriptions: z
       .record(
