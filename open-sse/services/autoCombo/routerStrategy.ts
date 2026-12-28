@@ -67,6 +67,8 @@ export interface RoutingDecision {
   connectionId?: string;
   /** A valid semantic decision may own soft ordering, never eligibility gates. */
   preserveDecisionOrder?: boolean;
+  /** Exact model id authorized by an accepted decision, absent on Rules or recovery. */
+  acceptedDecisionModel?: string;
   /** Request-local feedback; only actual successful combo failover may call this. */
   recordTaskRecovery?: (
     winner: { provider: string; model: string },

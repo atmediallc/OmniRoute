@@ -19,6 +19,7 @@ import {
   patchDecisionDraft,
   readDecisionDraft,
   setDecisionDescription,
+  setDecisionOnlyModel,
   type DecisionDecider,
   type DecisionDraft,
   type DecisionWireOption,
@@ -332,6 +333,16 @@ function DescriptionRow({
         disabled={draft.descriptions?.[rowKey] === undefined && full}
         onChange={(event) => onChange(setDecisionDescription(draft, rowKey, event.target.value))}
       />
+      {(inMenu || draft.decisionOnlyModels?.includes(rowKey)) && (
+        <div className="md:col-start-2">
+          <Checkbox
+            label={getI18nOrFallback(t, "decisionOnlyModelLabel", "Decision only (no automatic fallback)")}
+            aria-label={`${rowKey}: ${getI18nOrFallback(t, "decisionOnlyModelLabel", "Decision only (no automatic fallback)")}`}
+            checked={draft.decisionOnlyModels?.includes(rowKey) ?? false}
+            onChange={(event) => onChange(setDecisionOnlyModel(draft, rowKey, event.target.checked))}
+          />
+        </div>
+      )}
     </div>
   );
 }
@@ -390,7 +401,10 @@ function DecisionDescriptions({
 }) {
   const [pendingKeys, setPendingKeys] = useState<string[]>([]);
   const [newKey, setNewKey] = useState("");
-  const rows = decisionDescriptionRows(preview?.menu ?? [], draft.descriptions, pendingKeys);
+  const rows = decisionDescriptionRows(preview?.menu ?? [], draft.descriptions, [
+    ...pendingKeys,
+    ...(draft.decisionOnlyModels ?? []),
+  ]);
   const descriptionCount = Object.keys(draft.descriptions ?? {}).length;
   const addKey = () => {
     const key = newKey.trim();
@@ -400,7 +414,7 @@ function DecisionDescriptions({
   };
   const removeKey = (key: string) => {
     setPendingKeys((keys) => keys.filter((entry) => entry !== key));
-    onChange(setDecisionDescription(draft, key, ""));
+    onChange(setDecisionOnlyModel(setDecisionDescription(draft, key, ""), key, false));
   };
 
   return (
@@ -417,7 +431,7 @@ function DecisionDescriptions({
         {getI18nOrFallback(
           t,
           "decisionDescriptionsHint",
-          "Tell the decider what each model is good at. Leave a row empty to send the generated text shown as placeholder."
+          "Tell the decider what each model is good at. Leave a row empty to use its generated description. Decision-only models require an accepted decision; ordinary failover cannot select them."
         )}
       </p>
       <div className="mt-2 flex flex-col gap-2">

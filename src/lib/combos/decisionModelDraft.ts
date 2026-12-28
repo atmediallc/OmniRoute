@@ -29,6 +29,7 @@ export interface DecisionDraft {
   preserveDecisionOrder?: boolean;
   taskCacheMinutes?: number;
   contextAware?: boolean;
+  decisionOnlyModels?: string[];
   descriptions?: Record<string, string>;
 }
 
@@ -76,6 +77,9 @@ export function readDecisionDraft(config: unknown): DecisionDraft {
       typeof raw.preserveDecisionOrder === "boolean" ? raw.preserveDecisionOrder : undefined,
     taskCacheMinutes: finite(raw.taskCacheMinutes),
     contextAware: typeof raw.contextAware === "boolean" ? raw.contextAware : undefined,
+    decisionOnlyModels: Array.isArray(raw.decisionOnlyModels)
+      ? raw.decisionOnlyModels.filter((id): id is string => typeof id === "string")
+      : undefined,
     descriptions,
   };
 }
@@ -112,6 +116,8 @@ export function patchDecisionDraft(
   if (typeof next.taskCacheMinutes === "number" && Number.isFinite(next.taskCacheMinutes)) {
     cleaned.taskCacheMinutes = next.taskCacheMinutes;
   }
+  const decisionOnlyModels = [...new Set((next.decisionOnlyModels ?? []).map((id) => id.trim()).filter(Boolean))];
+  if (decisionOnlyModels.length) cleaned.decisionOnlyModels = decisionOnlyModels;
   const descriptions = Object.entries(next.descriptions ?? {}).filter(
     ([key, value]) => key.trim() && value.trim()
   );
@@ -129,6 +135,14 @@ export function setDecisionDescription(
   if (text.trim()) descriptions[key] = text;
   else delete descriptions[key];
   return patchDecisionDraft(draft, { descriptions });
+}
+
+/** Mark an exact decision-menu model id as requiring an accepted semantic decision. */
+export function setDecisionOnlyModel(draft: DecisionDraft, id: string, enabled: boolean): DecisionDraft {
+  const models = new Set(draft.decisionOnlyModels ?? []);
+  if (enabled) models.add(id);
+  else models.delete(id);
+  return patchDecisionDraft(draft, { decisionOnlyModels: [...models] });
 }
 
 /** Plain model steps as `provider/model` strings; combo refs and wildcards are skipped. */

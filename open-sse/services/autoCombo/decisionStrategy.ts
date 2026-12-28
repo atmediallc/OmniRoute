@@ -34,6 +34,7 @@ import {
   decisionInstructions,
 } from "../decision/policy.ts";
 import { decisionDepth } from "../decision/scope.ts";
+import { getDecisionOnlyModels, ordinaryDecisionCandidates } from "../decision/modelPolicy.ts";
 import type {
   Decider,
   DecisionChoiceSuccess,
@@ -132,6 +133,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
     }
     const { config, decision, options, turn, menuSize } = prepared;
     const kind = config.decider;
+    const decisionOnly = getDecisionOnlyModels(decision.config);
     const ttlMs =
       config.taskCacheMinutes === undefined ? TASK_DECISION_TTL_MS : config.taskCacheMinutes * 60_000;
     const taskKey = ttlMs > 0 ? this.taskDecisionKey(prepared, candidates) : null;
@@ -163,7 +165,8 @@ export class DecisionStrategyImpl implements RouterStrategy {
         if (rejected === "low_confidence" && result.ok) {
           const answer = result as DecisionChoiceSuccess;
           const shortlist = lowConfidenceShortlist(candidates, options, answer);
-          const picked = this.fallbackDecision(shortlist, context, rejected, kind);
+          const ordinaryShortlist = ordinaryDecisionCandidates(shortlist, decisionOnly);
+          const picked = this.fallbackDecision(ordinaryShortlist.length ? ordinaryShortlist : candidates, context, rejected, kind);
           return {
             ...picked,
             reason: `${picked.reason}; confidence=${formatScore(answer.confidence)}; minimum=${config.minConfidence}; shortlist=${new Set(shortlist.map((item) => item.model)).size}/${menuSize}`,
@@ -191,7 +194,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
     const recoveryCandidates =
       recovery && recovery.expiresAt > Date.now()
         ? candidates.filter(
-            (item) => item.model === recovery.model && item.provider === recovery.provider &&
+            (item) => !decisionOnly.has(item.model) && item.model === recovery.model && item.provider === recovery.provider &&
               item.circuitBreakerState !== "OPEN"
           )
         : [];
@@ -213,6 +216,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
               entry.expiresAt <= Date.now() ||
               (winner.provider === picked.provider && winner.model === picked.model) ||
               winner.model === chosen.choice ||
+              decisionOnly.has(winner.model) ||
               !candidates.some((item) =>
                 item.provider === winner.provider && item.model === winner.model &&
                 item.circuitBreakerState !== "OPEN"
@@ -235,7 +239,8 @@ export class DecisionStrategyImpl implements RouterStrategy {
     return {
       ...picked,
       strategy: this.name,
-      preserveDecisionOrder: config.preserveDecisionOrder === true,
+      preserveDecisionOrder: config.preserveDecisionOrder === true || decisionOnly.size > 0,
+      acceptedDecisionModel: recovering ? undefined : chosen.choice,
       ranking: chosen.probabilities
         ? buildSemanticRanking(candidates, chosen.probabilities)
         : undefined,
@@ -307,7 +312,9 @@ export class DecisionStrategyImpl implements RouterStrategy {
     reason: string,
     kind?: string
   ): RoutingDecision {
-    const decision = this.fallback.select(pool, context);
+    const candidates = ordinaryDecisionCandidates(pool, getDecisionOnlyModels(context.decision?.config));
+    if (!candidates.length) throw new Error("[decision] No ordinary fallback candidates");
+    const decision = this.fallback.select(candidates, context);
     const label = kind ? `decision(${kind})` : "decision";
     return { ...decision, reason: `${label}: fallback (${reason}); ${decision.reason}` };
   }

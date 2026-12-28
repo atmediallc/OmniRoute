@@ -45,6 +45,11 @@ export const decisionRoutingConfigSchema = z
     preserveDecisionOrder: z.boolean().optional(),
     taskCacheMinutes: z.number().int().min(0).max(60).optional(),
     contextAware: z.boolean().optional(),
+    /** Exact decision-menu model ids, never eligible for an ordinary fallback. */
+    decisionOnlyModels: z
+      .array(z.string().trim().min(1).max(MAX_DECISION_DESCRIPTION_KEY_CHARS))
+      .max(MAX_DECISION_MENU_ITEMS)
+      .optional(),
     // Keyed by model id or provider/model; capped like the decision menu.
     descriptions: z
       .record(
