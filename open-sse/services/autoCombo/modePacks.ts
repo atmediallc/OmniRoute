@@ -173,7 +173,7 @@ export const MODE_PACKS: Record<string, ScoringWeights> = {
  * Get a mode pack by name, falling back to default weights.
  */
 export function getModePack(name: string): ScoringWeights | undefined {
-  return MODE_PACKS[name];
+  return Object.hasOwn(MODE_PACKS, name) ? MODE_PACKS[name] : undefined;
 }
 
 /**
@@ -195,4 +195,21 @@ export function codingPackDefaults(name: string): ScoringWeights | undefined {
   if (name === "agentic-coding-custom") return MODE_PACKS["agentic-coding"];
   if (name === "quality-cost-custom") return MODE_PACKS["quality-cost-balanced"];
   return isEditableCodingPack(name) ? MODE_PACKS[name] : undefined;
+}
+
+/** Shared preset resolution for runtime and preview. Legacy custom packs retain
+ * their original partial-weight behavior; named coding profiles inherit their
+ * documented defaults when persisted weights are missing or incomplete. */
+export function resolveModePackWeights(
+  name: string | undefined,
+  configured?: Partial<ScoringWeights>
+): Partial<ScoringWeights> | undefined {
+  if (!name) return configured;
+  const fixed = getModePack(name);
+  if (fixed) return fixed;
+  const defaults = codingPackDefaults(name);
+  if (!defaults) return configured;
+  const merged = { ...defaults, ...configured };
+  const total = Object.values(merged).reduce((sum, value) => sum + (Number.isFinite(value) && value > 0 ? value : 0), 0);
+  return total > 0 && Number.isFinite(total) ? merged : defaults;
 }

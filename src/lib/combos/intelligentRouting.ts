@@ -1,5 +1,5 @@
 // modePacks only imports scoring types; safe in the client bundle.
-import { codingPackDefaults, getModePack, isEditableCodingPack } from "@omniroute/open-sse/services/autoCombo/modePacks.ts";
+import { codingPackDefaults, resolveModePackWeights, isEditableCodingPack } from "@omniroute/open-sse/services/autoCombo/modePacks.ts";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -165,7 +165,7 @@ export function normalizeIntelligentRoutingConfig(config: unknown): IntelligentR
   // Fixed coding packs display their actual runtime weights, even if older
   // saved drafts contain an unrelated set of sliders.
   const rawWeights = defaults
-    ? getModePack(mode) ? defaults : { ...defaults, ...stored }
+    ? resolveModePackWeights(mode, stored) ?? defaults
     : stored;
   const rawSla = isRecord(configRecord.sla) ? configRecord.sla : {};
   const slaTargetP95Ms = configRecord.slaTargetP95Ms ?? rawSla.targetP95Ms;
@@ -276,7 +276,10 @@ export function normalizeCodingWeights(weights: IntelligentRoutingWeights, mode:
   const keys = Object.keys(DEFAULT_INTELLIGENT_WEIGHTS) as Array<keyof IntelligentRoutingWeights>;
   const values = keys.map((key) => Math.max(0, Number.isFinite(weights[key]) ? weights[key] : 0));
   const total = values.reduce((sum, v) => sum + v, 0);
-  if (total <= 0) return { ...DEFAULT_INTELLIGENT_WEIGHTS, ...codingPackDefaults(mode) };
+  if (!Number.isFinite(total) || total <= 0) {
+    const defaults = { ...DEFAULT_INTELLIGENT_WEIGHTS, ...codingPackDefaults(mode) };
+    return normalizeCodingWeights(defaults, mode);
+  }
   const exact = values.map((v) => v / total * 10000);
   const units = exact.map(Math.floor);
   let remaining = 10000 - units.reduce((sum, v) => sum + v, 0);

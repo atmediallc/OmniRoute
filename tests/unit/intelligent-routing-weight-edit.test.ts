@@ -123,3 +123,19 @@ test("quality-cost presets keep custom edits active in the runtime", () => {
   assert.equal(next.modePack, "quality-cost-custom");
   assert.ok(Math.abs(parseAutoConfig({ name: "test", config: next }, []).weights.costInv - 0.4) < 1e-9);
 });
+
+test("named coding custom profiles inherit the same partial weights in UI and runtime", () => {
+  for (const modePack of ["agentic-coding-custom", "quality-cost-custom"]) {
+    const config = { modePack, weights: { quality: 0.5 } };
+    const ui = routing.normalizeCodingWeights(routing.normalizeIntelligentRoutingConfig(config).weights, modePack);
+    const runtime = parseAutoConfig({ name: "test", models: [], config }, []).weights;
+    assert.ok(Math.abs(ui.quality - runtime.quality!) <= 0.0001);
+    assert.ok(Math.abs(ui.costInv - runtime.costInv) <= 0.0001);
+  }
+});
+test("empty named custom profile falls back to its own preset, not generic weights", () => {
+  const modePack = "quality-cost-custom";
+  const config = { modePack, weights: Object.fromEntries(Object.keys(routing.DEFAULT_INTELLIGENT_WEIGHTS).map(key => [key, 0])) };
+  assert.equal(routing.normalizeIntelligentRoutingConfig(config).weights.quality, 0.35);
+  assert.ok(Math.abs(parseAutoConfig({name:"test",models:[],config},[]).weights.quality! - 0.35) < 1e-9);
+});

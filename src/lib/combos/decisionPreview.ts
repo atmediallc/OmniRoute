@@ -9,7 +9,7 @@
  * skips it.
  */
 import { parseModel } from "@omniroute/open-sse/services/model.ts";
-import { getModePack, isAdaptiveCodingPack, codingPackDefaults } from "@omniroute/open-sse/services/autoCombo/modePacks.ts";
+import { getModePack, isAdaptiveCodingPack, resolveModePackWeights } from "@omniroute/open-sse/services/autoCombo/modePacks.ts";
 import { normalizeScoringWeights, type ScoringWeights, type ProviderCandidate } from "@omniroute/open-sse/services/autoCombo/scoring.ts";
 import { adaptiveDecisionHint, adaptiveFallbackPool, buildAdaptiveSignals, classifyTaskRisk } from "@omniroute/open-sse/services/decision/adaptiveRouting.ts";
 import {
@@ -143,13 +143,14 @@ export async function buildDecisionPreview(
   const scenario = input.scenario;
   const adaptive = isAdaptiveCodingPack(input.modePack);
   const method = input.decision ? decisionMethod(input.decision) : "choice";
+  const adaptivePolicy = adaptive || method === "multi";
   const config = input.decision && (adaptive || method === "multi") && input.decision.phaseAware === undefined
     ? { ...input.decision, phaseAware: true } : input.decision;
   const state = extractDecisionUserText({ input: input.prompt ?? "" }) ?? "";
   const phase = config?.phaseAware && state ? classifyTaskPhase(state) : undefined;
   const risk = classifyTaskRisk(state, phase);
   const weights = normalizeScoringWeights(
-    input.modePack ? getModePack(input.modePack) ?? input.weights ?? codingPackDefaults(input.modePack) : input.weights
+    resolveModePackWeights(input.modePack, input.weights)
   );
   const scoringContext = { taskType: "coding", weights, estimatedInputTokens: scenario?.estimatedInputTokens };
   // Preview cannot know live eligibility, account health, quota or cache affinity.
@@ -175,7 +176,7 @@ export async function buildDecisionPreview(
         fallbackOrder: [],
         liveChecksRequired: true,
         ...(phase ? { taskPhase: phase } : {}),
-        ...(adaptive ? { taskRisk: risk } : {}),
+        ...(adaptivePolicy ? { taskRisk: risk } : {}),
       }
     : undefined;
   const candidates = simulation
@@ -189,7 +190,7 @@ export async function buildDecisionPreview(
       ...ordinary.filter((candidate) => candidate.model === economy),
       ...ordinary.filter((candidate) => candidate.model !== economy),
     ].map((candidate) => candidate.modelStr))];
-    if (adaptive && config) {
+    if (adaptivePolicy && config) {
       const ordinarySignals = buildAdaptiveSignals(staticCandidates(ordinary), scoringContext, [], Date.now(), phase);
       const preferred = adaptiveFallbackPool(ordinarySignals, config, risk, phase);
       const keys = new Set(preferred.map((candidate) => costKey(candidate.provider, candidate.model)));
