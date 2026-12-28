@@ -1,7 +1,9 @@
 import type { DecisionConfigResolution } from "./schema.ts";
 
 /** Policy uses the same exact model ids as the decision menu (all providers of an id). */
-export function getDecisionOnlyModels(config: DecisionConfigResolution | undefined): ReadonlySet<string> {
+export function getDecisionOnlyModels(
+  config: DecisionConfigResolution | undefined
+): ReadonlySet<string> {
   return new Set(config?.valid ? config.config.decisionOnlyModels ?? [] : []);
 }
 

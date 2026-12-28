@@ -1185,6 +1185,11 @@ export async function resolveComboTargetPipeline(
       )
     : new Map<string, PreScreenResult>();
 
+  const auto = strategy === "auto" ? parseAutoConfig(combo, []) : undefined;
+  const decisionOnly = getDecisionOnlyModels(
+    auto?.routingStrategy === "decision" ? auto.decisionConfig : undefined
+  );
+
   return {
     orderedTargets,
     stickyWeightedLimit,
@@ -1192,10 +1197,11 @@ export async function resolveComboTargetPipeline(
     sticky: continuity.sticky,
     preScreenMap,
     quotaShareRelease,
-    compatRejectedTargets: continuity.compatRejectedTargets.filter((target) => {
-      const auto = parseAutoConfig(combo, []);
-      return auto.routingStrategy !== "decision" || !isDecisionOnlyTarget(target.modelStr, getDecisionOnlyModels(auto.decisionConfig));
-    }),
+    compatRejectedTargets: decisionOnly.size
+      ? continuity.compatRejectedTargets.filter(
+          (target) => !isDecisionOnlyTarget(target.modelStr, decisionOnly)
+        )
+      : continuity.compatRejectedTargets,
     familyRecoveryBudget: ordering.familyRecoveryBudget,
     taskRecoveryFeedback: ordering.taskRecoveryFeedback,
     candidateToken: ordering.candidateToken,

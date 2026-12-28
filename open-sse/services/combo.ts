@@ -917,7 +917,10 @@ async function handleComboChatInner({
     ? getDecisionOnlyModels(autoConfig.decisionConfig)
     : new Set<string>();
   const hasDecisionOnlyPolicy = decisionOnly.size > 0;
-  const preserveDecisionOrder = autoConfig?.routingStrategy === "decision" && autoConfig.decisionConfig?.valid && autoConfig.decisionConfig.config.preserveDecisionOrder === true;
+  const preserveDecisionOrder =
+    autoConfig?.routingStrategy === "decision" &&
+    autoConfig.decisionConfig?.valid &&
+    autoConfig.decisionConfig.config.preserveDecisionOrder === true;
   const config = accountPreferenceAttemptConfig(
     disableFallbackCompression ? { ...setupConfig, fallbackCompressionMode: "off" } : setupConfig,
     hasAccountPreferences
@@ -976,35 +979,36 @@ async function handleComboChatInner({
   }
 
   const cfg = config as Record<string, unknown>;
-  const fusionDispatch = hasDecisionOnlyPolicy ? null : await tryFusionDispatch({
-    body,
-    combo,
-    cfg,
-    config,
-    strategy,
-    allCombos,
-    nesting,
-    handleSingleModel,
-    handleSingleModelWithTimeout,
-    isModelAvailable,
-    log,
-    settings,
-    relayOptions,
-    signal,
-    apiKeyAllowedConnections,
-    hiddenModelsByProvider,
-    perTargetAdmission,
-    deferContextOverflowWhenCompressible,
-    compressionExclusions,
-    sourceFormat,
-    endpointPath,
-    requestHeaders,
-    runCombo: (nestedOptions) =>
-      handleComboChat(
-        { ...nestedOptions, endpointCapability, disableFallbackCompression },
-        scheduleTime
-      ),
-  });
+  const fusionDispatch =
+    hasDecisionOnlyPolicy ? null : await tryFusionDispatch({
+        body,
+        combo,
+        cfg,
+        config,
+        strategy,
+        allCombos,
+        nesting,
+        handleSingleModel,
+        handleSingleModelWithTimeout,
+        isModelAvailable,
+        log,
+        settings,
+        relayOptions,
+        signal,
+        apiKeyAllowedConnections,
+        hiddenModelsByProvider,
+        perTargetAdmission,
+        deferContextOverflowWhenCompressible,
+        compressionExclusions,
+        sourceFormat,
+        endpointPath,
+        requestHeaders,
+        runCombo: (nestedOptions) =>
+          handleComboChat(
+            { ...nestedOptions, endpointCapability, disableFallbackCompression },
+            scheduleTime
+          ),
+      });
   if (fusionDispatch) return fusionDispatch;
 
   // Chaos mode (parallel multi-model dispatch): detection + dispatch live in
@@ -1055,36 +1059,37 @@ async function handleComboChatInner({
         hiddenModelsByProvider,
       });
   if (pipelineDispatch) return pipelineDispatch;
-  const runtimeUnitDispatch = hasDecisionOnlyPolicy ? null : await tryRuntimeUnitDispatch({
-    invocationId: traceInvocationId,
-    body,
-    combo,
-    config,
-    strategy,
-    allCombos,
-    nesting,
-    handleSingleModel,
-    handleSingleModelWithTimeout,
-    isModelAvailable,
-    log,
-    settings,
-    resilienceSettings,
-    relayOptions,
-    signal,
-    apiKeyAllowedConnections,
-    hiddenModelsByProvider,
-    perTargetAdmission,
-    deferContextOverflowWhenCompressible,
-    compressionExclusions,
-    sourceFormat,
-    endpointPath,
-    requestHeaders,
-    runCombo: (nestedOptions) =>
-      handleComboChat(
-        { ...nestedOptions, endpointCapability, disableFallbackCompression },
-        scheduleTime
-      ),
-  });
+  const runtimeUnitDispatch =
+    hasDecisionOnlyPolicy ? null : await tryRuntimeUnitDispatch({
+        invocationId: traceInvocationId,
+        body,
+        combo,
+        config,
+        strategy,
+        allCombos,
+        nesting,
+        handleSingleModel,
+        handleSingleModelWithTimeout,
+        isModelAvailable,
+        log,
+        settings,
+        resilienceSettings,
+        relayOptions,
+        signal,
+        apiKeyAllowedConnections,
+        hiddenModelsByProvider,
+        perTargetAdmission,
+        deferContextOverflowWhenCompressible,
+        compressionExclusions,
+        sourceFormat,
+        endpointPath,
+        requestHeaders,
+        runCombo: (nestedOptions) =>
+          handleComboChat(
+            { ...nestedOptions, endpointCapability, disableFallbackCompression },
+            scheduleTime
+          ),
+      });
   if (runtimeUnitDispatch) return runtimeUnitDispatch;
 
   let activeNativeTurnPin = clientManagedResponsesContext

@@ -529,3 +529,52 @@ test("a rejected fresh decision invalidates the old accepted task entry", async 
   assert.equal(continued.model, "cheap");
   assert.equal(calls, 3);
 });
+
+
+test("decision-only models cannot be selected by Rules on disabled or rejected decisions", async () => {
+  const config = { decider: "systemone", minConfidence: 0.65, decisionOnlyModels: ["capable"] };
+  for (const [enabled, confidence] of [[false, 0.9], [true, 0.2]] as const) {
+    const spy = spyDecider(picked("capable", confidence));
+    const strategy = new DecisionStrategyImpl({
+      fallback: rules,
+      isEnabled: () => enabled,
+      createDecider: spy.createDecider,
+    });
+    const result = await strategy.selectAsync(pool, context(config));
+    assert.equal(result.model, "cheap");
+    assert.equal(result.acceptedDecisionModel, undefined);
+  }
+});
+
+test("an accepted decision can select a protected model, but task recovery cannot promote one", async () => {
+  const config = { decider: "systemone", decisionOnlyModels: ["capable"] };
+  const accepted = new DecisionStrategyImpl({
+    fallback: rules,
+    isEnabled: () => true,
+    createDecider: spyDecider(picked("capable")).createDecider,
+  });
+  const result = await accepted.selectAsync(pool, scopedTaskContext(firstTaskBody, taskScope, config));
+  assert.equal(result.model, "capable");
+  assert.equal(result.acceptedDecisionModel, "capable");
+
+  const ordinary = new DecisionStrategyImpl({
+    fallback: rules,
+    isEnabled: () => true,
+    createDecider: spyDecider(picked("cheap")).createDecider,
+  });
+  const first = await ordinary.selectAsync(pool, scopedTaskContext(firstTaskBody, taskScope, config));
+  assert.ok(first.recordTaskRecovery);
+  assert.equal(first.recordTaskRecovery({ provider: "q", model: "capable" }, 2), false);
+});
+
+test("a decision-only pool fails closed when the decider is disabled", async () => {
+  const strategy = new DecisionStrategyImpl({
+    fallback: rules,
+    isEnabled: () => false,
+    createDecider: spyDecider(picked("capable")).createDecider,
+  });
+  await assert.rejects(
+    strategy.selectAsync(pool, context({ decider: "systemone", decisionOnlyModels: ["cheap", "capable"] })),
+    /decision-only/i
+  );
+});

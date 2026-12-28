@@ -160,6 +160,20 @@ describe("DecisionModelSection", () => {
     });
   });
 
+  it("stores and removes a decision-only model through the dashboard", async () => {
+    const onConfig = vi.fn();
+    render(<Harness initial={{ routerStrategy: "decision" }} onConfig={onConfig} />);
+    const checkbox = await screen.findByLabelText(
+      "capable: Decision only (no automatic fallback)",
+      {},
+      { timeout: 8000 }
+    );
+    fireEvent.click(checkbox);
+    expect(lastDecision(onConfig).decisionOnlyModels).toEqual(["capable"]);
+    fireEvent.click(checkbox);
+    expect(lastDecision(onConfig).decisionOnlyModels).toBeUndefined();
+  });
+
   it("runs a one-off test through the preview route and shows the choice", async () => {
     render(<Harness initial={{ routerStrategy: "decision" }} onConfig={() => {}} />);
     await screen.findByLabelText("cheap", {}, { timeout: 8000 });
