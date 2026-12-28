@@ -23,6 +23,7 @@ import {
   getDecisionModelRole,
   setDecisionModelRole,
   type DecisionModelRole,
+  SPECIALIST_ROLES,
   type DecisionDecider,
   type DecisionDraft,
   type DecisionWireOption,
@@ -392,6 +393,13 @@ function DescriptionRow({
             { value: "standard", label: getI18nOrFallback(t, "decisionRoleStandard", "Standard") },
             { value: "economy", label: getI18nOrFallback(t, "decisionRoleEconomy", "Economy"), disabled: !inMenu && role !== "economy" },
             { value: "strategic", label: getI18nOrFallback(t, "decisionRoleStrategic", "Strategic"), disabled: !inMenu && role !== "strategic" },
+            ...SPECIALIST_ROLES.map((value) => ({
+              value,
+              label: getI18nOrFallback(t, `decisionRole_${value}`, {
+                advanced: "Advanced", "large-scale": "Large-scale", specialist: "Specialist", research: "Research",
+              }[value]),
+              disabled: !inMenu && role !== value,
+            })),
             ...(role === "both" ? [{ value: "both", label: getI18nOrFallback(t, "decisionRoleBoth", "Economy + strategic") }] : []),
           ]}
         />
@@ -477,6 +485,7 @@ function DecisionDescriptions({
     ...(draft.decisionOnlyModels ?? []),
     ...(draft.economyModel ? [draft.economyModel] : []),
     ...(draft.strategicModel ? [draft.strategicModel] : []),
+    ...Object.keys(draft.modelRoles ?? {}),
   ]);
   const descriptionCount = Object.keys(draft.descriptions ?? {}).length;
   const addKey = () => {
@@ -508,7 +517,7 @@ function DecisionDescriptions({
         )}
       </p>
       <p className="mt-1 text-xs text-text-muted">
-        {getI18nOrFallback(t, "decisionRoleHint", "Choose Economy for everyday work and ordinary fallback, Strategic for planning and architecture. Each role has one model; other models use their descriptions. Selecting Economy enables automatic fallback for that model.")}
+        {getI18nOrFallback(t, "decisionRoleHint", "Choose Economy for routine work and Strategic for decisions. Advanced, Large-scale, Specialist and Research are reusable role hints. Economy enables ordinary fallback; Decision only remains independent.")}
       </p>
       <div className="mt-2 flex flex-col gap-2">
         {rows.map(({ key, inMenu }) => (

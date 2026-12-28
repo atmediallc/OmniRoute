@@ -69,6 +69,25 @@ export const MODE_PACKS: Record<string, ScoringWeights> = {
     quality: 0.1,
     reliability: 0.08,
   },
+  // Opt-in quality/cost policies. Eligibility remains a separate hard gate.
+  "quality-cost-balanced": {
+    quota: 0.03, health: 0.05, costInv: 0.30, latencyInv: 0.05, taskFit: 0.15,
+    stability: 0, tierPriority: 0, tierAffinity: 0, specificityMatch: 0,
+    contextAffinity: 0, cacheAffinity: 0.05, sessionAvailability: 0,
+    resetWindowAffinity: 0, connectionDensity: 0, quality: 0.35, reliability: 0.02,
+  },
+  "quality-cost-economy": {
+    quota: 0.03, health: 0.05, costInv: 0.40, latencyInv: 0.05, taskFit: 0.15,
+    stability: 0, tierPriority: 0, tierAffinity: 0, specificityMatch: 0,
+    contextAffinity: 0, cacheAffinity: 0.05, sessionAvailability: 0,
+    resetWindowAffinity: 0, connectionDensity: 0, quality: 0.25, reliability: 0.02,
+  },
+  "quality-cost-quality": {
+    quota: 0.03, health: 0.05, costInv: 0.15, latencyInv: 0.02, taskFit: 0.20,
+    stability: 0, tierPriority: 0, tierAffinity: 0, specificityMatch: 0,
+    contextAffinity: 0, cacheAffinity: 0.03, sessionAvailability: 0,
+    resetWindowAffinity: 0, connectionDensity: 0, quality: 0.50, reliability: 0.02,
+  },
   // Prioritize task fitness. tierPriority replaces 0.05 from latencyInv.
   "quality-first": {
     quota: 0.0752,
@@ -162,4 +181,18 @@ export function getModePack(name: string): ScoringWeights | undefined {
  */
 export function getModePackNames(): string[] {
   return Object.keys(MODE_PACKS);
+}
+
+/** Named custom profiles use persisted weights, not a fixed pack. */
+export function isAdaptiveCodingPack(name: unknown): boolean {
+  return typeof name === "string" && (name === "agentic-coding-custom" ||
+    ["quality-cost-balanced", "quality-cost-economy", "quality-cost-quality", "quality-cost-custom"].includes(name));
+}
+export function isEditableCodingPack(name: unknown): boolean {
+  return name === "agentic-coding" || isAdaptiveCodingPack(name);
+}
+export function codingPackDefaults(name: string): ScoringWeights | undefined {
+  if (name === "agentic-coding-custom") return MODE_PACKS["agentic-coding"];
+  if (name === "quality-cost-custom") return MODE_PACKS["quality-cost-balanced"];
+  return isEditableCodingPack(name) ? MODE_PACKS[name] : undefined;
 }

@@ -1,0 +1,171 @@
+/**
+ * Opt-in quality/cost signals for the existing semantic router. No new LLM,
+ * no account identity or request content sent in the hints, no budget overrides.
+ * Observed operational quality is never promoted to semantic task success.
+ */
+import { scorePool, normalizeScoringWeights, type ProviderCandidate } from "../autoCombo/scoring.ts";
+import { getTaskFitness } from "../autoCombo/taskFitness.ts";
+import type { RoutingContext } from "../autoCombo/routerStrategy.ts";
+import { getProviderQuality } from "../routing/quality.ts";
+import { recentRoutingEvents } from "../routing/index.ts";
+import type { RoutingEvent } from "../routing/events.ts";
+import type { DecisionRoutingConfig } from "./schema.ts";
+import type { TaskPhase } from "./taskPhase.ts";
+
+export type TaskRisk = "routine" | "elevated" | "unknown";
+
+export function classifyTaskRisk(text: string, phase: TaskPhase | undefined): TaskRisk {
+  const value = text.slice(0, 8000);
+  if (/\b(security|seguridad|vulnerab\w*|concurren\w*|race condition|atomic\w*|idempot\w*|production|producci[oó]n|irreversib\w*|data loss|p[eé]rdida de datos|payment|pagos|financial|financier\w*|authentication|autenticaci[oó]n|cryptograph\w*|cifrado)\b/i.test(value)) return "elevated";
+  if (phase === "architecture" || phase === "planning" || phase === "review" || phase === "debugging") return "elevated";
+  if (phase === "routine" || phase === "testing") return "routine";
+  if (phase === "implementation" && /\b(simple|small|routine|localized|sencill\w*|pequeñ\w*|rutinari\w*|localizad\w*)\b/i.test(value)) return "routine";
+  return "unknown";
+}
+
+export interface ObservedCost {
+  usd: number;
+  samples: number;
+}
+
+function finitePositive(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
+/**
+ * Estimate from recent comparable successful calls on the SAME connection.
+ * Missing, zero/flat-rate and incomplete pricing are not free inference.
+ * Historical cost may reflect cache discounts when present in the source event.
+ */
+export function estimateObservedCost(
+  candidate: Pick<ProviderCandidate, "provider" | "model" | "connectionId">,
+  inputTokens: number | undefined,
+  events: readonly RoutingEvent[],
+  now = Date.now()
+): ObservedCost | undefined {
+  if (!finitePositive(inputTokens) || !candidate.connectionId) return undefined;
+  const comparable = events.filter((event) =>
+    event.provider === candidate.provider && event.model === candidate.model &&
+    event.connectionId === candidate.connectionId &&
+    event.outcome === "success" && event.finishReason !== "length" &&
+    event.ts <= now && event.ts >= now - 30 * 60_000 &&
+    finitePositive(event.inputTokens) && event.inputTokens >= inputTokens / 2 &&
+    event.inputTokens <= inputTokens * 2 && finitePositive(event.outputTokens) &&
+    finitePositive(event.cost) && event.retries === 0 && !event.fallbackUsed
+  ).slice(0, 30);
+  if (comparable.length < 5) return undefined;
+  const costs = comparable.map((event) => event.cost! * inputTokens / event.inputTokens!).sort((a, b) => a - b);
+  const mid = Math.floor(costs.length / 2);
+  const usd = costs.length % 2 ? costs[mid] : (costs[mid - 1] + costs[mid]) / 2;
+  return finitePositive(usd) ? { usd, samples: costs.length } : undefined;
+}
+
+export interface AdaptiveSignals {
+  candidate: ProviderCandidate;
+  semantic?: number;
+  semanticConfidence?: number;
+  operational?: number;
+  observedCost?: ObservedCost;
+  score: number;
+}
+
+type AdaptiveContext = Pick<RoutingContext, "taskType" | "weights" | "manifestHint" | "estimatedInputTokens">;
+
+/** The existing weighted scorer remains the only score calculation. */
+export function buildAdaptiveSignals(
+  candidates: ProviderCandidate[],
+  context: AdaptiveContext,
+  events: readonly RoutingEvent[] = recentRoutingEvents(500),
+  now = Date.now()
+): AdaptiveSignals[] {
+  const values = candidates.map((candidate) => {
+    const quality = getProviderQuality(candidate.provider, candidate.model);
+    const hasSemantic = typeof quality.semantic === "number" &&
+      Number.isFinite(quality.semantic) && typeof quality.semanticConfidence === "number" &&
+      quality.semanticConfidence > 0;
+    const semantic = hasSemantic ? quality.semantic! : undefined;
+    const confidence = hasSemantic ? quality.semanticConfidence! : undefined;
+    return {
+      candidate,
+      semantic,
+      semanticConfidence: confidence,
+      operational: quality.samples > 0 ? quality.operational : undefined,
+      observedCost: estimateObservedCost(candidate, context.estimatedInputTokens, events, now),
+    };
+  });
+  // Compare like with like: when any account is unpriced, retain the existing
+  // catalog cost factor for all accounts. A cache hit affinity is not a hit rate.
+  const useObserved = values.length > 0 && values.every((value) => value.observedCost);
+  const projected = values.map((value) => ({
+    ...value.candidate,
+    quality: value.semantic === undefined ? 0.5 : 0.5 + value.semanticConfidence! * (value.semantic - 0.5),
+    ...(useObserved ? { costPer1MTokens: value.observedCost!.usd * 1_000_000 / context.estimatedInputTokens! } : {}),
+  }));
+  const weights = normalizeScoringWeights(context.weights);
+  const scored = scorePool(projected, context.taskType, weights, getTaskFitness, context.manifestHint);
+  const scores = new Map(scored.map((entry) => [JSON.stringify([entry.provider, entry.model, entry.connectionId]), entry.score]));
+  return values.map((value) => ({
+    ...value, score: scores.get(JSON.stringify([value.candidate.provider, value.candidate.model, value.candidate.connectionId])) ?? 0,
+  })).sort((a, b) => b.score - a.score);
+}
+
+const rounded = (value: number) => Number(value.toFixed(3));
+export function adaptiveDecisionHint(
+  signals: readonly AdaptiveSignals[],
+  options: Record<string, string>,
+  risk: TaskRisk,
+  context: AdaptiveContext
+): string {
+  const weights = normalizeScoringWeights(context.weights);
+  const seen = new Set<string>();
+  const lines: string[] = [];
+  for (const entry of signals) {
+    const model = entry.candidate.model;
+    if (seen.has(model) || !Object.hasOwn(options, model)) continue;
+    seen.add(model);
+    const quality = entry.semantic === undefined ? "unknown" : rounded(entry.semantic);
+    const cost = entry.observedCost ? "$" + Number(entry.observedCost.usd.toPrecision(3)) : "unknown";
+    lines.push(JSON.stringify(model) + ": local score " + rounded(entry.score) +
+      ", semantic quality " + quality + ", comparable observed cost " + cost);
+    if (lines.length >= 50) break;
+  }
+  return "Quality/cost policy. Task risk: " + risk +
+    ". Weights (relative, not traffic shares): quality " + rounded(weights.quality ?? 0) +
+    ", cost " + rounded(weights.costInv) + ", task fit " + rounded(weights.taskFit) +
+    ", reliability " + rounded(weights.reliability ?? 0) + ", cache affinity " + rounded(weights.cacheAffinity ?? 0) +
+    ". Choose the least costly adequate model; prefer reliable reasoning on risky work. " +
+    "Return to ordinary execution when the current phase permits. Local scores are soft hints, not probabilities. " +
+    "Unknown quality/cost is not zero; operational success does not establish correctness. " +
+    lines.join("; ");
+}
+
+/** A failed decision never authorizes a decision-only candidate. Caller supplies ordinary pool. */
+export function adaptiveFallbackPool(
+  signals: readonly AdaptiveSignals[],
+  config: DecisionRoutingConfig,
+  risk: TaskRisk,
+  phase?: TaskPhase
+): ProviderCandidate[] {
+  const healthy = signals.filter((entry) => entry.candidate.circuitBreakerState !== "OPEN");
+  const pool = healthy.length ? healthy : signals;
+  const preferred = (entry: AdaptiveSignals) => entry.semantic === undefined || entry.semanticConfidence! < 0.5 || entry.semantic >= 0.35;
+  let eligible = pool;
+  if (risk === "elevated") {
+    const strategicPhase = phase === "architecture" || phase === "planning" || phase === "review";
+    const strategic = pool.filter((entry) => entry.candidate.model === config.strategicModel && preferred(entry));
+    const advanced = pool.filter((entry) => {
+      const role = config.modelRoles?.[entry.candidate.model];
+      return (role === "advanced" || role === "large-scale" || entry.candidate.model === config.strategicModel) && preferred(entry);
+    });
+    if (strategicPhase && strategic.length) eligible = strategic;
+    else if (advanced.length) eligible = advanced;
+  }
+  const best = eligible[0];
+  if (!best) return [];
+  // Economy may win a near-tie on routine tasks; it never blindly overrides
+  // a materially stronger quality/cost score or a known poor semantic result.
+  const economy = risk === "routine" ? eligible.find((entry) =>
+    entry.candidate.model === config.economyModel && preferred(entry) && best.score - entry.score <= 0.05) : undefined;
+  const chosen = economy ?? best;
+  return eligible.filter((entry) => entry.candidate.model === chosen.candidate.model).map((entry) => entry.candidate);
+}

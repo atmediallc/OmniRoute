@@ -217,6 +217,20 @@ describe("DecisionModelSection", () => {
     expect(comboRuntimeConfigSchema.safeParse(onConfig.mock.calls.at(-1)?.[0]).success).toBe(true);
   });
 
+  it("stores specialist roles without silently changing fallback eligibility", async () => {
+    const onConfig = vi.fn();
+    render(<Harness initial={{ routerStrategy: "decision" }} onConfig={onConfig} />);
+    const capable = await screen.findByLabelText("capable: Model role", {}, { timeout: 8000 });
+    fireEvent.change(capable, { target: { value: "advanced" } });
+    expect(lastDecision(onConfig).modelRoles).toEqual({ capable: "advanced" });
+    expect(lastDecision(onConfig).decisionOnlyModels).toBeUndefined();
+    fireEvent.change(capable, { target: { value: "research" } });
+    expect(lastDecision(onConfig).modelRoles).toEqual({ capable: "research" });
+    fireEvent.change(capable, { target: { value: "standard" } });
+    expect(lastDecision(onConfig).modelRoles).toBeUndefined();
+    expect(comboRuntimeConfigSchema.safeParse(onConfig.mock.calls.at(-1)?.[0]).success).toBe(true);
+  });
+
   it("keeps advanced settings collapsed and retains existing combined roles", async () => {
     const onConfig = vi.fn();
     render(<Harness initial={{

@@ -34,6 +34,7 @@ export interface DecisionDraft {
   includeModelCosts?: boolean;
   economyModel?: string;
   strategicModel?: string;
+  modelRoles?: Record<string, DecisionSpecialistRole>;
   confidenceFloor?: number;
   confidenceMargin?: number;
   decisionOnlyModels?: string[];
@@ -89,6 +90,10 @@ export function readDecisionDraft(config: unknown): DecisionDraft {
     includeModelCosts: typeof raw.includeModelCosts === "boolean" ? raw.includeModelCosts : undefined,
     economyModel: text(raw.economyModel),
     strategicModel: text(raw.strategicModel),
+    modelRoles: isRecord(raw.modelRoles) ? Object.fromEntries(
+      Object.entries(raw.modelRoles).filter((entry): entry is [string, DecisionSpecialistRole] =>
+        SPECIALIST_ROLES.includes(entry[1] as DecisionSpecialistRole))
+    ) : undefined,
     confidenceFloor: finite(raw.confidenceFloor),
     confidenceMargin: finite(raw.confidenceMargin),
     decisionOnlyModels: Array.isArray(raw.decisionOnlyModels)
@@ -144,6 +149,9 @@ export function patchDecisionDraft(
     ([key, value]) => key.trim() && value.trim()
   );
   if (descriptions.length) cleaned.descriptions = Object.fromEntries(descriptions);
+  const roles = Object.entries(next.modelRoles ?? {}).filter(([key, role]) =>
+    key.trim() && key !== next.economyModel && key !== next.strategicModel && SPECIALIST_ROLES.includes(role));
+  if (roles.length) cleaned.modelRoles = Object.fromEntries(roles);
   return cleaned;
 }
 
@@ -168,12 +176,14 @@ export function setDecisionOnlyModel(draft: DecisionDraft, id: string, enabled: 
 }
 
 /** UI projection of existing model preferences; no new persisted fields. */
-export type DecisionModelRole = "standard" | "economy" | "strategic" | "both";
+export const SPECIALIST_ROLES = ["advanced", "large-scale", "specialist", "research"] as const;
+export type DecisionSpecialistRole = (typeof SPECIALIST_ROLES)[number];
+export type DecisionModelRole = "standard" | "economy" | "strategic" | "both" | DecisionSpecialistRole;
 
 export function getDecisionModelRole(draft: DecisionDraft, id: string): DecisionModelRole {
   const economy = draft.economyModel === id;
   const strategic = draft.strategicModel === id;
-  return economy && strategic ? "both" : economy ? "economy" : strategic ? "strategic" : "standard";
+  return economy && strategic ? "both" : economy ? "economy" : strategic ? "strategic" : draft.modelRoles?.[id] ?? "standard";
 }
 
 /** Assigning a role moves that preference only. Economy must allow ordinary fallback. */
@@ -184,7 +194,11 @@ export function setDecisionModelRole(
 ): DecisionDraft {
   const economy = role === "economy" || role === "both";
   const strategic = role === "strategic" || role === "both";
+  const modelRoles = { ...draft.modelRoles };
+  if (SPECIALIST_ROLES.includes(role as DecisionSpecialistRole)) modelRoles[id] = role as DecisionSpecialistRole;
+  else delete modelRoles[id];
   return patchDecisionDraft(draft, {
+    modelRoles,
     economyModel: economy ? id : draft.economyModel === id ? undefined : draft.economyModel,
     strategicModel: strategic ? id : draft.strategicModel === id ? undefined : draft.strategicModel,
     decisionOnlyModels: economy

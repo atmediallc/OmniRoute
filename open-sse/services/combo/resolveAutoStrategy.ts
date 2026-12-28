@@ -12,7 +12,7 @@ import { getSelfHealingManager } from "../autoCombo/selfHealing.ts";
 import { buildDecisionRoutingContext, type DecisionRuntime } from "../decision/factory.ts";
 import { getDecisionOnlyModels, isDecisionModelAllowed, ordinaryDecisionCandidates } from "../decision/modelPolicy.ts";
 import { buildComplexityRoutingHint } from "../autoCombo/complexityRouter";
-import { getModePack } from "../autoCombo/modePacks.ts";
+import { getModePack, isAdaptiveCodingPack } from "../autoCombo/modePacks.ts";
 import { recordComboIntent } from "../comboMetrics.ts";
 import { recordDecisionMetric } from "../decision/metrics.ts";
 import { classifyWithConfig } from "../intentClassifier.ts";
@@ -557,7 +557,7 @@ export async function resolveAutoStrategyOrder(
     eligibleTargets.filter((t) => t.kind === "model"),
     body,
     log,
-    routingStrategy === "decision" && decisionConfig?.valid === true && decisionConfig.config.phaseAware === true
+    routingStrategy === "decision" && decisionConfig?.valid === true && (decisionConfig.config.phaseAware ?? isAdaptiveCodingPack(modePack))
   );
 
   const {
@@ -694,6 +694,7 @@ export async function resolveAutoStrategyOrder(
             estimatedInputTokens,
             sla: slaPolicy,
             weights,
+            modePack,
             explorationRate,
             heldCandidate,
             manifestHint: autoManifestHint,

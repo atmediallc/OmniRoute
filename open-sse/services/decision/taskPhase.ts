@@ -27,7 +27,7 @@ export function classifyTaskPhase(text: string): TaskPhase {
   if (/\b(review|audit(?:a|ar|or[ií]a)?|revisa(?:r)?|code review)\b/i.test(value)) return "review";
   if (/\b(research|investig(?:a|ar|ate|aci[oó]n)|inventory|inventario|explore|explora)\b/i.test(value)) return "research";
   if (/\b(implement(?:a|ar|ation)?|refactor(?:ing|iza)?|migrat(?:e|ion)|migra(?:r)?|build|develop|desarrolla|fix|corrige|crea)\b/i.test(value)) return "implementation";
-  if (/\b(test(?:ing|s)?|pruebas?|verifica(?:r)?|validate)\b/i.test(value)) return "testing";
+  if (/\b(test(?:ing|s)?|pruebas?|verifica(?:r)?|validate|typecheck|lint)\b/i.test(value)) return "testing";
   if (/\b(commit|push|format(?:ting)?|formatea|rename|renombra)\b/i.test(value)) return "routine";
   return "unknown";
 }

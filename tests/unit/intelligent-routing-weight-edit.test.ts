@@ -100,3 +100,26 @@ test("auto reset affinity weights weekly 65 percent and session 35 percent", asy
   );
   assert.equal(fn({ limitReached: true }, undefined, now), 0);
 });
+
+test("coding preset displays actual weights and custom edits retain a 100 percent total", () => {
+  const saved = { modePack: "agentic-coding", weights: { quality: 0.9 } };
+  const current = routing.normalizeIntelligentRoutingConfig(saved);
+  assert.equal(current.weights.quality, 0.1);
+  assert.equal(current.weights.costInv, 0.2);
+  const next = patchConfig(saved, { weights: routing.setCodingWeight(current.weights, "quality", 0.35, current.modePack) });
+  assert.equal(next.modePack, "agentic-coding-custom");
+  assert.equal(next.weights.quality, 0.35);
+  assert.ok(Math.abs(Object.values(next.weights).reduce((a,b) => a+b, 0) - 1) < 1e-9);
+  assert.ok(Math.abs(parseAutoConfig({ name: "test", config: next }, []).weights.quality! - 0.35) < 1e-9);
+  const reset = patchConfig(next, { modePack: "agentic-coding" });
+  assert.equal(reset.weights.quality, 0.1);
+  assert.equal(patchConfig(next, { explorationRate: 0 }).modePack, "agentic-coding-custom");
+});
+test("quality-cost presets keep custom edits active in the runtime", () => {
+  const initial = { modePack: "quality-cost-balanced" };
+  const current = routing.normalizeIntelligentRoutingConfig(initial);
+  assert.equal(current.weights.quality, 0.35);
+  const next = patchConfig(initial, { weights: routing.setCodingWeight(current.weights, "costInv", 0.4, current.modePack) });
+  assert.equal(next.modePack, "quality-cost-custom");
+  assert.ok(Math.abs(parseAutoConfig({ name: "test", config: next }, []).weights.costInv - 0.4) < 1e-9);
+});

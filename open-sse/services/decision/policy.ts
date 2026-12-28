@@ -113,5 +113,16 @@ export function phaseDecisionInstructions(
   if (config.strategicModel && Object.hasOwn(options, config.strategicModel)) {
     hints.push(`Prefer ${JSON.stringify(config.strategicModel)} for substantial architectural decisions, planning and strategic review, not routine execution.`);
   }
+  const roleHints = {
+    advanced: "complex engineering, difficult debugging, security and concurrency",
+    "large-scale": "complex coordinated multi-file implementation and migrations",
+    specialist: "specialized work described by its operator description",
+    research: "substantial read-only research and information collection",
+  } as const;
+  for (const [id, role] of Object.entries(config.modelRoles ?? {})) {
+    if (Object.hasOwn(options, id) && Object.hasOwn(roleHints, role)) {
+      hints.push(`${JSON.stringify(id)} specializes in ${roleHints[role]}; select only when relevant.`);
+    }
+  }
   return hints.length ? [base ?? DEFAULT_DECISION_INSTRUCTIONS, ...hints].join(" ") : base;
 }
