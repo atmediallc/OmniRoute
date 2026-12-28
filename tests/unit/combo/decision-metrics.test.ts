@@ -23,3 +23,18 @@ test("decision counters distinguish fresh, joined, reused and fallback; reset re
   recordDecisionMetric("a", { kind: "reused" });
   assert.equal(getDecisionMetrics("a")?.fresh, 0);
 });
+
+test("phase and rejected-choice analytics are isolated, bounded and resettable", () => {
+  resetDecisionMetrics();
+  recordDecisionMetric("a", { kind: "phase", phase: "architecture" });
+  recordDecisionMetric("a", { kind: "rejectedChoice", model: "strategic" });
+  recordDecisionMetric("a", { kind: "rejectedChoice", model: "strategic" });
+  const snapshot = getDecisionMetrics("a");
+  assert.equal(snapshot?.phases?.architecture, 1);
+  assert.equal(snapshot?.rejectedChoices?.strategic, 2);
+  if (snapshot?.rejectedChoices) snapshot.rejectedChoices.strategic = 100;
+  assert.equal(getDecisionMetrics("a")?.rejectedChoices?.strategic, 2);
+  assert.equal(getDecisionMetrics("b"), undefined);
+  resetDecisionMetrics("a");
+  assert.equal(getDecisionMetrics("a"), undefined);
+});

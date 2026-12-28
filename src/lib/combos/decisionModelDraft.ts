@@ -30,6 +30,12 @@ export interface DecisionDraft {
   preserveDecisionOrder?: boolean;
   taskCacheMinutes?: number;
   contextAware?: boolean;
+  phaseAware?: boolean;
+  includeModelCosts?: boolean;
+  economyModel?: string;
+  strategicModel?: string;
+  confidenceFloor?: number;
+  confidenceMargin?: number;
   decisionOnlyModels?: string[];
   descriptions?: Record<string, string>;
 }
@@ -79,6 +85,12 @@ export function readDecisionDraft(config: unknown): DecisionDraft {
       typeof raw.preserveDecisionOrder === "boolean" ? raw.preserveDecisionOrder : undefined,
     taskCacheMinutes: finite(raw.taskCacheMinutes),
     contextAware: typeof raw.contextAware === "boolean" ? raw.contextAware : undefined,
+    phaseAware: typeof raw.phaseAware === "boolean" ? raw.phaseAware : undefined,
+    includeModelCosts: typeof raw.includeModelCosts === "boolean" ? raw.includeModelCosts : undefined,
+    economyModel: text(raw.economyModel),
+    strategicModel: text(raw.strategicModel),
+    confidenceFloor: finite(raw.confidenceFloor),
+    confidenceMargin: finite(raw.confidenceMargin),
     decisionOnlyModels: Array.isArray(raw.decisionOnlyModels)
       ? raw.decisionOnlyModels.filter((id): id is string => typeof id === "string")
       : undefined,
@@ -96,11 +108,16 @@ export function patchDecisionDraft(
 ): DecisionDraft {
   const next: DecisionDraft = { ...draft, ...patch };
   const cleaned: DecisionDraft = { decider: next.decider };
-  const keepText = (key: "model" | "baseUrl" | "connectionId") => {
+  const keepText = (key: "model" | "baseUrl" | "connectionId" | "economyModel" | "strategicModel") => {
     const value = next[key];
     if (typeof value === "string" && value.trim()) cleaned[key] = value;
   };
   keepText("model");
+  keepText("economyModel");
+  keepText("strategicModel");
+  for (const key of ["confidenceFloor", "confidenceMargin"] as const) {
+    if (typeof next[key] === "number" && Number.isFinite(next[key])) cleaned[key] = next[key];
+  }
   if (next.decider === "http") {
     keepText("baseUrl");
     if (next.wire) cleaned.wire = next.wire;
@@ -115,7 +132,7 @@ export function patchDecisionDraft(
   if (typeof next.maxCandidates === "number" && Number.isInteger(next.maxCandidates)) {
     cleaned.maxCandidates = next.maxCandidates;
   }
-  for (const key of ["semanticFailover", "preserveDecisionOrder", "contextAware"] as const) {
+  for (const key of ["semanticFailover", "preserveDecisionOrder", "contextAware", "phaseAware", "includeModelCosts"] as const) {
     if (typeof next[key] === "boolean") cleaned[key] = next[key];
   }
   if (typeof next.taskCacheMinutes === "number" && Number.isFinite(next.taskCacheMinutes)) {
