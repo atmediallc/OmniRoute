@@ -49,6 +49,7 @@ import { parseModel } from "./model.ts";
 import { rejectRetiredAutoComboCandidates } from "./modelLifecycle.ts";
 import { createComboContext } from "./combo/context.ts";
 import { phaseComboSetup } from "./combo/comboSetup.ts";
+import { decisionMethod } from "./decision/compositeRouting.ts";
 import { withComboServiceTier } from "./combo/comboServiceTier.ts";
 
 import { projectAccountTier, type ProviderCandidate } from "./autoCombo/scoring.ts";
@@ -925,7 +926,8 @@ async function handleComboChatInner({
   const preserveDecisionOrder =
     autoConfig?.routingStrategy === "decision" &&
     autoConfig.decisionConfig?.valid &&
-    autoConfig.decisionConfig.config.preserveDecisionOrder === true;
+    (autoConfig.decisionConfig.config.preserveDecisionOrder === true ||
+      decisionMethod(autoConfig.decisionConfig.config) === "multi");
   const config = accountPreferenceAttemptConfig(
     disableFallbackCompression ? { ...setupConfig, fallbackCompressionMode: "off" } : setupConfig,
     hasAccountPreferences

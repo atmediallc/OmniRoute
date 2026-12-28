@@ -13,13 +13,14 @@ import {
   listStrategies,
   selectWithStrategyAsync,
 } from "../../../open-sse/services/autoCombo/routerStrategy.ts";
-import type { ProviderCandidate } from "../../../open-sse/services/autoCombo/scoring.ts";
+import { normalizeScoringWeights, type ProviderCandidate } from "../../../open-sse/services/autoCombo/scoring.ts";
 import { resolveDecisionRoutingConfig } from "../../../open-sse/services/decision/schema.ts";
 import { buildDecisionRoutingContext } from "../../../open-sse/services/decision/factory.ts";
 import { runInDecisionScope } from "../../../open-sse/services/decision/scope.ts";
 import { DECISION_API_KEY_ENV } from "../../../open-sse/services/decision/credentials.ts";
 import type { Decider, DecisionChoiceRequest } from "../../../open-sse/services/decision/types.ts";
 import { AUTO_ROUTING_STRATEGY_VALUES } from "../../../src/shared/constants/routingStrategies.ts";
+import { resetQualityTracker, setSemanticQuality } from "../../../open-sse/services/routing/quality.ts";
 
 const FLAG = "COMBO_DECISION_ROUTER_ENABLED";
 
@@ -719,4 +720,153 @@ test("adaptive fallback respects protected strategic model even on elevated risk
   assert.equal(result.model, "cheap");
   assert.match(result.reason, /quality-cost risk=elevated/);
   assert.match(spy.requests[0].instructions ?? "", /Task risk: elevated/);
+});
+
+test("shadow comparison keeps Choice instructions and fallback policy unchanged", async () => {
+  const expanded = [...pool, { ...pool[0], model: "other", connectionId: "c1" }];
+  const spy = spyDecider({
+    ok: true,
+    choice: "capable",
+    confidence: 0.4,
+    probabilities: { cheap: 0.01, capable: 0.52, other: 0.47 },
+    latencyMs: 1,
+  });
+  const strategy = new DecisionStrategyImpl({
+    fallback: rules,
+    isEnabled: () => true,
+    createDecider: spy.createDecider,
+  });
+  fallbackPools.length = 0;
+  const result = await strategy.selectAsync(
+    expanded,
+    context({ decider: "systemone", decisionMethod: "shadow", minConfidence: 0.65 })
+  );
+  assert.doesNotMatch(spy.requests[0].instructions ?? "", /Quality\/cost policy/);
+  assert.match(result.reason, /fallback \(low_confidence\)/);
+  assert.equal(fallbackPools[0]?.some((item) => item.model === "cheap"), false);
+});
+
+test("weighted mode owns execution order without an explicit preserve flag", async () => {
+  const spy = spyDecider({
+    ok: true,
+    choice: "capable",
+    confidence: 0.9,
+    probabilities: { cheap: 0.2, capable: 0.8 },
+    latencyMs: 1,
+    assessment: {
+      intent: "routine",
+      complexity: { score: 0, confidence: 1 },
+      risk: { score: 0, confidence: 1 },
+      advanced: 0,
+      models: {
+        cheap: { adequacy: 0.9, fit: { score: 0.9, confidence: 0.9 } },
+        capable: { adequacy: 0.99, fit: { score: 1, confidence: 0.9 } },
+      },
+    },
+  });
+  const strategy = new DecisionStrategyImpl({
+    fallback: rules,
+    isEnabled: () => true,
+    createDecider: spy.createDecider,
+  });
+  const result = await strategy.selectAsync(
+    pool,
+    context({ decider: "systemone", decisionMethod: "multi", economyModel: "cheap" })
+  );
+  assert.equal(result.preserveDecisionOrder, true);
+  assert.ok(result.acceptedDecisionModel === "cheap" || result.acceptedDecisionModel === "capable");
+});
+
+test("adaptive task cache invalidates on material semantic evidence changes", async () => {
+  resetQualityTracker();
+  try {
+    const spy = spyDecider(picked("capable"));
+    const strategy = new DecisionStrategyImpl({
+      fallback: rules,
+      isEnabled: () => true,
+      createDecider: spy.createDecider,
+    });
+    const config = { decider: "systemone", taskCacheMinutes: 5, phaseAware: false };
+    const adaptiveContext = (body: unknown) => ({
+      ...scopedTaskContext(body, taskScope, config),
+      modePack: "quality-cost-balanced",
+    });
+    await strategy.selectAsync(pool, adaptiveContext(firstTaskBody));
+    await strategy.selectAsync(pool, adaptiveContext(continuedTaskBody));
+    assert.equal(spy.requests.length, 1);
+    setSemanticQuality("p", "cheap", 0.9, 0.8);
+    const result = await strategy.selectAsync(pool, adaptiveContext(continuedTaskBody));
+    assert.equal(spy.requests.length, 2);
+    assert.doesNotMatch(result.reason, /task decision reused/);
+  } finally {
+    resetQualityTracker();
+  }
+});
+
+test("weighted mode can choose the deterministic winner while raw Choice stays diagnostic", async () => {
+  const typed = {
+    intent: "implementation",
+    complexity: { score: 0.1, confidence: 0.9 },
+    risk: { score: 0.05, confidence: 0.9 },
+    advanced: 0.1,
+    models: {
+      cheap: { adequacy: 0.95, fit: { score: 0.9, confidence: 0.9 } },
+      capable: { adequacy: 0.95, fit: { score: 0.9, confidence: 0.9 } },
+    },
+  };
+  const spy = spyDecider({
+    ok: true,
+    choice: "capable",
+    confidence: 0.8,
+    probabilities: { cheap: 0.3, capable: 0.7 },
+    latencyMs: 1,
+    assessment: typed,
+  });
+  const strategy = new DecisionStrategyImpl({
+    fallback: rules,
+    isEnabled: () => true,
+    createDecider: spy.createDecider,
+  });
+  const weights = normalizeScoringWeights({ costInv: 1 });
+  const result = await strategy.selectAsync(pool, {
+    ...context({ decider: "systemone", decisionMethod: "multi", economyModel: "cheap" }),
+    weights,
+  });
+  assert.equal(result.model, "cheap");
+  assert.equal(result.acceptedDecisionModel, "cheap");
+  assert.equal(result.preserveDecisionOrder, true);
+  assert.match(result.reason, /composite=multi; rawChoice="capable"; weighted="cheap"/);
+});
+
+test("shadow evaluates the weighted policy but executes the original accepted Choice", async () => {
+  const typed = {
+    intent: "implementation",
+    complexity: { score: 0.1, confidence: 0.9 },
+    risk: { score: 0.05, confidence: 0.9 },
+    advanced: 0.1,
+    models: {
+      cheap: { adequacy: 0.95, fit: { score: 0.9, confidence: 0.9 } },
+      capable: { adequacy: 0.95, fit: { score: 0.9, confidence: 0.9 } },
+    },
+  };
+  const spy = spyDecider({
+    ok: true,
+    choice: "capable",
+    confidence: 0.8,
+    probabilities: { cheap: 0.3, capable: 0.7 },
+    latencyMs: 1,
+    assessment: typed,
+  });
+  const strategy = new DecisionStrategyImpl({
+    fallback: rules,
+    isEnabled: () => true,
+    createDecider: spy.createDecider,
+  });
+  const result = await strategy.selectAsync(pool, {
+    ...context({ decider: "systemone", decisionMethod: "shadow", economyModel: "cheap" }),
+    weights: normalizeScoringWeights({ costInv: 1 }),
+  });
+  assert.equal(result.model, "capable");
+  assert.equal(result.acceptedDecisionModel, "capable");
+  assert.match(result.reason, /composite=shadow; rawChoice="capable"; weighted="cheap"/);
 });

@@ -109,6 +109,17 @@ test("preview labels below-threshold answers as fallback, not accepted selection
   assert.equal(result.test?.status, "fallback");
   assert.equal(result.test?.reason, "low_confidence");
   assert.equal(result.test?.confidence, 0.4);
+  assert.equal(result.test?.choice, undefined);
+  assert.equal(result.test?.rawChoice, "gpt-4o");
+});
+
+test("preview simulation marks unknown catalog prices instead of quoting a median", async () => {
+  const result = await buildDecisionPreview(
+    { models, decision: { decider: "systemone" }, scenario: { estimatedInputTokens: 1000, requiresTools: false } },
+    { getPricing: async () => null, isEnabled: () => true, contextLimit: () => 100000 }
+  );
+  assert.equal(result.simulation?.candidates[0].pricingSource, "unknown");
+  assert.equal(result.simulation?.candidates[1].pricingSource, "unknown");
 });
 
 

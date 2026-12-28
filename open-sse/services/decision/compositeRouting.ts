@@ -11,7 +11,7 @@ import { MAX_ASSESSED_MODELS } from "./jevAssessment.ts";
 import { decisionRejectionReason, validatedDecisionProbabilities } from "./policy.ts";
 
 const MIN_WEIGHTED_MARGIN = 0.03;
-const isUnit = (value: number) => Number.isFinite(value) && value >= 0 && value <= 1;
+const isUnit = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
 
 export function decisionMethod(config: DecisionRoutingConfig): "choice" | "shadow" | "multi" {
   return config.decider === "systemone" ? config.decisionMethod ?? "choice" : "choice";
@@ -67,11 +67,21 @@ function assessRisk(
   return "unknown";
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
 function validAssessment(value: JevAssessment | undefined): value is JevAssessment {
-  return !!value &&
-    isUnit(value.risk.score) && isUnit(value.risk.confidence) &&
+  if (!value || typeof value !== "object" || typeof value.intent !== "string") return false;
+  if (!isRecord(value.risk) || !isRecord(value.complexity) || !isRecord(value.models)) return false;
+  return isUnit(value.risk.score) && isUnit(value.risk.confidence) &&
     isUnit(value.complexity.score) && isUnit(value.complexity.confidence) &&
     isUnit(value.advanced);
+}
+
+function validModelEvidence(value: unknown): value is JevAssessment["models"][string] {
+  return isRecord(value) && isUnit(value.adequacy) &&
+    isRecord(value.fit) && isUnit(value.fit.score) && isUnit(value.fit.confidence);
 }
 
 /** Shadow never overrides Choice. Weighted mode may authorize a protected model
@@ -112,10 +122,8 @@ export function composeJevDecision(
     const id = candidate.model;
     const evidence = Object.hasOwn(assessment.models, id) ? assessment.models[id] : undefined;
     if (
-      !factors || !Object.hasOwn(options, id) || !evidence ||
-      candidate.circuitBreakerState === "OPEN" ||
-      !isUnit(evidence.adequacy) || !isUnit(evidence.fit.score) ||
-      !isUnit(evidence.fit.confidence)
+      !factors || !Object.hasOwn(options, id) || !validModelEvidence(evidence) ||
+      candidate.circuitBreakerState === "OPEN"
     ) continue;
 
     const protectedModel = restricted.has(id);

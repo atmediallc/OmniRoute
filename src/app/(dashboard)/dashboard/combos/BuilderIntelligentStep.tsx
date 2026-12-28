@@ -1,6 +1,5 @@
 "use client";
 
-import { useMemo } from "react";
 import AccountPreferencesEditor from "./AccountPreferencesEditor";
 import { Slider } from "@omniroute/ui-kit/slider";
 import Badge from "@/shared/components/Badge";
@@ -213,10 +212,7 @@ export default function BuilderIntelligentStep({
   const codingWeights = isEditableCodingPack(normalizedConfig.modePack);
   const displayedWeights = codingWeights ? normalizeCodingWeights(normalizedConfig.weights, normalizedConfig.modePack) : normalizedConfig.weights;
   const isSlaAwareStrategy = ["sla-aware", "sla"].includes(normalizedConfig.routerStrategy);
-  const providerOptions = useMemo(
-    () => toProviderOptions(activeProviders, normalizedConfig.candidatePool),
-    [activeProviders, normalizedConfig.candidatePool]
-  );
+  const providerOptions = toProviderOptions(activeProviders, normalizedConfig.candidatePool);
 
   const updateConfig = (patch: Record<string, unknown>) => {
     onChange(applyIntelligentRoutingConfigPatch(config, patch));

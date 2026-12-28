@@ -75,6 +75,7 @@ export interface DecisionSimulation {
     estimatedCost: number;
     excluded: Array<"tools" | "context" | "budget">;
     decisionOnly: boolean;
+    pricingSource?: "catalog" | "unknown";
     localScore?: number;
     policyScores?: Record<string, number>;
   }>;
@@ -171,7 +172,7 @@ export async function buildDecisionPreview(
               !(deps.supportsEmulatedTools ?? providerSupportsEmulatedToolCalling)(candidate.provider)) excluded.push("tools");
           if (contextLimit !== null && contextLimit < scenario.estimatedInputTokens) excluded.push("context");
           if (scenario.budgetCap !== undefined && estimatedCost > scenario.budgetCap) excluded.push("budget");
-          return { modelStr: candidate.modelStr, model: candidate.model, contextLimit, estimatedCost, excluded, decisionOnly: restricted.has(candidate.model) };
+          return { modelStr: candidate.modelStr, model: candidate.model, contextLimit, estimatedCost, excluded, decisionOnly: restricted.has(candidate.model), pricingSource: candidate.pricingSource };
         }),
         fallbackOrder: [],
         liveChecksRequired: true,
@@ -260,7 +261,7 @@ export async function buildDecisionPreview(
     };
   }
   const rejected = decisionRejectionReason(result, decisionOptions, config.minConfidence, config);
-  const selected = rejected && result.composite?.mode === "multi" ? undefined : effectiveChoice(result);
+  const selected = rejected ? undefined : effectiveChoice(result);
   if (simulation && !rejected && selected) {
     const probabilities = config.semanticFailover ? validatedDecisionProbabilities(result, decisionOptions) : undefined;
     const ranked = orderByStrategyRanking(candidates, probabilities ? buildSemanticRanking(candidates, probabilities) : undefined);

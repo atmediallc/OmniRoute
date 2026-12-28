@@ -237,17 +237,22 @@ export class DecisionStrategyImpl implements RouterStrategy {
             (item) => item.model === config.economyModel && !decisionOnly.has(item.model) && item.circuitBreakerState !== "OPEN"
           );
           const fallbackPool = adaptiveRisk || preferred || !ordinaryShortlist.length ? candidates : ordinaryShortlist;
-          const picked = this.fallbackDecision(fallbackPool, context, rejected, kind,
-            answer.composite?.mode === "multi" ? answer.composite.risk : undefined);
-          recordDecisionMetric(metricName, { kind: "rejectedChoice", model: answer.choice });
           const distribution = validatedDecisionProbabilities(answer, options);
-          const diagnostics = config.phaseAware
-            ? `; phase=${phase?.phase ?? "unknown"}; preferred=${JSON.stringify(answer.choice)}; probabilities=${JSON.stringify(distribution ?? {})}`
-            : "";
-          return {
-            ...picked,
-            reason: `${picked.reason}; confidence=${formatScore(answer.confidence)}; minimum=${config.minConfidence}; shortlist=${new Set(shortlist.map((item) => item.model)).size}/${menuSize}${diagnostics}`,
-          };
+          const detail = `confidence=${formatScore(answer.confidence)}; minimum=${config.minConfidence}; shortlist=${new Set(shortlist.map((item) => item.model)).size}/${menuSize}${
+            config.phaseAware
+              ? `; phase=${phase?.phase ?? "unknown"}; preferred=${JSON.stringify(answer.choice)}; probabilities=${JSON.stringify(distribution ?? {})}`
+              : ""
+          }`;
+          const picked = this.fallbackDecision(
+            fallbackPool,
+            context,
+            rejected,
+            kind,
+            answer.composite?.mode === "multi" ? answer.composite.risk : undefined,
+            detail
+          );
+          recordDecisionMetric(metricName, { kind: "rejectedChoice", model: answer.choice });
+          return picked;
         }
         return this.fallbackDecision(candidates, context, rejected, kind);
       }
@@ -354,7 +359,10 @@ export class DecisionStrategyImpl implements RouterStrategy {
     );
     if (!turn) return { skip: "no_user_text", kind: config.decider };
     const adaptive = isAdaptiveCodingPack(context.modePack);
-    const effectiveConfig = (adaptive || method === "multi") && config.phaseAware === undefined ? { ...config, phaseAware: true } : config;
+    // Shadow evaluates the comparison only: it must not change instructions or
+    // fallback policy as if this were an adaptive or weighted decision.
+    const adaptivePolicy = adaptive || method === "multi";
+    const effectiveConfig = adaptivePolicy && config.phaseAware === undefined ? { ...config, phaseAware: true } : config;
     const phase = effectiveConfig.phaseAware ? analyzeTaskPhase(decision.body ?? { messages: context.messages }, turn) : undefined;
     const signals = adaptive || method !== "choice"
       ? buildAdaptiveSignals(candidates, context, undefined, Date.now(), phase?.phase)
@@ -363,9 +371,10 @@ export class DecisionStrategyImpl implements RouterStrategy {
     if (menu.length < 2) return { skip: "single_option", kind: config.decider };
     const options = describeDecisionMenu(menu, candidates, config.descriptions, config.includeModelCosts ?? adaptive);
     // Coarse buckets avoid invalidating on every minor metric fluctuation.
-    const evidenceSignature = method === "multi" ? JSON.stringify(signals.filter(s=>menu.includes(s.candidate.model)).map(s=>[s.candidate.model, Math.round((s.semantic??0.5)*10), Math.round((s.operational??0.5)*10), Math.round(s.score*10)]).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)))) : undefined;
+    const evidenceSignature = adaptive || method !== "choice" ? JSON.stringify(signals.filter(s=>menu.includes(s.candidate.model)).map(s=>[s.candidate.model, Math.round((s.semantic??0.5)*10), Math.round((s.operational??0.5)*10), Math.round(s.score*10)]).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)))) : undefined;
     return { config: effectiveConfig, decision, options, turn, menuSize: menu.length, phase, evidenceSignature, signals,
-      ...((adaptive || method === "multi") ? { adaptiveRisk: classifyTaskRisk(turn.state, phase?.phase), adaptiveWeights: normalizeScoringWeights(context.weights) } : {}) };
+      ...(adaptivePolicy ? { adaptiveRisk: classifyTaskRisk(turn.state, phase?.phase) } : {}),
+      ...(adaptive || method !== "choice" ? { adaptiveWeights: normalizeScoringWeights(context.weights) } : {}) };
   }
 
   /**
@@ -402,7 +411,8 @@ export class DecisionStrategyImpl implements RouterStrategy {
         turn.state,
         prepared.phase ?? null,
         ...(prepared.evidenceSignature ? [prepared.evidenceSignature] : []),
-        ...(prepared.adaptiveRisk ? [prepared.adaptiveRisk, prepared.adaptiveWeights] : []),
+        ...(prepared.adaptiveRisk ? [prepared.adaptiveRisk] : []),
+        ...(prepared.adaptiveWeights ? [prepared.adaptiveWeights] : []),
       ]),
       { key: this.taskKeySecret }
     );
@@ -413,7 +423,8 @@ export class DecisionStrategyImpl implements RouterStrategy {
     context: RoutingContext,
     reason: string,
     kind?: string,
-    semanticRisk?: TaskRisk
+    semanticRisk?: TaskRisk,
+    detail?: string
   ): RoutingDecision {
     recordDecisionMetric(context.decision?.comboName, { kind: "fallback", reason });
     const candidates = ordinaryDecisionCandidates(pool, getDecisionOnlyModels(context.decision?.config));
@@ -435,6 +446,6 @@ export class DecisionStrategyImpl implements RouterStrategy {
     }
     const decision = this.fallback.select(preferred.length ? preferred : candidates, context);
     const label = kind ? `decision(${kind})` : "decision";
-    return { ...decision, ...(preferred.length ? { preserveDecisionOrder: true } : {}), reason: `${label}: fallback (${reason}); ${risk ? `quality-cost risk=${risk}; ` : ""}${decision.reason}` };
+    return { ...decision, ...(preferred.length ? { preserveDecisionOrder: true } : {}), reason: `${label}: fallback (${reason}); ${detail ? `${detail}; ` : ""}${risk ? `quality-cost risk=${risk}; ` : ""}${decision.reason}` };
   }
 }

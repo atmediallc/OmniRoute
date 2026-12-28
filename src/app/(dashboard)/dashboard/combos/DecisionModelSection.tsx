@@ -87,7 +87,13 @@ function TestResult({ t, result }: { t: any; result: DecisionPreviewTest }) {
   return (
     <div className="mt-2 rounded border border-border p-2 text-xs">
       <p className="text-text-main">
-        → <span className="font-mono font-semibold">{result.choice}</span>
+        {result.choice ? (
+          <>
+            → <span className="font-mono font-semibold">{result.choice}</span>
+          </>
+        ) : (
+          <span className="font-semibold">{getI18nOrFallback(t, "decisionNotSelected", "No model accepted")}</span>
+        )}
         <span className="text-text-muted">
           {"  "}
           {result.composite ? getI18nOrFallback(t, "decisionRawConfidence", "Raw Choice confidence") : getI18nOrFallback(t, "decisionTestConfidence", "confidence")}{" "}
@@ -600,7 +606,9 @@ function SimulationResult({ t, simulation }: { t: Parameters<typeof getI18nOrFal
               {candidate.excluded.length ? candidate.excluded.join(", ") : getI18nOrFallback(t, "decisionSimEligible", "Eligible (static)")}
               {candidate.contextLimit !== null ? ` · ${candidate.contextLimit.toLocaleString()} context` : ""}
               {candidate.decisionOnly ? " · Decision only" : ""}
-              {" · ~$"}{candidate.estimatedCost.toFixed(4)}
+              {candidate.pricingSource === "unknown"
+                ? ` · ${getI18nOrFallback(t, "decisionPriceUnknown", "catalog price unknown")}`
+                : ` · ~$${candidate.estimatedCost.toFixed(4)}`}
               {candidate.localScore !== undefined && ` · Policy ${candidate.localScore.toFixed(3)}`}
               {candidate.policyScores && <span className="block">{Object.entries(candidate.policyScores).map(([pack, score]) => `${pack.replace("quality-cost-", "")}: ${score.toFixed(3)}`).join(" · ")}</span>}
             </span>
@@ -623,7 +631,7 @@ function DecisionTestPanel({
   t: any;
   draft: DecisionDraft;
   stepModels: string[];
-  policy?: { modePack: string; weights: IntelligentRoutingWeights };
+  policy?: { modePack?: string; weights: IntelligentRoutingWeights };
 }) {
   const [prompt, setPrompt] = useState("");
   const [simulate, setSimulate] = useState(false);
@@ -744,7 +752,10 @@ export default function DecisionModelSection({
 }) {
   const draft = readDecisionDraft(config);
   const routing = normalizeIntelligentRoutingConfig(config);
-  const adaptive = isAdaptiveCodingPack(routing.modePack);
+  // Pass the saved pack name (not the UI default) so the preview resolves the
+  // same weights as parseAutoConfig for combos without an explicit modePack.
+  const savedModePack = typeof config.modePack === "string" && config.modePack.trim() ? config.modePack : undefined;
+  const adaptive = isAdaptiveCodingPack(savedModePack);
   const preview = useDecisionPreview(stepModels);
   const update: UpdateDraft = (patch) => onChange(patchDecisionDraft(draft, patch));
 
@@ -818,7 +829,7 @@ export default function DecisionModelSection({
         <summary className="cursor-pointer text-sm font-medium text-text-main">
           {getI18nOrFallback(t, "decisionTestTitle", "Test decision")}
         </summary>
-        <DecisionTestPanel t={t} draft={draft} stepModels={stepModels} policy={adaptive || (draft.decider === "systemone" && draft.decisionMethod && draft.decisionMethod !== "choice") ? { modePack: routing.modePack, weights: routing.weights } : undefined} />
+        <DecisionTestPanel t={t} draft={draft} stepModels={stepModels} policy={adaptive || (draft.decider === "systemone" && draft.decisionMethod && draft.decisionMethod !== "choice") ? { ...(savedModePack ? { modePack: savedModePack } : {}), weights: routing.weights } : undefined} />
       </details>
     </Card.Section>
   );

@@ -279,4 +279,78 @@ describe("DecisionModelSection", () => {
       prompt: "prove this theorem",
     });
   });
+  it("forwards the saved weighted pack and resolved weights to the decision test", async () => {
+    render(
+      <Harness
+        initial={{
+          routerStrategy: "decision",
+          modePack: "quality-cost-balanced",
+          decision: { decider: "systemone", decisionMethod: "multi" },
+        }}
+        onConfig={() => {}}
+      />
+    );
+    await screen.findByLabelText("cheap", {}, { timeout: 8000 });
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        menu: ["cheap", "capable"],
+        generated,
+        test: {
+          status: "selected",
+          choice: "cheap",
+          rawChoice: "capable",
+          composite: { mode: "multi", selected: "cheap", risk: "routine", scores: { cheap: 0.9, capable: 0.7 } },
+          confidence: 0.8,
+          probabilities: { cheap: 0.7, capable: 0.3 },
+          latencyMs: 12,
+        },
+      })
+    );
+    fireEvent.click(screen.getByText("Test decision"));
+    fireEvent.change(screen.getByPlaceholderText("Example prompt"), { target: { value: "fix a typo" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Test" }));
+    });
+    await screen.findByText("cheap", { selector: "span.font-mono.font-semibold" }, { timeout: 8000 });
+    const [, init] = fetchMock.mock.calls
+      .filter(([url]) => String(url).includes("/api/combos/decision-preview"))
+      .at(-1) as [string, RequestInit];
+    const body = JSON.parse(String(init.body)) as { modePack?: string; weights?: { quality?: number; costInv?: number } };
+    expect(body.modePack).toBe("quality-cost-balanced");
+    expect(body.weights?.quality).toBeCloseTo(0.35, 4);
+    expect(body.weights?.costInv).toBeCloseTo(0.3, 4);
+  });
+
+  it("does not present an abstained weighted decision as a selected model", async () => {
+    render(
+      <Harness
+        initial={{ routerStrategy: "decision", decision: { decider: "systemone", decisionMethod: "multi" } }}
+        onConfig={() => {}}
+      />
+    );
+    await screen.findByLabelText("cheap", {}, { timeout: 8000 });
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        menu: ["cheap", "capable"],
+        generated,
+        test: {
+          status: "fallback",
+          reason: "low_confidence",
+          rawChoice: "capable",
+          composite: { mode: "multi", risk: "elevated", scores: {} },
+          confidence: 0.4,
+          probabilities: { cheap: 0.4, capable: 0.6 },
+          latencyMs: 12,
+        },
+      })
+    );
+    fireEvent.click(screen.getByText("Test decision"));
+    fireEvent.change(screen.getByPlaceholderText("Example prompt"), { target: { value: "migrate production data" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Test" }));
+    });
+    await screen.findByText("No model accepted", {}, { timeout: 8000 });
+    expect(screen.queryByText("capable", { selector: "span.font-mono.font-semibold" })).toBeNull();
+  });
+
 });

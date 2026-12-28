@@ -130,3 +130,30 @@ test("decision candidate limit is optional and bounded from 2 to 50", () => {
   assert.equal(decisionRoutingConfigSchema.safeParse({ decider: "systemone", maxCandidates: 2 }).success, true);
   assert.equal(decisionRoutingConfigSchema.safeParse({ decider: "systemone", maxCandidates: 50 }).success, true);
 });
+
+test("decision method and extra model roles round-trip and reject invalid shapes", () => {
+  const decision = {
+    decider: "systemone",
+    decisionMethod: "multi",
+    modelRoles: { "gpt-4o-mini": "advanced", claude: "specialist", researcher: "research" },
+  };
+  assert.deepEqual(
+    createComboSchema.parse({ ...base, config: { decision } }).config?.decision,
+    decision
+  );
+  for (const decisionMethod of ["compare", "", null, 1]) {
+    assert.equal(
+      decisionRoutingConfigSchema.safeParse({ decider: "systemone", decisionMethod }).success,
+      false
+    );
+  }
+  assert.equal(
+    decisionRoutingConfigSchema.safeParse({ decider: "systemone", modelRoles: { m: "economy" } }).success,
+    false
+  );
+  const tooMany = Object.fromEntries(Array.from({ length: 51 }, (_, i) => [`m${i}`, "advanced"]));
+  assert.equal(
+    decisionRoutingConfigSchema.safeParse({ decider: "systemone", modelRoles: tooMany }).success,
+    false
+  );
+});

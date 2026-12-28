@@ -131,3 +131,53 @@ test("invalid numeric price shapes are not treated as zero", async () => {
     assert.equal(profiles.size, 0);
   }
 });
+
+test("malformed assessment shapes abstain without throwing", () => {
+  for (const assessment of [
+    { intent: "routine" },
+    { intent: "routine", risk: undefined, complexity: { score: 0, confidence: 1 }, advanced: 0, models: {} },
+    { intent: "routine", risk: { score: 0, confidence: 1 }, complexity: { score: 0, confidence: 1 }, advanced: 0, models: null },
+    { intent: "routine", risk: { score: 0, confidence: 1 }, complexity: { score: 0, confidence: 1 }, advanced: 0, models: { cheap: null } },
+  ]) {
+    const result = composeJevDecision(
+      { ...answer(), assessment: assessment as never },
+      menu,
+      config,
+      signals,
+      weights("quality"),
+      "routine"
+    );
+    assert.ok(result.ok);
+    if (result.ok) {
+      assert.equal(result.composite?.selected, undefined);
+      assert.equal(decisionRejectionReason(result, menu, 0.5, config), "low_confidence");
+    }
+  }
+});
+
+test("prototype-like model ids stay own data keys and cannot pollute prototypes", () => {
+  const ids = ["__proto__", "constructor"];
+  const criteria = Object.fromEntries(ids.map((id) => [id, `Model ${id}`]));
+  const questions = buildJevQuestions(criteria, "implementation");
+  const intentCriteria = questions.intent.type === "choice" ? Object.keys(questions.intent.criteria) : [];
+  const evidence = {
+    answers: {
+      intent: { type: "choice", choice: "implementation", confidence: 1, probabilities: Object.fromEntries(intentCriteria.map((id) => [id, id === "implementation" ? 1 : 0])) },
+      complexity: score(0),
+      risk: score(0),
+      advanced: { type: "noul", noul: 0.1 },
+      adequacy_0: { type: "noul", noul: 0.9 },
+      fit_0: score(3),
+      adequacy_1: { type: "noul", noul: 0.9 },
+      fit_1: score(3),
+    },
+  };
+  const parsed = parseJevAssessment(evidence, ids);
+  assert.ok(parsed);
+  if (!parsed) return;
+  assert.equal(Object.hasOwn(parsed.models, "__proto__"), true);
+  assert.equal(Object.hasOwn(parsed.models, "constructor"), true);
+  assert.equal(Object.getPrototypeOf(parsed.models), Object.prototype);
+  assert.equal(({} as Record<string, unknown>).noul, undefined);
+  assert.equal(({} as Record<string, unknown>).adequacy, undefined);
+});
