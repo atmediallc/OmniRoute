@@ -699,6 +699,7 @@ export async function resolveAutoStrategyOrder(
               decisionConfig,
               {
                 ...deps.decisionRuntime,
+                comboName: combo.name,
                 taskScope:
                   relayOptions?.apiKeyId && relayOptions.conversationId
                     ? {

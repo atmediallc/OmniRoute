@@ -5,6 +5,7 @@
  */
 
 import { recordProviderUsage } from "./autoCombo/providerDiversity";
+import { decisionMetricNames, getDecisionMetrics, resetDecisionMetrics, type DecisionMetrics } from "./decision/metrics.ts";
 
 interface ModelMetrics {
   requests: number;
@@ -60,6 +61,7 @@ interface ComboTargetMetricsView extends ComboTargetMetrics {
 }
 
 interface ComboMetricsView extends ComboMetricsEntry {
+  decision?: DecisionMetrics;
   productionTraffic: boolean;
   avgLatencyMs: number;
   successRate: number;
@@ -437,12 +439,14 @@ function getComboShadowMetrics(comboName: string): ComboShadowMetricsView {
  */
 export function getComboMetrics(comboName: string): ComboMetricsView | null {
   const productionCombo = metrics.get(comboName);
+  const decision = getDecisionMetrics(comboName);
   const combo =
-    productionCombo || (shadowMetrics.has(comboName) ? createComboEntry("priority") : null);
+    productionCombo || (shadowMetrics.has(comboName) || decision ? createComboEntry("priority") : null);
   if (!combo) return null;
 
   return {
     ...combo,
+    ...(decision ? { decision } : {}),
     productionTraffic: !!productionCombo && productionCombo.totalRequests > 0,
     persistedSkipBypassed: getPersistedSkipBypassed(comboName),
     avgLatencyMs:
@@ -503,7 +507,7 @@ export function getComboModelMetric(
  */
 export function getAllComboMetrics(): Record<string, ComboMetricsView | null> {
   const result: Record<string, ComboMetricsView | null> = {};
-  for (const name of new Set([...metrics.keys(), ...shadowMetrics.keys()])) {
+  for (const name of new Set([...metrics.keys(), ...shadowMetrics.keys(), ...decisionMetricNames()])) {
     result[name] = getComboMetrics(name);
   }
   return result;
@@ -530,6 +534,7 @@ export function recordComboIntent(comboName: string, intent: string): void {
  * Reset metrics for a specific combo.
  */
 export function resetComboMetrics(comboName: string): void {
+  resetDecisionMetrics(comboName);
   metrics.delete(comboName);
   shadowMetrics.delete(comboName);
   persistedSkipBypassed.delete(comboName);
@@ -539,6 +544,7 @@ export function resetComboMetrics(comboName: string): void {
  * Reset all combo metrics.
  */
 export function resetAllComboMetrics(): void {
+  resetDecisionMetrics();
   clearInterval(_metricsCleanupTimer);
   metrics.clear();
   shadowMetrics.clear();

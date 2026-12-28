@@ -1,0 +1,34 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { DecisionSingleFlight } from "../../../open-sse/services/decision/singleFlight.ts";
+import { decisionFailure } from "../../../open-sse/services/decision/types.ts";
+
+test("aborting one waiter does not cancel another; completion clears the flight", async () => {
+  const flights = new DecisionSingleFlight();
+  const caller = new AbortController();
+  let calls = 0;
+  let finish: () => void = () => {};
+  const execute = async (signal: AbortSignal) => {
+    calls++;
+    await new Promise<void>((resolve) => { finish = resolve; });
+    assert.equal(signal.aborted, false);
+    return decisionFailure("network_error");
+  };
+  const first = flights.run("same", caller.signal, 1000, execute);
+  const second = flights.run("same", undefined, 1000, execute);
+  await Promise.resolve();
+  caller.abort();
+  assert.equal((await first).result.ok, false);
+  finish();
+  assert.equal((await second).joined, true);
+  assert.equal(calls, 1);
+  assert.equal((await flights.run("same", undefined, 1000, async () => decisionFailure("timeout"))).joined, false);
+});
+
+test("capacity and timeout are bounded", async () => {
+  const flights = new DecisionSingleFlight(1);
+  const first = flights.run("one", undefined, 10, () => new Promise(() => {}));
+  const busy = await flights.run("two", undefined, 10, async () => decisionFailure("timeout"));
+  assert.deepEqual(busy.result, decisionFailure("cooldown"));
+  assert.deepEqual((await first).result, decisionFailure("timeout"));
+});

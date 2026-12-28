@@ -16,6 +16,9 @@
  * decider is built, so no credential is read and nothing is fetched.
  */
 import { randomBytes } from "node:crypto";
+import { DecisionSingleFlight } from "../decision/singleFlight.ts";
+import { clampDecisionTimeout } from "../decision/config.ts";
+import { recordDecisionMetric } from "../decision/metrics.ts";
 import { isRegisteredFeatureFlagEnabled } from "../../utils/registeredFeatureFlag.ts";
 import { lruMap } from "../../utils/lruMap.ts";
 import { opaqueTokenFingerprint } from "../../utils/opaqueTokenFingerprint.ts";
@@ -111,6 +114,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
   private readonly createDecider: NonNullable<DecisionStrategyOptions["createDecider"]>;
   private readonly taskDecisions = lruMap<CachedTaskDecision>(MAX_TASK_DECISIONS);
   private readonly taskKeySecret = randomBytes(32);
+  private readonly flights = new DecisionSingleFlight();
 
   constructor(options: DecisionStrategyOptions) {
     this.fallback = options.fallback;
@@ -133,6 +137,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
     }
     const { config, decision, options, turn, menuSize } = prepared;
     const kind = config.decider;
+    const metricName = decision.comboName;
     const decisionOnly = getDecisionOnlyModels(decision.config);
     const ttlMs =
       config.taskCacheMinutes === undefined ? TASK_DECISION_TTL_MS : config.taskCacheMinutes * 60_000;
@@ -143,23 +148,36 @@ export class DecisionStrategyImpl implements RouterStrategy {
         : undefined;
     const reused = !!cached && cached.expiresAt > Date.now();
     let chosen: ChosenModel;
+    let joined = false;
     if (reused && cached) {
       chosen = cached.chosen;
+      recordDecisionMetric(metricName, { kind: "reused" });
     } else {
       // Never resurrect a previously accepted decision after reclassification fails.
       if (taskKey) {
         const previous = this.taskDecisions.get(taskKey);
         if (previous) this.taskDecisions.set(taskKey, { ...previous, expiresAt: 0 });
       }
-      const result = await this.createDecider(
-        config,
-        decision
-      )({
-        state: turn.state,
-        options,
-        instructions: decisionInstructions(config.contextAware, context),
-        signal: decision.signal,
-      });
+      const instructions = decisionInstructions(config.contextAware, context);
+      const execute = (signal: AbortSignal | null | undefined) =>
+        this.createDecider(config, decision)({ state: turn.state, options, instructions, signal });
+      // Never share a request-bound in-process dispatcher. Include the
+      // actual transmitted hints in the flight key, not the long-lived cache.
+      const flightKey = taskKey && config.decider !== "combo-model"
+        ? opaqueTokenFingerprint(JSON.stringify([taskKey, instructions]), { key: this.taskKeySecret })
+        : null;
+      const started = Date.now();
+      const flight = flightKey
+        ? await this.flights.run(flightKey, decision.signal, clampDecisionTimeout(config.timeoutMs), execute)
+        : { result: await execute(decision.signal), joined: false };
+      joined = flight.joined;
+      const result = flight.result;
+      recordDecisionMetric(metricName, joined
+        ? { kind: "coalesced" }
+        : { kind: "fresh", latencyMs: Date.now() - started });
+      if (decision.signal?.aborted) {
+        return this.fallbackDecision(candidates, context, "refused", kind);
+      }
       const rejected = decisionRejectionReason(result, options, config.minConfidence);
       if (rejected) {
         if (rejected === "low_confidence" && result.ok) {
@@ -182,10 +200,16 @@ export class DecisionStrategyImpl implements RouterStrategy {
         probabilities: config.semanticFailover ? validatedDecisionProbabilities(answer, options) : undefined,
       };
       if (taskKey && !decision.signal?.aborted) {
-        this.taskDecisions.set(taskKey, {
-          chosen,
-          expiresAt: Date.now() + ttlMs,
-        });
+        const current = this.taskDecisions.get(taskKey);
+        // A concurrent waiter may already have stored this shared result.
+        // Retain the existing entry (and its runtime recovery feedback).
+        if (joined && current && current.expiresAt > Date.now() &&
+            current.chosen.choice === chosen.choice &&
+            current.chosen.confidence === chosen.confidence) {
+          chosen = current.chosen;
+        } else {
+          this.taskDecisions.set(taskKey, { chosen, expiresAt: Date.now() + ttlMs });
+        }
       }
     }
 
@@ -203,6 +227,8 @@ export class DecisionStrategyImpl implements RouterStrategy {
       ? recoveryCandidates
       : candidates.filter((item) => item.model === chosen.choice);
     const picked = this.fallback.select(matching, context);
+    recordDecisionMetric(metricName, { kind: "accepted", model: chosen.choice, confidence: chosen.confidence });
+    if (recovering) recordDecisionMetric(metricName, { kind: "recovery" });
     // The request-local callback is invoked only by the actual winning combo attempt,
     // not by speculative losers, a preview or a decider response. Keep the semantic
     // choice unchanged and bound recovery to this exact authenticated task/menu.
@@ -248,7 +274,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
       candidatesConsidered: candidates.length,
       reason: `decision(${kind}): selected ${chosen.choice} from ${menuSize}; confidence ${formatScore(
         chosen.confidence
-      )}${model}${reused ? "; task decision reused" : ""}${recovering ? `; task recovery affinity ${picked.provider}/${picked.model}` : ""} (${picked.reason})`,
+      )}${model}${reused ? "; task decision reused" : joined ? "; task decision coalesced" : ""}${recovering ? `; task recovery affinity ${picked.provider}/${picked.model}` : ""} (${picked.reason})`,
     };
   }
 
@@ -298,7 +324,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
         targets,
         decision.apiKeyAllowedConnections?.slice().sort() ?? null,
         turn.source,
-        turn.index,
+        turn.messageId ?? turn.index,
         turn.fullStateDigest ?? null,
         turn.state,
       ]),
@@ -312,6 +338,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
     reason: string,
     kind?: string
   ): RoutingDecision {
+    recordDecisionMetric(context.decision?.comboName, { kind: "fallback", reason });
     const candidates = ordinaryDecisionCandidates(pool, getDecisionOnlyModels(context.decision?.config));
     if (!candidates.length) throw new Error("[decision] No ordinary fallback candidates; decision-only models require an accepted decision");
     const decision = this.fallback.select(candidates, context);

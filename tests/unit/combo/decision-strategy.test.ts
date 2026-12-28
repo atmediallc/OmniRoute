@@ -578,3 +578,35 @@ test("a decision-only pool fails closed when the decider is disabled", async () 
     /decision-only/i
   );
 });
+
+
+test("concurrent scoped external decisions coalesce, but independent tasks do not", async () => {
+  let calls = 0;
+  let release: () => void = () => {};
+  const barrier = new Promise<void>((resolve) => { release = resolve; });
+  const strategy = new DecisionStrategyImpl({
+    fallback: rules,
+    isEnabled: () => true,
+    createDecider: () => async () => { calls++; await barrier; return picked("capable"); },
+  });
+  const a = strategy.selectAsync(pool, scopedTaskContext(firstTaskBody));
+  const b = strategy.selectAsync(pool, scopedTaskContext(continuedTaskBody));
+  const c = strategy.selectAsync(pool, scopedTaskContext(firstTaskBody, { ...taskScope, apiKeyId: "other" }));
+  await Promise.resolve();
+  release();
+  const results = await Promise.all([a, b, c]);
+  assert.equal(calls, 2);
+  assert.ok(results.every((result) => result.model === "capable"));
+  assert.match(results[1].reason, /coalesced/);
+});
+
+test("a retained message ID survives compaction; a new human turn still reclassifies", async () => {
+  const spy = spyDecider(picked("capable"));
+  const strategy = new DecisionStrategyImpl({ fallback: rules, isEnabled: () => true, createDecider: spy.createDecider });
+  const human = { id: "turn-1", role: "user", content: "implement the cache" };
+  await strategy.selectAsync(pool, scopedTaskContext({ messages: [{ role: "user", content: "old" }, human] }));
+  const continued = await strategy.selectAsync(pool, scopedTaskContext({ messages: [human, { role: "tool", content: "result" }] }));
+  assert.match(continued.reason, /task decision reused/);
+  await strategy.selectAsync(pool, scopedTaskContext({ messages: [{ ...human, id: "turn-2" }] }));
+  assert.equal(spy.requests.length, 2);
+});
