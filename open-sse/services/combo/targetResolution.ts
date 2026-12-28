@@ -33,6 +33,8 @@ import { parseModel } from "../model.ts";
 import { getRemainingCooldownMs, isProviderInCooldown } from "../providerCooldownTracker.ts";
 import { orderAccountPreferences } from "./accountPreferences.ts";
 import { placeFamilyFirst } from "./familyPreference.ts";
+import { getDecisionOnlyModels } from "../decision/modelPolicy.ts";
+import { isDecisionOnlyTarget } from "./decisionFamilyScope.ts";
 import { parseAutoConfig } from "./autoConfig.ts";
 import {
   classifyTask,
@@ -445,7 +447,9 @@ async function dispatchSmartPipeline(
   const { body, combo, strategy, config, settings, signal, log } = deps;
   if (!getStrategyTraits(strategy).smartPipeline) return null;
   // The smart pipeline dispatches model strings, not concrete accounts.
-  if (Object.keys(parseAutoConfig(combo, []).accountPreferences).length > 0) return null;
+  const auto = parseAutoConfig(combo, []);
+  if (Object.keys(auto.accountPreferences).length > 0) return null;
+  if (auto.routingStrategy === "decision" && getDecisionOnlyModels(auto.decisionConfig).size) return null;
   const autoParsed = parseAutoPrefix(combo.name);
   const autoVariant = autoParsed.valid ? autoParsed.variant : undefined;
   if (autoVariant !== "smart" && !config.pipeline_enabled) return null;
@@ -1188,7 +1192,10 @@ export async function resolveComboTargetPipeline(
     sticky: continuity.sticky,
     preScreenMap,
     quotaShareRelease,
-    compatRejectedTargets: continuity.compatRejectedTargets,
+    compatRejectedTargets: continuity.compatRejectedTargets.filter((target) => {
+      const auto = parseAutoConfig(combo, []);
+      return auto.routingStrategy !== "decision" || !isDecisionOnlyTarget(target.modelStr, getDecisionOnlyModels(auto.decisionConfig));
+    }),
     familyRecoveryBudget: ordering.familyRecoveryBudget,
     taskRecoveryFeedback: ordering.taskRecoveryFeedback,
     candidateToken: ordering.candidateToken,
