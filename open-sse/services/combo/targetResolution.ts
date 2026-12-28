@@ -506,6 +506,8 @@ async function orderByStrategy(
   | {
       orderedTargets: ResolvedComboTarget[];
       autoUsedExplicitRouter: boolean;
+      decisionOwnsOrder?: boolean;
+      semanticRanking?: boolean;
       primaryTierKeys?: ReadonlySet<string>;
       familyRecoveryBudget?: ComboFamilyBudget;
       taskRecoveryFeedback?: TaskRecoveryFeedback;
@@ -705,7 +707,8 @@ async function applyContinuityFilters(
   deps: ResolveComboTargetPipelineDeps,
   initialOrderedTargets: ResolvedComboTarget[],
   stickyOverride?: ApplyStickinessResult,
-  isReserveTarget?: CompatFilterOptions["isReserveTarget"]
+  isReserveTarget?: CompatFilterOptions["isReserveTarget"],
+  decisionOwnsOrder = false
 ): Promise<
   | {
       orderedTargets: ResolvedComboTarget[];
@@ -743,14 +746,17 @@ async function applyContinuityFilters(
   if (disableSessionStickiness) {
     clearStickyBindingsForCombo(combo.name);
   }
-  const sticky = await resolveContinuitySticky(
-    deps,
-    initialOrderedTargets,
-    disableSessionStickiness,
-    stickyOverride
-  );
+  // Semantic preference is opt-in; compatibility and context filters remain authoritative.
+  const sticky = decisionOwnsOrder
+    ? { targets: initialOrderedTargets, messageHash: null, stuck: false }
+    : await resolveContinuitySticky(
+        deps,
+        initialOrderedTargets,
+        disableSessionStickiness,
+        stickyOverride
+      );
   let orderedTargets = jevOwnsOrder ? initialOrderedTargets : sticky.targets;
-  if (!cacheStrategyAffinityApplied && !jevOwnsOrder) {
+  if (!cacheStrategyAffinityApplied && !jevOwnsOrder && !decisionOwnsOrder) {
     orderedTargets = orderTargetsByEvalScores(orderedTargets, config.evalRouting, log);
   }
   // #8488 / #8494: fail closed when hard capability filters empty the pool.
@@ -1111,7 +1117,8 @@ export async function resolveComboTargetPipeline(
     deps,
     ordering.orderedTargets,
     ordering.stickyOverride,
-    createZeroWeightReserveCheck(weightedResolution, getWeightedStepKeyForTarget)
+    createZeroWeightReserveCheck(weightedResolution, getWeightedStepKeyForTarget),
+    ordering.decisionOwnsOrder
   );
   if ("earlyResponse" in continuity) {
     // #11371: selection already reserved the winner's in-flight slot; a hard
@@ -1121,7 +1128,9 @@ export async function resolveComboTargetPipeline(
     releaseCandidateToken(ordering.candidateToken);
     return continuity;
   }
-  orderedTargets = applyTaskAwareOrdering(deps, continuity.orderedTargets, autoUsedExplicitRouter);
+  orderedTargets = ordering.semanticRanking
+    ? continuity.orderedTargets
+    : applyTaskAwareOrdering(deps, continuity.orderedTargets, autoUsedExplicitRouter);
   orderedTargets = await applyPromptCacheStage(
     deps,
     orderedTargets,
@@ -1142,11 +1151,19 @@ export async function resolveComboTargetPipeline(
       primaryTierKeys,
       lookupConnectionId
     );
-    orderedTargets = await placeFamilyFirst(combo, orderedTargets, {
-      body,
-      primaryTierKeys,
-      lookupConnectionId,
-    });
+    if (!ordering.decisionOwnsOrder) {
+      orderedTargets = await placeFamilyFirst(combo, orderedTargets, {
+        body,
+        primaryTierKeys,
+        lookupConnectionId,
+      });
+    }
+    if (
+      ordering.decisionOwnsOrder &&
+      ordering.orderedTargets[0]?.modelStr !== orderedTargets[0]?.modelStr
+    ) {
+      log.info("COMBO", `Decision execution head changed: ${ordering.orderedTargets[0]?.modelStr ?? "none"} -> ${orderedTargets[0]?.modelStr ?? "none"}`);
+    }
   }
 
   quotaShareRelease = transferInflightReservation(

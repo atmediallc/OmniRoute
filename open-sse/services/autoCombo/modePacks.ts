@@ -50,6 +50,25 @@ export const MODE_PACKS: Record<string, ScoringWeights> = {
     quality: 0.02,
     reliability: 0.03,
   },
+  // Opt-in coding profile; preserve all existing mode packs.
+  "agentic-coding": {
+    quota: 0.1,
+    health: 0.15,
+    costInv: 0.2,
+    latencyInv: 0.03,
+    taskFit: 0.25,
+    stability: 0.02,
+    tierPriority: 0.01,
+    tierAffinity: 0,
+    specificityMatch: 0,
+    contextAffinity: 0.02,
+    cacheAffinity: 0.03,
+    sessionAvailability: 0.01,
+    resetWindowAffinity: 0,
+    connectionDensity: 0,
+    quality: 0.1,
+    reliability: 0.08,
+  },
   // Prioritize task fitness. tierPriority replaces 0.05 from latencyInv.
   "quality-first": {
     quota: 0.0752,

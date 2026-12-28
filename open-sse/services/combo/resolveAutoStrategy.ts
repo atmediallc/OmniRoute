@@ -125,6 +125,8 @@ export type ResolveAutoStrategyResult =
   | {
       orderedTargets: ResolvedComboTarget[];
       autoUsedExplicitRouter: boolean;
+      decisionOwnsOrder?: boolean;
+      semanticRanking?: boolean;
       primaryTierKeys?: ReadonlySet<string>;
       familyRecoveryBudget?: ComboFamilyBudget;
       taskRecoveryFeedback?: TaskRecoveryFeedback;
@@ -331,6 +333,8 @@ export async function resolveAutoStrategyOrder(
   } = deps;
   let orderedTargets = deps.orderedTargets;
   let autoUsedExplicitRouter = false;
+  let decisionOwnsOrder = false;
+  let semanticRanking = false;
   let primaryTierKeys: ReadonlySet<string> | undefined;
   let taskRecoveryFeedback: TaskRecoveryFeedback | undefined;
 
@@ -706,6 +710,8 @@ export async function resolveAutoStrategyOrder(
         strategyRanking = decision.ranking;
         recordTaskRecovery = decision.recordTaskRecovery;
         autoUsedExplicitRouter = true;
+        decisionOwnsOrder = decision.preserveDecisionOrder === true;
+        semanticRanking = routingStrategy === "decision" && !!decision.ranking?.length;
       } catch (err) {
         log.warn(
           "COMBO",
@@ -852,6 +858,8 @@ export async function resolveAutoStrategyOrder(
   return {
     orderedTargets,
     autoUsedExplicitRouter,
+    decisionOwnsOrder,
+    semanticRanking,
     primaryTierKeys,
     taskRecoveryFeedback,
     familyRecoveryBudget: createComboFamilyBudget(

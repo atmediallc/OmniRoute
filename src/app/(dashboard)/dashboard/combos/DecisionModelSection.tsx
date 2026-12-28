@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import Button from "@/shared/components/Button";
 import Card from "@/shared/components/Card";
+import Checkbox from "@/shared/components/Checkbox";
 import Icon from "@/shared/components/Icon";
 import Input from "@/shared/components/Input";
 import NumberInput from "@/shared/components/NumberInput";
@@ -86,6 +87,11 @@ function TestResult({ t, result }: { t: any; result: DecisionPreviewTest }) {
           {result.backendModel ? ` · ${result.backendModel}` : ""}
         </span>
       </p>
+      {result.reason === "low_confidence" && (
+        <p className="mt-1 text-warning">
+          {getI18nOrFallback(t, "decisionTestLowConfidence", "Below minimum confidence; live routing would use Rules fallback.")}
+        </p>
+      )}
       {probabilities.length > 0 && (
         <ul className="mt-1 space-y-0.5 text-text-muted">
           {probabilities.map(([label, probability]) => (
@@ -166,6 +172,49 @@ function DecisionLimitFields({
         onValueChange={(value) => update({ minConfidence: value ?? undefined })}
       />
     </>
+  );
+}
+
+/** Opt-in decision policies; absent settings retain existing behavior. */
+function DecisionPolicyFields({
+  t,
+  draft,
+  update,
+}: {
+  t: Parameters<typeof getI18nOrFallback>[0];
+  draft: DecisionDraft;
+  update: UpdateDraft;
+}) {
+  return (
+    <div className="space-y-3">
+      <Checkbox
+        label={getI18nOrFallback(t, "decisionPreserveOrder", "Preserve decision order")}
+        checked={draft.preserveDecisionOrder ?? false}
+        onChange={(event) => update({ preserveDecisionOrder: event.target.checked })}
+      />
+      <Checkbox
+        label={getI18nOrFallback(t, "decisionSemanticFailover", "Rank fallbacks by decision probabilities")}
+        checked={draft.semanticFailover ?? false}
+        onChange={(event) => update({ semanticFailover: event.target.checked })}
+      />
+      <Checkbox
+        label={getI18nOrFallback(t, "decisionContextAware", "Include context size and tool requirements")}
+        checked={draft.contextAware ?? false}
+        onChange={(event) => update({ contextAware: event.target.checked })}
+      />
+      <NumberInput
+        label={getI18nOrFallback(t, "decisionTaskCacheMinutes", "Task decision cache (minutes)")}
+        min={0}
+        max={60}
+        step={1}
+        value={draft.taskCacheMinutes ?? null}
+        placeholder="15"
+        onValueChange={(value) => update({ taskCacheMinutes: value ?? undefined })}
+      />
+      <p className="text-xs text-text-muted">
+        {getI18nOrFallback(t, "decisionPolicyHint", "Preserve order skips competing soft session, evaluation and family preferences. Capability, account and budget gates still apply. Set cache to 0 to disable reuse. Context hints contain no tool output.")}
+      </p>
+    </div>
   );
 }
 
@@ -391,7 +440,7 @@ function DecisionDescriptions({
         {getI18nOrFallback(
           t,
           "decisionPrivacyNote",
-          "Each routed request sends its last user message (up to 8000 characters) and these descriptions to the decider. Do not put internal names or secrets in descriptions."
+          "Fresh decisions send the latest human instruction (up to 8000 characters) and these descriptions to the decider. Do not put internal names or secrets in descriptions."
         )}
       </p>
     </div>
@@ -519,6 +568,7 @@ export default function DecisionModelSection({
         </p>
       </div>
       <DecisionSettingsFields t={t} draft={draft} update={update} />
+      <DecisionPolicyFields t={t} draft={draft} update={update} />
       <DecisionDescriptions t={t} draft={draft} preview={preview} onChange={onChange} />
       <DecisionTestPanel t={t} draft={draft} stepModels={stepModels} />
     </Card.Section>
