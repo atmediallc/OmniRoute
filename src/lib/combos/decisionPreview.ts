@@ -96,6 +96,7 @@ export interface DecisionPreviewTest {
   backendModel?: string;
   latencyMs?: number;
   rawChoice?: string;
+  assessment?: import("@omniroute/open-sse/services/decision/types.ts").JevAssessment;
   composite?: import("@omniroute/open-sse/services/decision/types.ts").DecisionChoiceSuccess["composite"];
   usage?: { inputTokens: number; outputTokens: number };
 }
@@ -242,7 +243,7 @@ export async function buildDecisionPreview(
     state,
     options: decisionOptions,
     instructions: adaptive || method === "multi" ? [baseInstructions, adaptiveDecisionHint(signals, decisionOptions, risk, scoringContext)].filter(Boolean).join(" ") : baseInstructions,
-    ...(method !== "choice" && menu.length <= MAX_ASSESSED_MODELS ? { assessment: { phase } } : {}),
+    ...(method !== "choice" && menu.length <= MAX_ASSESSED_MODELS ? { assessment: { phase, structured: method === "multi", ...(config.contextAware ? { estimatedInputTokens: scenario?.estimatedInputTokens, requestHasTools: scenario?.requiresTools } : {}) } } : {}),
   });
   const result = composeJevDecision(rawResult, decisionOptions, config, signals, weights, risk);
   if (!result.ok) {
@@ -276,6 +277,7 @@ export async function buildDecisionPreview(
       choice: selected,
       rawChoice: result.choice,
       composite: result.composite,
+      assessment: result.assessment,
       usage: result.usage,
       confidence: result.confidence,
       probabilities: result.probabilities,

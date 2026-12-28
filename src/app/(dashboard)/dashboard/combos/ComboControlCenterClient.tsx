@@ -134,6 +134,8 @@ function DecisionAnalyticsCard({ metrics }: { metrics: ComboControlCenterMetrics
         {metricValue(label("decisionRecovery", "Recovery affinity hits"), String(d.recovery))}
         {metricValue(label("decisionMatched", "Selected combo target won"), String(d.matchedExecutions))}
         {metricValue(label("decisionChanged", "Different target won"), String(d.changedExecutions))}
+        {d.decisionInputTokens !== undefined && metricValue(label("decisionInputTokens", "Decider input tokens"), d.decisionInputTokens.toLocaleString())}
+        {d.decisionOutputTokens !== undefined && metricValue(label("decisionOutputTokens", "Decider output tokens"), d.decisionOutputTokens.toLocaleString())}
       </div>
       <div className="mt-4 grid gap-4 md:grid-cols-2">
         <div>
@@ -148,6 +150,17 @@ function DecisionAnalyticsCard({ metrics }: { metrics: ComboControlCenterMetrics
           <p className="text-sm font-semibold">{label("decisionReasons", "Fallback reasons")}</p>
           {Object.entries(d.fallbackReasons).map(([reason, count]) => <div key={reason} className="flex justify-between gap-2 text-xs text-text-muted"><span>{reason}</span><span>{count}</span></div>)}
         </div>
+        {d.comparisons && (
+          <div>
+            <p className="text-sm font-semibold">{label("decisionComparison", "Choice vs weighted selection (fresh evaluations)")}</p>
+            {Object.entries(d.comparisons).map(([outcome, count]) => (
+              <div key={outcome} className="flex justify-between gap-2 text-xs text-text-muted">
+                <span>{label("decisionComparison_" + outcome, outcome)}</span><span>{count}</span>
+              </div>
+            ))}
+            <p className="mt-1 text-xs text-text-muted">{label("decisionComparisonHint", "Agreement is not a measurement of task quality.")}</p>
+          </div>
+        )}
         {d.rejectedChoices && (
           <div>
             <p className="text-sm font-semibold">{label("decisionRejectedChoices", "Preferred models rejected for low confidence")}</p>

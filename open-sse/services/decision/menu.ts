@@ -224,7 +224,7 @@ export function describeDecisionMenu(
       if (ranked.length < 2) return [id, description];
       return [
         id,
-        `${description}; estimated cost ${Number(cost.toPrecision(3))} per 1M tokens (cost rank ${
+        `${description}; estimated cost $${Number(cost.toPrecision(3))} per 1M tokens (cost rank ${
           ranked.indexOf(cost) + 1
         } of ${ranked.length}, 1 = cheapest)`,
       ];

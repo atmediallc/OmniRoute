@@ -558,7 +558,7 @@ export async function resolveAutoStrategyOrder(
     eligibleTargets.filter((t) => t.kind === "model"),
     body,
     log,
-    routingStrategy === "decision" && decisionConfig?.valid === true && (decisionConfig.config.phaseAware ?? isAdaptiveCodingPack(modePack))
+    routingStrategy === "decision" && decisionConfig?.valid === true && (decisionConfig.config.phaseAware ?? (isAdaptiveCodingPack(modePack) || (decisionConfig.config.decider === "systemone" && decisionConfig.config.decisionMethod === "multi")))
   );
 
   const {
@@ -820,7 +820,7 @@ export async function resolveAutoStrategyOrder(
     // pre-content empty responses of the semantic primary. Do not learn from
     // auth, quota, malformed input, or skipped/hedged targets.
     const observePhase = routingStrategy === "decision" && decisionConfig?.valid === true &&
-      (decisionConfig.config.phaseAware ?? isAdaptiveCodingPack(modePack));
+      (decisionConfig.config.phaseAware ?? (isAdaptiveCodingPack(modePack) || (decisionConfig.config.decider === "systemone" && decisionConfig.config.decisionMethod === "multi")));
     if (routingStrategy === "decision" && (acceptedDecisionModel || observePhase)) {
       const semanticModel = acceptedDecisionModel;
       const executedPhase = observePhase ? analyzeTaskPhase(body).phase : undefined;

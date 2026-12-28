@@ -90,14 +90,31 @@ function TestResult({ t, result }: { t: any; result: DecisionPreviewTest }) {
         → <span className="font-mono font-semibold">{result.choice}</span>
         <span className="text-text-muted">
           {"  "}
-          {getI18nOrFallback(t, "decisionTestConfidence", "confidence")}{" "}
+          {result.composite ? getI18nOrFallback(t, "decisionRawConfidence", "Raw Choice confidence") : getI18nOrFallback(t, "decisionTestConfidence", "confidence")}{" "}
           {formatScore(result.confidence)} · {result.latencyMs} ms
           {result.backendModel ? ` · ${result.backendModel}` : ""}
         </span>
       </p>
+      {result.composite && (
+        <div className="mt-2 space-y-1 text-text-muted">
+          <p>{getI18nOrFallback(t, "decisionRawChoice", "Jev Choice")}: {result.rawChoice}</p>
+          <p>{getI18nOrFallback(t, "decisionWeightedChoice", "Weighted selection")}: {result.composite.selected ?? getI18nOrFallback(t, "decisionAbstained", "Abstain")}</p>
+          <p>{getI18nOrFallback(t, "decisionRisk", "Risk")}: {result.composite.risk}</p>
+          {result.assessment && (
+            <p>{getI18nOrFallback(t, "decisionSemanticIntent", "Semantic intent")}: {result.assessment.intent} · {getI18nOrFallback(t, "decisionComplexity", "Complexity")}: {formatScore(result.assessment.complexity.score)} · {getI18nOrFallback(t, "decisionAdvancedReasoning", "Advanced reasoning")}: {formatScore(result.assessment.advanced)}</p>
+          )}
+          <ul className="space-y-0.5">
+            {Object.entries(result.composite.scores).sort((a, b) => b[1] - a[1]).map(([id, score]) => (
+              <li key={id} className="flex justify-between gap-3 font-mono"><span className="truncate">{id}</span><span>{formatScore(score)}</span></li>
+            ))}
+          </ul>
+          <p>{getI18nOrFallback(t, "decisionScoreHint", "Weighted scores are not probabilities of success.")}</p>
+        </div>
+      )}
+      {result.usage && <p className="mt-1 text-text-muted">{getI18nOrFallback(t, "decisionUsage", "Decider tokens")}: {result.usage.inputTokens} in · {result.usage.outputTokens} out</p>}
       {result.reason === "low_confidence" && (
         <p className="mt-1 text-warning">
-          {getI18nOrFallback(t, "decisionTestLowConfidence", "Below minimum confidence; live routing would use Rules fallback.")}
+          {result.composite?.mode === "multi" ? getI18nOrFallback(t, "decisionCompositeAbstain", "Insufficient typed evidence; live routing would use ordinary Rules fallback.") : getI18nOrFallback(t, "decisionTestLowConfidence", "Below minimum confidence; live routing would use Rules fallback.")}
         </p>
       )}
       {probabilities.length > 0 && (
@@ -749,7 +766,7 @@ export default function DecisionModelSection({
       <div className="mt-3">
         <Checkbox
           label={getI18nOrFallback(t, "decisionPhaseAware", "Reevaluate on agentic task phase changes")}
-          checked={draft.phaseAware ?? adaptive}
+          checked={draft.phaseAware ?? (adaptive || (draft.decider === "systemone" && draft.decisionMethod === "multi"))}
           onChange={(event) => update({ phaseAware: event.target.checked })}
         />
         {preview && (
@@ -790,7 +807,7 @@ export default function DecisionModelSection({
               {getI18nOrFallback(
                 t,
                 "decisionCandidateLimitHint",
-                "Maximum unique model IDs sent to the decider after eligibility checks, in routing order. Accounts do not count twice. Other ordinary models can still be used for fallback."
+                "Maximum unique model IDs after eligibility checks. Weighted multi-question routing retains role diversity and assesses at most 12 models. Other ordinary models can still be used for fallback."
               )}
             </p>
           </div>
