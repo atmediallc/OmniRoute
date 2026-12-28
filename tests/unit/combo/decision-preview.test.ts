@@ -138,3 +138,17 @@ test("scenario never puts an unselected decision-only model in the accepted tail
   assert.equal(result.test?.status, "selected");
   assert.deepEqual(result.simulation?.fallbackOrder, ["openai/gpt-4o-mini"]);
 });
+
+
+test("preview uses the configured menu limit without truncating ordinary recovery candidates", async () => {
+  const result = await buildDecisionPreview(
+    {
+      models: [...models, "openai/gpt-4.1"],
+      decision: { decider: "systemone", maxCandidates: 2 },
+      scenario: { estimatedInputTokens: 1000, requiresTools: false },
+    },
+    { getPricing: pricing, contextLimit: () => 100000 }
+  );
+  assert.deepEqual(result.menu, ["gpt-4o-mini", "gpt-4o"]);
+  assert.equal(result.simulation?.fallbackOrder.length, 3);
+});

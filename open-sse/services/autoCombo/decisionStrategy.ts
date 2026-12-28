@@ -309,7 +309,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
     const resolved = decision?.config;
     if (!decision || !resolved?.valid) return { skip: "not_configured" };
     const { config } = resolved;
-    const menu = buildDecisionMenu(candidates);
+    const menu = buildDecisionMenu(candidates, config.maxCandidates);
     if (menu.length < 2) return { skip: "single_option", kind: config.decider };
     const turn = extractDecisionUserTurn(
       decision.body ?? { messages: context.messages },

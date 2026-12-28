@@ -266,7 +266,7 @@ export default function BuilderIntelligentStep({
         <div className="flex items-start justify-between gap-3">
           <div>
             <p className="text-xs font-semibold text-text-main">
-              {getI18nOrFallback(t, "candidatePoolLabel", "Candidate Pool")}
+              {getI18nOrFallback(t, "candidateProviderPoolLabel", "Provider pool")}
             </p>
             <p className="text-xs text-text-muted mt-1">
               {getI18nOrFallback(

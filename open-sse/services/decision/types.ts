@@ -116,3 +116,6 @@ export function isDecisionModelRequest(
   }
   return false;
 }
+
+/** Shared menu bounds for the engine, schema and combo editor. */
+export const MAX_DECISION_MENU_ITEMS = 50;
