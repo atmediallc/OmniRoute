@@ -76,10 +76,11 @@ export function buildAdaptiveSignals(
   candidates: ProviderCandidate[],
   context: AdaptiveContext,
   events: readonly RoutingEvent[] = recentRoutingEvents(500),
-  now = Date.now()
+  now = Date.now(),
+  phase?: TaskPhase
 ): AdaptiveSignals[] {
   const values = candidates.map((candidate) => {
-    const quality = getProviderQuality(candidate.provider, candidate.model);
+    const quality = getProviderQuality(candidate.provider, candidate.model, phase);
     const hasSemantic = typeof quality.semantic === "number" &&
       Number.isFinite(quality.semantic) && typeof quality.semanticConfidence === "number" &&
       quality.semanticConfidence > 0;
@@ -125,8 +126,9 @@ export function adaptiveDecisionHint(
     seen.add(model);
     const quality = entry.semantic === undefined ? "unknown" : rounded(entry.semantic);
     const cost = entry.observedCost ? "$" + Number(entry.observedCost.usd.toPrecision(3)) : "unknown";
+    const operational = entry.operational === undefined ? "unknown" : rounded(entry.operational);
     lines.push(JSON.stringify(model) + ": local score " + rounded(entry.score) +
-      ", semantic quality " + quality + ", comparable observed cost " + cost);
+      ", semantic quality " + quality + ", operational reliability " + operational + ", comparable observed cost " + cost);
     if (lines.length >= 50) break;
   }
   return "Quality/cost policy. Task risk: " + risk +

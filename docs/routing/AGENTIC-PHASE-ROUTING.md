@@ -22,3 +22,16 @@ Validation: use fresh conversations for planning, implementation, testing, and m
 ## Codex Astra context
 
 The audited registry uses `ASTRA_CODEX_DEFAULT_CONTEXT = 272_000` and `ASTRA_CODEX_MAX_CONTEXT = 872_000` (`open-sse/config/gpt62Models.ts`), with a conservative default on the Codex registry entry. The larger advertised maximum does not prove that a particular account supports it. Inspect the new context-exclusion diagnostics and use the existing per-model context override only when the actual account/window has been verified; this PR intentionally does not raise the default. Decision analytics in the combo control center show rejected preferred models and inferred phases, with the existing process-local counter semantics.
+
+## Quality–Cost profiles and editable coding weights
+
+Select Agentic Coding (Custom) or one of the Quality–Cost packs to opt into quality/cost hints and risk-sensitive ordinary fallback. Edit percentages in Advanced: Scoring Weights. The dashboard starts from the actual selected pack; edits redistribute other factors to total 100% and preserve the custom coding profile. These are scoring weights, not model traffic quotas.
+
+- Economy and Strategic remain single preferences. Advanced, Large-scale, Specialist and Research can be assigned to multiple models in Model descriptions. They describe specialization and do not grant eligibility.
+- On new adaptive packs, phase awareness and catalog costs are enabled when unset; explicit false is respected. Cached semantic decisions remain phase-, configuration-, and weight-scoped.
+- Local scoring uses semantic evaluator evidence when present, neutral quality otherwise. Operational telemetry is distinct. Evaluators may optionally pass the inferred phase to setSemanticQuality; phase scores are bounded and process-local. No HTTP outcome is converted into task quality.
+- Comparable observed cost is a median scaled from at least five positive-cost successful recent calls with similar input size on the same connection, excluding truncated and retried calls. Unknown or zero subscription marginal cost is not inferred. Use observed cost in the local scoring comparison only when every candidate has comparable history; otherwise retain catalog scoring. Cache affinity is a locality signal, not a measured cache-hit fraction. Budget gates retain the existing estimates and policies.
+- An elevated-risk fallback prefers available ordinary strategic/advanced roles; decision-only restrictions still apply. Economy is a near-tie preference for routine fallback. Jev remains the accepted semantic selector.
+- Test decision forwards the active pack and custom weights. Static comparisons show local scores for the three packs, task risk and ordinary fallback order without pretending to know live accounts, latency or cache state.
+
+Calibrate weights and confidence against labelled tasks before using the presets in production. Do not treat estimated or reported per-request cost as an invoice or semantic success. Full task-level cost-per-success requires an evaluator or client feedback that associates an actual task outcome with usage; the gateway does not manufacture such data.

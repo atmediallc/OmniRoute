@@ -9,6 +9,9 @@
  * skips it.
  */
 import { parseModel } from "@omniroute/open-sse/services/model.ts";
+import { getModePack, isAdaptiveCodingPack, codingPackDefaults } from "@omniroute/open-sse/services/autoCombo/modePacks.ts";
+import { normalizeScoringWeights, type ScoringWeights, type ProviderCandidate } from "@omniroute/open-sse/services/autoCombo/scoring.ts";
+import { adaptiveDecisionHint, adaptiveFallbackPool, buildAdaptiveSignals, classifyTaskRisk } from "@omniroute/open-sse/services/decision/adaptiveRouting.ts";
 import {
   costKey,
   resolvePoolCosts,
@@ -47,6 +50,8 @@ import { isRegisteredFeatureFlagEnabled } from "@omniroute/open-sse/utils/regist
 
 export interface DecisionPreviewInput {
   decision?: DecisionRoutingConfig;
+  modePack?: string;
+  weights?: ScoringWeights;
   /** Combo step model strings (`provider/model`). */
   models: string[];
   prompt?: string;
@@ -67,11 +72,14 @@ export interface DecisionSimulation {
     estimatedCost: number;
     excluded: Array<"tools" | "context" | "budget">;
     decisionOnly: boolean;
+    localScore?: number;
+    policyScores?: Record<string, number>;
   }>;
   /** Static admissible tail, not a prediction of live Rules/account scoring. */
   fallbackOrder: string[];
   liveChecksRequired: true;
   taskPhase?: string;
+  taskRisk?: string;
 }
 
 /** `reason` is log-safe: never a URL, key, prompt or upstream body. */
@@ -123,6 +131,22 @@ export async function buildDecisionPreview(
     costPer1MTokens: costs.get(costKey(target.provider, target.model)) ?? Number.NaN,
   }));
   const scenario = input.scenario;
+  const adaptive = isAdaptiveCodingPack(input.modePack);
+  const config = input.decision && adaptive && input.decision.phaseAware === undefined
+    ? { ...input.decision, phaseAware: true } : input.decision;
+  const state = extractDecisionUserText({ input: input.prompt ?? "" }) ?? "";
+  const phase = config?.phaseAware && state ? classifyTaskPhase(state) : undefined;
+  const risk = classifyTaskRisk(state, phase);
+  const weights = normalizeScoringWeights(
+    input.modePack ? getModePack(input.modePack) ?? input.weights ?? codingPackDefaults(input.modePack) : input.weights
+  );
+  const scoringContext = { taskType: "coding", weights, estimatedInputTokens: scenario?.estimatedInputTokens };
+  // Preview cannot know live eligibility, account health, quota or cache affinity.
+  // Neutral placeholders compare the policy weights without inventing telemetry.
+  const staticCandidates = (items: typeof allCandidates): ProviderCandidate[] => items.map((item) => ({
+    ...item, quotaRemaining: 50, quotaTotal: 100, circuitBreakerState: "CLOSED",
+    p95LatencyMs: 1000, latencyStdDev: 0, errorRate: 0.5, cacheAffinity: 0,
+  }));
   const restricted = new Set(input.decision?.decisionOnlyModels ?? []);
   const simulation: DecisionSimulation | undefined = scenario
     ? {
@@ -139,12 +163,14 @@ export async function buildDecisionPreview(
         }),
         fallbackOrder: [],
         liveChecksRequired: true,
-        ...(input.decision?.phaseAware && input.prompt ? { taskPhase: classifyTaskPhase(extractDecisionUserText({ input: input.prompt }) ?? "") } : {}),
+        ...(phase ? { taskPhase: phase } : {}),
+        ...(adaptive ? { taskRisk: risk } : {}),
       }
     : undefined;
   const candidates = simulation
     ? allCandidates.filter((_, index) => simulation.candidates[index].excluded.length === 0)
     : allCandidates;
+  const signals = adaptive ? buildAdaptiveSignals(staticCandidates(candidates), scoringContext, [], Date.now(), phase) : [];
   if (simulation) {
     const ordinary = candidates.filter((candidate) => !restricted.has(candidate.model));
     const economy = input.decision?.economyModel;
@@ -152,6 +178,32 @@ export async function buildDecisionPreview(
       ...ordinary.filter((candidate) => candidate.model === economy),
       ...ordinary.filter((candidate) => candidate.model !== economy),
     ].map((candidate) => candidate.modelStr))];
+    if (adaptive && config) {
+      const ordinarySignals = buildAdaptiveSignals(staticCandidates(ordinary), scoringContext, [], Date.now(), phase);
+      const preferred = adaptiveFallbackPool(ordinarySignals, config, risk, phase);
+      const keys = new Set(preferred.map((candidate) => costKey(candidate.provider, candidate.model)));
+      simulation.fallbackOrder = [...new Set([
+        ...ordinary.filter((candidate) => keys.has(costKey(candidate.provider, candidate.model))),
+        ...ordinary.filter((candidate) => !keys.has(costKey(candidate.provider, candidate.model))),
+      ].map((candidate) => candidate.modelStr))];
+      const comparison = ["quality-cost-economy", "quality-cost-balanced", "quality-cost-quality"].map((pack) => ({
+        pack,
+        scores: buildAdaptiveSignals(staticCandidates(candidates), {
+          ...scoringContext, weights: getModePack(pack),
+        }, [], Date.now(), phase),
+      }));
+      for (const entry of simulation.candidates) {
+        if (entry.excluded.length) continue;
+        const target = candidates.find((candidate) => candidate.modelStr === entry.modelStr);
+        if (!target) continue;
+        const same = (candidate: ProviderCandidate) => candidate.provider === target.provider && candidate.model === target.model;
+        entry.localScore = signals.find((signal) => same(signal.candidate))?.score;
+        entry.policyScores = Object.fromEntries(comparison.flatMap(({ pack, scores }) => {
+          const match = scores.find((signal) => same(signal.candidate));
+          return match ? [[pack, match.score]] : [];
+        }));
+      }
+    }
   }
   const menu = buildDecisionMenu(candidates, input.decision?.maxCandidates);
   const generated = describeDecisionMenu(menu, candidates, undefined);
@@ -162,7 +214,6 @@ export async function buildDecisionPreview(
   const skipped = (reason: string) => ({ ...base, test: { status: "skipped", reason } });
   const isEnabled = deps.isEnabled ?? (() => isRegisteredFeatureFlagEnabled(DECISION_ROUTER_FLAG));
   if (!isEnabled()) return skipped("disabled") as DecisionPreviewResult;
-  const config = input.decision;
   if (!config) return skipped("not_configured") as DecisionPreviewResult;
   if (config.decider === "combo-model")
     return skipped("live_request_only") as DecisionPreviewResult;
@@ -173,11 +224,14 @@ export async function buildDecisionPreview(
     config: { valid: true, config },
     apiKeyAllowedConnections: null,
   });
-  const decisionOptions = describeDecisionMenu(menu, candidates, config.descriptions, config.includeModelCosts);
+  const decisionOptions = describeDecisionMenu(menu, candidates, config.descriptions, config.includeModelCosts ?? adaptive);
+  const baseInstructions = phaseDecisionInstructions(config, {
+    estimatedInputTokens: scenario?.estimatedInputTokens, requestHasTools: scenario?.requiresTools,
+  }, phase, decisionOptions);
   const result = await decide({
-    state: extractDecisionUserText({ input: prompt }) ?? "",
+    state,
     options: decisionOptions,
-    instructions: phaseDecisionInstructions(config, { estimatedInputTokens: scenario?.estimatedInputTokens, requestHasTools: scenario?.requiresTools }, config.phaseAware ? classifyTaskPhase(extractDecisionUserText({ input: prompt }) ?? "") : undefined, decisionOptions),
+    instructions: adaptive ? [baseInstructions, adaptiveDecisionHint(signals, decisionOptions, risk, scoringContext)].filter(Boolean).join(" ") : baseInstructions,
   });
   if (!result.ok) {
     // `strict: false` does not narrow the `ok` union, so name the failure variant.

@@ -718,6 +718,8 @@ export const testComboSchema = z.object({
 export const decisionPreviewSchema = z
   .object({
     decision: decisionRoutingConfigSchema.optional(),
+    modePack: z.string().max(100).optional(),
+    weights: scoringWeightsSchema.optional(),
     // Combo step model strings (`provider/model`); combo refs and wildcards are not sent.
     models: z.array(z.string().trim().min(1).max(300)).max(200),
     prompt: z.string().trim().min(1).max(8_000).optional(),

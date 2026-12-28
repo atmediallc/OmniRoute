@@ -158,6 +158,17 @@ function DecisionAnalyticsCard({ metrics }: { metrics: ComboControlCenterMetrics
             ))}
           </div>
         )}
+        {d.executedByPhase && (
+          <div>
+            <p className="text-sm font-semibold">{label("decisionExecutedPhases", "Successful requests by phase and model")}</p>
+            {Object.entries(d.executedByPhase).map(([key, count]) => (
+              <div key={key} className="flex justify-between gap-2 text-xs text-text-muted">
+                <span className="break-all">{key}</span><span>{count}</span>
+              </div>
+            ))}
+            <p className="mt-1 text-xs text-text-muted">{label("decisionExecutedPhaseHint", "Request execution success is not verified task correctness.")}</p>
+          </div>
+        )}
         {d.phases && (
           <div>
             <p className="text-sm font-semibold">{label("decisionTaskPhases", "Inferred task phases")}</p>

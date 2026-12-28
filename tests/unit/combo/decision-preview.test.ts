@@ -152,3 +152,26 @@ test("preview uses the configured menu limit without truncating ordinary recover
   assert.deepEqual(result.menu, ["gpt-4o-mini", "gpt-4o"]);
   assert.equal(result.simulation?.fallbackOrder.length, 3);
 });
+
+
+test("quality-cost preview shares active weights, phase and static risk-sensitive fallback", async () => {
+  let instructions = "";
+  const result = await buildDecisionPreview({
+    models, modePack: "quality-cost-balanced",
+    decision: { decider: "systemone", economyModel: "gpt-4o-mini", strategicModel: "gpt-4o", minConfidence: 0.65 },
+    prompt: "Design architecture", scenario: { estimatedInputTokens: 1000, requiresTools: false },
+  }, {
+    getPricing: pricing, isEnabled: () => true, contextLimit: () => 100000,
+    createDecider: () => async (request) => {
+      instructions = request.instructions ?? "";
+      return { ok: true, choice: "gpt-4o", confidence: 0.4, probabilities: { "gpt-4o": 0.4, "gpt-4o-mini": 0.6 }, latencyMs: 1 };
+    },
+  });
+  assert.equal(result.test?.status, "fallback");
+  assert.equal(result.simulation?.taskRisk, "elevated");
+  assert.equal(result.simulation?.taskPhase, "architecture");
+  assert.equal(result.simulation?.fallbackOrder[0], "openai/gpt-4o");
+  assert.ok(result.simulation?.candidates.every((candidate) => Object.keys(candidate.policyScores ?? {}).length === 3));
+  assert.match(instructions, /quality 0.35/);
+  assert.match(instructions, /Task risk: elevated/);
+});

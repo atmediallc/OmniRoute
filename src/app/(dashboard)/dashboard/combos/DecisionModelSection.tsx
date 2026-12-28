@@ -9,6 +9,8 @@ import Input from "@/shared/components/Input";
 import NumberInput from "@/shared/components/NumberInput";
 import Select from "@/shared/components/Select";
 import Textarea from "@/shared/components/Textarea";
+import { normalizeIntelligentRoutingConfig, type IntelligentRoutingWeights } from "@/lib/combos/intelligentRouting";
+import { isAdaptiveCodingPack } from "@omniroute/open-sse/services/autoCombo/modePacks.ts";
 import {
   DECISION_DECIDERS,
   MAX_DECISION_DESCRIPTIONS,
@@ -186,10 +188,12 @@ function DecisionPolicyFields({
   t,
   draft,
   update,
+  adaptive = false,
 }: {
   t: Parameters<typeof getI18nOrFallback>[0];
   draft: DecisionDraft;
   update: UpdateDraft;
+  adaptive?: boolean;
 }) {
   return (
     <div className="space-y-3">
@@ -211,7 +215,7 @@ function DecisionPolicyFields({
         />
         <Checkbox
           label={getI18nOrFallback(t, "decisionIncludeModelCosts", "Include catalog costs with custom descriptions")}
-          checked={draft.includeModelCosts ?? false}
+          checked={draft.includeModelCosts ?? adaptive}
           onChange={(event) => update({ includeModelCosts: event.target.checked })}
         />
       </div>
@@ -558,6 +562,7 @@ function SimulationResult({ t, simulation }: { t: Parameters<typeof getI18nOrFal
     <div className="mt-3 rounded border border-border p-3 text-xs">
       <p className="font-semibold text-text-main">{getI18nOrFallback(t, "decisionSimCandidates", "Simulated candidates")}</p>
       {simulation.taskPhase && <p className="text-text-muted">Task phase: {simulation.taskPhase}</p>}
+      {simulation.taskRisk && <p className="text-text-muted">Task risk: {simulation.taskRisk} · Static comparison; live accounts and cost history not included.</p>}
       <ul className="mt-2 space-y-1">
         {simulation.candidates.map((candidate, index) => (
           <li key={`${candidate.modelStr}-${index}`} className="flex flex-wrap justify-between gap-2">
@@ -567,6 +572,8 @@ function SimulationResult({ t, simulation }: { t: Parameters<typeof getI18nOrFal
               {candidate.contextLimit !== null ? ` · ${candidate.contextLimit.toLocaleString()} context` : ""}
               {candidate.decisionOnly ? " · Decision only" : ""}
               {" · ~$"}{candidate.estimatedCost.toFixed(4)}
+              {candidate.localScore !== undefined && ` · Policy ${candidate.localScore.toFixed(3)}`}
+              {candidate.policyScores && <span className="block">{Object.entries(candidate.policyScores).map(([pack, score]) => `${pack.replace("quality-cost-", "")}: ${score.toFixed(3)}`).join(" · ")}</span>}
             </span>
           </li>
         ))}
@@ -582,10 +589,12 @@ function DecisionTestPanel({
   t,
   draft,
   stepModels,
+  policy,
 }: {
   t: any;
   draft: DecisionDraft;
   stepModels: string[];
+  policy?: { modePack: string; weights: IntelligentRoutingWeights };
 }) {
   const [prompt, setPrompt] = useState("");
   const [simulate, setSimulate] = useState(false);
@@ -604,7 +613,7 @@ function DecisionTestPanel({
     setSimulation(null);
     setTestedMenu(null);
     try {
-      const result = await postPreview({ models: stepModels, decision: draft, prompt, ...(simulate ? { scenario: { estimatedInputTokens: tokens, requiresTools: tools, ...(budget !== null ? { budgetCap: budget } : {}) } } : {}) });
+      const result = await postPreview({ models: stepModels, decision: draft, prompt, ...policy, ...(simulate ? { scenario: { estimatedInputTokens: tokens, requiresTools: tools, ...(budget !== null ? { budgetCap: budget } : {}) } } : {}) });
       setSimulation(result.simulation ?? null);
       setTestedMenu(result.menu);
       setTestResult(result.test ?? null);
@@ -705,6 +714,8 @@ export default function DecisionModelSection({
   onChange: (decision: DecisionDraft) => void;
 }) {
   const draft = readDecisionDraft(config);
+  const routing = normalizeIntelligentRoutingConfig(config);
+  const adaptive = isAdaptiveCodingPack(routing.modePack);
   const preview = useDecisionPreview(stepModels);
   const update: UpdateDraft = (patch) => onChange(patchDecisionDraft(draft, patch));
 
@@ -726,7 +737,7 @@ export default function DecisionModelSection({
       <div className="mt-3">
         <Checkbox
           label={getI18nOrFallback(t, "decisionPhaseAware", "Reevaluate on agentic task phase changes")}
-          checked={draft.phaseAware ?? false}
+          checked={draft.phaseAware ?? adaptive}
           onChange={(event) => update({ phaseAware: event.target.checked })}
         />
         {preview && (
@@ -771,14 +782,14 @@ export default function DecisionModelSection({
               )}
             </p>
           </div>
-          <DecisionPolicyFields t={t} draft={draft} update={update} />
+          <DecisionPolicyFields t={t} draft={draft} update={update} adaptive={adaptive} />
         </div>
       </details>
       <details className="mt-3 rounded border border-border p-3">
         <summary className="cursor-pointer text-sm font-medium text-text-main">
           {getI18nOrFallback(t, "decisionTestTitle", "Test decision")}
         </summary>
-        <DecisionTestPanel t={t} draft={draft} stepModels={stepModels} />
+        <DecisionTestPanel t={t} draft={draft} stepModels={stepModels} policy={adaptive ? { modePack: routing.modePack, weights: routing.weights } : undefined} />
       </details>
     </Card.Section>
   );

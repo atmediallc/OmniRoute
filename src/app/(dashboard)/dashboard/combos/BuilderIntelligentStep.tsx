@@ -526,7 +526,7 @@ export default function BuilderIntelligentStep({
                 max={1}
                 step={codingWeights ? 0.01 : 0.05}
                 value={Number(weightValue)}
-                formatValue={formatPercent}
+                formatValue={codingWeights ? (value) => `${Number((value * 100).toFixed(2))}%` : formatPercent}
                 onValueChange={(next) =>
                   updateConfig({
                     weights: codingWeights

@@ -165,7 +165,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
     } else {
       const baseInstructions = phaseDecisionInstructions(config, context, phase?.phase, options);
       const instructions = adaptiveRisk
-        ? [baseInstructions, adaptiveDecisionHint(buildAdaptiveSignals(candidates, context), options, adaptiveRisk, context)].filter(Boolean).join(" ")
+        ? [baseInstructions, adaptiveDecisionHint(buildAdaptiveSignals(candidates, context, undefined, Date.now(), phase?.phase), options, adaptiveRisk, context)].filter(Boolean).join(" ")
         : baseInstructions;
       const execute = async (signal: AbortSignal | null | undefined) => {
         // The producer owns the generation and cache write, not each waiter.
@@ -403,7 +403,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
       const turn = extractDecisionUserTurn(body);
       const phase = (resolved.config.phaseAware ?? true) && turn ? analyzeTaskPhase(body, turn).phase : undefined;
       risk = classifyTaskRisk(turn?.state ?? "", phase);
-      preferred = adaptiveFallbackPool(buildAdaptiveSignals(candidates, context), resolved.config, risk, phase);
+      preferred = adaptiveFallbackPool(buildAdaptiveSignals(candidates, context, undefined, Date.now(), phase), resolved.config, risk, phase);
     } else {
       const economy = reason !== "disabled" && resolved?.valid ? resolved.config.economyModel : undefined;
       preferred = economy ? candidates.filter((item) => item.model === economy && item.circuitBreakerState !== "OPEN") : [];

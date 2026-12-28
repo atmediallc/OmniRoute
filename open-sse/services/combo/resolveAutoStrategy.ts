@@ -15,6 +15,7 @@ import { buildComplexityRoutingHint } from "../autoCombo/complexityRouter";
 import { getModePack, isAdaptiveCodingPack } from "../autoCombo/modePacks.ts";
 import { recordComboIntent } from "../comboMetrics.ts";
 import { recordDecisionMetric } from "../decision/metrics.ts";
+import { analyzeTaskPhase } from "../decision/taskPhase.ts";
 import { classifyWithConfig } from "../intentClassifier.ts";
 import type { RoutingHint } from "../manifestAdapter";
 import { parseModel } from "../model.ts";
@@ -818,11 +819,15 @@ export async function resolveAutoStrategyOrder(
     // Only learn from a real different-model recovery following repeated
     // pre-content empty responses of the semantic primary. Do not learn from
     // auth, quota, malformed input, or skipped/hedged targets.
-    if (routingStrategy === "decision" && acceptedDecisionModel) {
+    const observePhase = routingStrategy === "decision" && decisionConfig?.valid === true &&
+      (decisionConfig.config.phaseAware ?? isAdaptiveCodingPack(modePack));
+    if (routingStrategy === "decision" && (acceptedDecisionModel || observePhase)) {
       const semanticModel = acceptedDecisionModel;
+      const executedPhase = observePhase ? analyzeTaskPhase(body).phase : undefined;
       decisionExecutionFeedback = (winner) => {
         const model = parseModel(winner.modelStr).model || winner.modelStr;
-        recordDecisionMetric(combo.name, { kind: model === semanticModel ? "matchedExecutions" : "changedExecutions" });
+        if (semanticModel) recordDecisionMetric(combo.name, { kind: model === semanticModel ? "matchedExecutions" : "changedExecutions" });
+        if (executedPhase) recordDecisionMetric(combo.name, { kind: "executedPhase", phase: executedPhase, model });
       };
     }
     const feedback = recordTaskRecovery;

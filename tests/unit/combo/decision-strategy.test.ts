@@ -708,3 +708,15 @@ test("economy fallback is explicit and never selects a decision-only model", asy
   const closedFallback = await strategy.selectAsync(pool.map((c) => c.model === "cheap" ? { ...c, circuitBreakerState: "OPEN" as const } : c), context(settings));
   assert.equal(closedFallback.model, "capable");
 });
+
+test("adaptive fallback respects protected strategic model even on elevated risk", async () => {
+  const spy = spyDecider({ ok: false, reason: "timeout" });
+  const strategy = new DecisionStrategyImpl({ fallback: rules, isEnabled: () => true, createDecider: spy.createDecider });
+  const ctx = { ...context({
+    decider: "systemone", economyModel: "cheap", strategicModel: "capable", decisionOnlyModels: ["capable"],
+  }, { messages: [{ role: "user", content: "Design the architecture" }] }), modePack: "quality-cost-balanced" };
+  const result = await strategy.selectAsync(pool, ctx);
+  assert.equal(result.model, "cheap");
+  assert.match(result.reason, /quality-cost risk=elevated/);
+  assert.match(spy.requests[0].instructions ?? "", /Task risk: elevated/);
+});

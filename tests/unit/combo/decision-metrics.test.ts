@@ -38,3 +38,16 @@ test("phase and rejected-choice analytics are isolated, bounded and resettable",
   resetDecisionMetrics("a");
   assert.equal(getDecisionMetrics("a"), undefined);
 });
+
+test("executed phases count actual successful callbacks separately from decisions", () => {
+  resetDecisionMetrics();
+  recordDecisionMetric("a", { kind: "phase", phase: "testing" });
+  recordDecisionMetric("a", { kind: "executedPhase", phase: "testing", model: "cheap" });
+  recordDecisionMetric("a", { kind: "executedPhase", phase: "testing", model: "cheap" });
+  const view = getDecisionMetrics("a");
+  assert.equal(view?.phases?.testing, 1);
+  assert.equal(view?.executedByPhase?.["testing · cheap"], 2);
+  if (view?.executedByPhase) view.executedByPhase["testing · cheap"] = 50;
+  assert.equal(getDecisionMetrics("a")?.executedByPhase?.["testing · cheap"], 2);
+  resetDecisionMetrics();
+});
