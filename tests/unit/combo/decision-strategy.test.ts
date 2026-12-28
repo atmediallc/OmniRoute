@@ -422,3 +422,54 @@ test("low-confidence ambiguity uses Rules among plausible models, not an unrelat
   assert.match(result.reason, /confidence=0.42; minimum=0.65; shortlist=2\/3/);
   assert.deepEqual([...new Set(fallbackPools.at(-1)?.map((item) => item.model))], ["capable", "other"]);
 });
+
+
+test("task recovery preserves a successful alternative temporarily after two failures", async (t) => {
+  let now = 1000;
+  t.mock.method(Date, "now", () => now);
+  const spy = spyDecider(picked("capable"));
+  const strategy = new DecisionStrategyImpl({
+    fallback: rules,
+    isEnabled: () => true,
+    createDecider: spy.createDecider,
+  });
+  const initial = await strategy.selectAsync(pool, scopedTaskContext(firstTaskBody));
+  assert.ok(initial.recordTaskRecovery);
+  assert.equal(initial.recordTaskRecovery({ provider: "p", model: "cheap" }, 1), false);
+  assert.equal(initial.recordTaskRecovery({ provider: "x", model: "not-in-menu" }, 2), false);
+  assert.equal(initial.recordTaskRecovery({ provider: "p", model: "cheap" }, 2), true);
+  const continued = await strategy.selectAsync(pool, scopedTaskContext(continuedTaskBody));
+  assert.equal(continued.model, "cheap");
+  assert.match(continued.reason, /task recovery affinity p\/cheap/);
+  assert.equal(continued.recordTaskRecovery, undefined);
+  assert.equal(spy.requests.length, 1);
+  now += 120_001;
+  const expired = await strategy.selectAsync(pool, scopedTaskContext(continuedTaskBody));
+  assert.equal(expired.model, "capable");
+  assert.equal(spy.requests.length, 1);
+});
+
+test("recovery feedback cannot cross task or caller boundaries or overwrite a fresh choice", async () => {
+  const spy = spyDecider(picked("capable"));
+  const strategy = new DecisionStrategyImpl({
+    fallback: rules,
+    isEnabled: () => true,
+    createDecider: spy.createDecider,
+  });
+  const first = await strategy.selectAsync(pool, scopedTaskContext(firstTaskBody));
+  const fresh = await strategy.selectAsync(pool, scopedTaskContext(firstTaskBody));
+  assert.equal(first.recordTaskRecovery?.({ provider: "p", model: "cheap" }, 2), false);
+  assert.equal(fresh.recordTaskRecovery?.({ provider: "p", model: "cheap" }, 2), true);
+  const isolated = await strategy.selectAsync(pool, scopedTaskContext(continuedTaskBody, {
+    ...taskScope, apiKeyId: "another-key",
+  }));
+  assert.equal(isolated.model, "capable");
+  const changed = await strategy.selectAsync(pool.slice(1), scopedTaskContext(continuedTaskBody));
+  assert.equal(changed.model, "capable");
+  const next = await strategy.selectAsync(pool, scopedTaskContext({
+    messages: [...continuedTaskBody.messages, { role: "user", content: "new task" }],
+  }));
+  assert.equal(next.model, "capable");
+  const unscoped = await strategy.selectAsync(pool, context({ decider: "systemone" }, firstTaskBody));
+  assert.equal(unscoped.recordTaskRecovery, undefined);
+});

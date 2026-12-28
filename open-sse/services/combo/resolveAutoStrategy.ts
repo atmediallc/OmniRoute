@@ -6,7 +6,8 @@ import {
 import { BudgetExceededError, selectProvider as selectAutoProvider } from "../autoCombo/engine.ts";
 import type { ScoringWeights } from "../autoCombo/scoring.ts";
 import { resolveRequestModePack } from "../autoCombo/requestControls.ts";
-import { selectWithStrategyAsync } from "../autoCombo/routerStrategy.ts";
+import { selectWithStrategyAsync, type RoutingDecision } from "../autoCombo/routerStrategy.ts";
+import type { TaskRecoveryFeedback } from "./attemptLoopTypes.ts";
 import { getSelfHealingManager } from "../autoCombo/selfHealing.ts";
 import { buildDecisionRoutingContext, type DecisionRuntime } from "../decision/factory.ts";
 import { buildComplexityRoutingHint } from "../autoCombo/complexityRouter";
@@ -126,6 +127,7 @@ export type ResolveAutoStrategyResult =
       autoUsedExplicitRouter: boolean;
       primaryTierKeys?: ReadonlySet<string>;
       familyRecoveryBudget?: ComboFamilyBudget;
+      taskRecoveryFeedback?: TaskRecoveryFeedback;
       /** Token owning this execution's candidate bucket; the caller releases it when done. */
       candidateToken?: number;
     };
@@ -330,6 +332,7 @@ export async function resolveAutoStrategyOrder(
   let orderedTargets = deps.orderedTargets;
   let autoUsedExplicitRouter = false;
   let primaryTierKeys: ReadonlySet<string> | undefined;
+  let taskRecoveryFeedback: TaskRecoveryFeedback | undefined;
 
   const requestHasTools = Array.isArray(body?.tools) && body.tools.length > 0;
   let eligibleTargets = [...orderedTargets];
@@ -649,6 +652,7 @@ export async function resolveAutoStrategyOrder(
     let selectedConnectionId: string | null = null;
     let selectionReason = "";
     let strategyRanking: StrategyRankingEntry[] | undefined;
+    let recordTaskRecovery: RoutingDecision["recordTaskRecovery"];
 
     if (routingStrategy !== "rules") {
       if (routingStrategy === "decision") {
@@ -700,6 +704,7 @@ export async function resolveAutoStrategyOrder(
         selectedConnectionId = decision.connectionId ?? null;
         selectionReason = decision.reason;
         strategyRanking = decision.ranking;
+        recordTaskRecovery = decision.recordTaskRecovery;
         autoUsedExplicitRouter = true;
       } catch (err) {
         log.warn(
@@ -780,6 +785,24 @@ export async function resolveAutoStrategyOrder(
     // routable ranked ones (and, when the cutoff is OFF, makes this identical to
     // the pre-cutoff behavior), but a quota-blocked target still survives as a
     // final fallback instead of vanishing — the hard cutoff only de-prioritizes.
+    // Only learn from a real different-model recovery following repeated
+    // pre-content empty responses of the semantic primary. Do not learn from
+    // auth, quota, malformed input, or skipped/hedged targets.
+    const feedback = recordTaskRecovery;
+    if (feedback) {
+      taskRecoveryFeedback = (winner, failures) => {
+        if (winner.modelStr === selectedTarget.modelStr) return;
+        const primaryFailures = failures.filter((failure) =>
+          failure.model === selectedTarget.modelStr &&
+          /empty response \(no content block\)|empty (?:claude )?stream/i.test(failure.error) &&
+          (failure.kind === "quality" || failure.kind === "provider" || failure.kind === "upstream")
+        ).length;
+        const parsed = parseModel(winner.modelStr);
+        if (feedback({ provider: winner.provider, model: parsed.model || winner.modelStr }, primaryFailures)) {
+          log.info("COMBO", `Task recovery affinity recorded: ${winner.modelStr} (120s max)`);
+        }
+      };
+    }
     const preserveRungOrder =
       (combo as { autoConfig?: { preserveRungOrder?: unknown } })?.autoConfig?.preserveRungOrder ===
       true;
@@ -830,6 +853,7 @@ export async function resolveAutoStrategyOrder(
     orderedTargets,
     autoUsedExplicitRouter,
     primaryTierKeys,
+    taskRecoveryFeedback,
     familyRecoveryBudget: createComboFamilyBudget(
       strictBudgetCap || (softBudget ? budgetCap : undefined),
       estimatedInputTokens,

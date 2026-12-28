@@ -1,0 +1,1 @@
+- **fix(combo):** Preserve a successful eligible fallback model for at most 120 seconds on authenticated decision-router task continuations following two pre-content empty-response failures of the primary. Keep the semantic decision unchanged, retain existing eligibility and failover gates, and avoid feedback from hedged losers or aborted requests.

@@ -65,6 +65,11 @@ export interface RoutingDecision {
   candidatesConsidered: number;
   finalScore: number;
   connectionId?: string;
+  /** Request-local feedback; only actual successful combo failover may call this. */
+  recordTaskRecovery?: (
+    winner: { provider: string; model: string },
+    consecutiveFailures: number
+  ) => boolean;
   /**
    * Full ranking, best first, when the strategy computes one (latency). The auto combo
    * orders its fallback tail by it instead of by the weighted score (#20624).
