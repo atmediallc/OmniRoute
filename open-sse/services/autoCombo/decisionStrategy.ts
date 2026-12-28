@@ -313,7 +313,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
     kind?: string
   ): RoutingDecision {
     const candidates = ordinaryDecisionCandidates(pool, getDecisionOnlyModels(context.decision?.config));
-    if (!candidates.length) throw new Error("[decision] No ordinary fallback candidates");
+    if (!candidates.length) throw new Error("[decision] No ordinary fallback candidates; decision-only models require an accepted decision");
     const decision = this.fallback.select(candidates, context);
     const label = kind ? `decision(${kind})` : "decision";
     return { ...decision, reason: `${label}: fallback (${reason}); ${decision.reason}` };

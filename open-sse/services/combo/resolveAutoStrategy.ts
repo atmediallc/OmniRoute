@@ -663,7 +663,11 @@ export async function resolveAutoStrategyOrder(
     let recordTaskRecovery: RoutingDecision["recordTaskRecovery"];
     let acceptedDecisionModel: string | undefined;
     const allowsTarget = (target: ResolvedComboTarget) =>
-      isDecisionModelAllowed(parseModel(target.modelStr).model || target.modelStr, decisionOnly, acceptedDecisionModel);
+      isDecisionModelAllowed(
+        parseModel(target.modelStr).model || target.modelStr,
+        decisionOnly,
+        acceptedDecisionModel
+      );
 
     if (routingStrategy !== "rules") {
       if (routingStrategy === "decision") {
@@ -829,7 +833,13 @@ export async function resolveAutoStrategyOrder(
     // The selector's pool already excludes the quota tail and lower preference
     // tiers. Subscription ladder variants keep the incoming rung order.
     if (!preserveRungOrder) {
-      primaryTierKeys = new Set(selectionCandidates.filter((candidate) => isDecisionModelAllowed(candidate.model, decisionOnly, acceptedDecisionModel)).map((candidate) => candidate.executionKey));
+      primaryTierKeys = new Set(
+        selectionCandidates
+          .filter((candidate) =>
+            isDecisionModelAllowed(candidate.model, decisionOnly, acceptedDecisionModel)
+          )
+          .map((candidate) => candidate.executionKey)
+      );
     }
     const headTargets = preserveRungOrder
       ? restoreIncomingOrder(rankedTargets, eligibleTargets)
