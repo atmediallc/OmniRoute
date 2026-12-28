@@ -14,7 +14,11 @@ type Flight = {
 export class DecisionSingleFlight {
   private readonly active = new Map<string, Flight>();
 
-  constructor(private readonly capacity = 128) {}
+  private readonly capacity: number;
+
+  constructor(capacity = 128) {
+    this.capacity = capacity;
+  }
 
   async run(
     key: string,
@@ -42,7 +46,9 @@ export class DecisionSingleFlight {
         waiters: 0,
         promise: Promise.race([
           deadline,
-          Promise.resolve().then(() => execute(controller.signal)).catch(() => decisionFailure("network_error")),
+          Promise.resolve()
+            .then(() => execute(controller.signal))
+            .catch(() => decisionFailure("network_error")),
         ]).finally(() => {
           clearTimeout(timer);
           if (this.active.get(key) === created) this.active.delete(key);

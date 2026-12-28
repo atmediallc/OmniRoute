@@ -11,8 +11,9 @@ test("aborting one waiter does not cancel another; completion clears the flight"
   const execute = async (signal: AbortSignal) => {
     calls++;
     await new Promise<void>((resolve) => { finish = resolve; });
-    assert.equal(signal.aborted, false);
-    return decisionFailure("network_error");
+    return signal.aborted
+      ? decisionFailure("refused")
+      : { ok: true as const, choice: "m", confidence: 1, probabilities: { m: 1 }, latencyMs: 1 };
   };
   const first = flights.run("same", caller.signal, 1000, execute);
   const second = flights.run("same", undefined, 1000, execute);
@@ -20,7 +21,9 @@ test("aborting one waiter does not cancel another; completion clears the flight"
   caller.abort();
   assert.equal((await first).result.ok, false);
   finish();
-  assert.equal((await second).joined, true);
+  const shared = await second;
+  assert.equal(shared.joined, true);
+  assert.equal(shared.result.ok, true);
   assert.equal(calls, 1);
   assert.equal((await flights.run("same", undefined, 1000, async () => decisionFailure("timeout"))).joined, false);
 });
@@ -31,4 +34,22 @@ test("capacity and timeout are bounded", async () => {
   const busy = await flights.run("two", undefined, 10, async () => decisionFailure("timeout"));
   assert.deepEqual(busy.result, decisionFailure("cooldown"));
   assert.deepEqual((await first).result, decisionFailure("timeout"));
+});
+
+
+test("last waiter aborts its producer; later calls can start a new flight", async () => {
+  const flights = new DecisionSingleFlight();
+  const caller = new AbortController();
+  let upstream: AbortSignal | undefined;
+  const first = flights.run("same", caller.signal, 100, async (signal) => {
+    upstream = signal;
+    await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+    return decisionFailure("refused");
+  });
+  await Promise.resolve();
+  caller.abort();
+  await first;
+  assert.equal(upstream?.aborted, true);
+  const later = await flights.run("same", undefined, 100, async () => decisionFailure("timeout"));
+  assert.equal(later.joined, false);
 });
