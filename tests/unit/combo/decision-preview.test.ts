@@ -110,3 +110,31 @@ test("preview labels below-threshold answers as fallback, not accepted selection
   assert.equal(result.test?.reason, "low_confidence");
   assert.equal(result.test?.confidence, 0.4);
 });
+
+
+test("scenario excludes incompatible or over-budget models and protects ordinary fallback", async () => {
+  const selected = spy({ ok: true, choice: "gpt-4o-mini", confidence: 0.9, probabilities: { "gpt-4o-mini": 0.9, "gpt-4o": 0.1 }, latencyMs: 1 });
+  const result = await buildDecisionPreview({
+    models,
+    decision: { decider: "systemone", decisionOnlyModels: ["gpt-4o"], semanticFailover: true },
+    prompt: "implement",
+    scenario: { estimatedInputTokens: 10000, requiresTools: true, budgetCap: 0.02 },
+  }, {
+    getPricing: pricing, isEnabled: () => true, createDecider: selected.createDecider,
+    contextLimit: () => 100000, supportsTools: () => true, supportsEmulatedTools: () => false,
+  });
+  assert.deepEqual(result.menu, ["gpt-4o-mini"]);
+  assert.deepEqual(result.simulation?.fallbackOrder, ["openai/gpt-4o-mini"]);
+  assert.deepEqual(result.simulation?.candidates[1].excluded, ["budget"]);
+  assert.equal(selected.created(), 0);
+});
+
+test("scenario never puts an unselected decision-only model in the accepted tail", async () => {
+  const selected = spy({ ok: true, choice: "gpt-4o-mini", confidence: 0.9, probabilities: { "gpt-4o-mini": 0.9, "gpt-4o": 0.1 }, latencyMs: 1 });
+  const result = await buildDecisionPreview({
+    models, decision: { decider: "systemone", semanticFailover: true, decisionOnlyModels: ["gpt-4o"] },
+    prompt: "implement", scenario: { estimatedInputTokens: 1000, requiresTools: false },
+  }, { getPricing: pricing, isEnabled: () => true, createDecider: selected.createDecider, contextLimit: () => 100000 });
+  assert.equal(result.test?.status, "selected");
+  assert.deepEqual(result.simulation?.fallbackOrder, ["openai/gpt-4o-mini"]);
+});

@@ -1343,3 +1343,12 @@ The Decision router panel exposes `preserveDecisionOrder`, `semanticFailover`, `
 #### Decision-only models
 
 Mark individual model IDs as **Decision only (no automatic fallback)** in the Decision router panel. An accepted decision can admit a protected model; rejected or disabled decisions, normal fallback, task recovery, and inline family fallback cannot promote a protected ID. This is an exact-ID policy: mark each premium variant individually. It is not a global budget cap or alias blacklist. With the policy enabled, alternate dispatch preludes and shadow routing are bypassed for that decision combo so they cannot bypass its selection policy. Existing account, compatibility, and quota checks remain in force. Keep ordinary candidates available for failover; otherwise a rejected decision fails closed.
+
+
+#### Concurrent decisions, simulator and analytics
+
+Identical external decision calls within the same authenticated task share a bounded in-flight operation. Each waiter has independent cancellation; the last waiter aborts the upstream operation. In-process combo-model decisions are not shared. Task cache zero disables this sharing. A retained user message ID permits task identity to survive a shifted history index; if the human boundary is lost, classification fails safely to Rules rather than guessing from tool output. Cache and flight state are local to a process and are not persisted on restart.
+
+The existing Test decision panel can optionally simulate estimated input tokens, tool requirements and a strict estimated budget. It uses existing capability/catalog and blended-cost helpers, then reports candidate exclusions, accepted decisions and a protected admissible model order. It does not execute the selected model, reserve quota, emulate account availability or promise the final live execution order. The decider call may be billed. Real request checks remain authoritative.
+
+The combo control center displays process-local semantic counters alongside the existing per-model execution metrics, including fresh attempts, coalesced waiters, cache reuse, accepted decisions, confidence, Rules fallbacks and recovery affinity. These counters are reset by the existing combo metrics reset operation; they do not represent the selected historical time range. Existing costs and usage screens remain the source of recorded billing data.

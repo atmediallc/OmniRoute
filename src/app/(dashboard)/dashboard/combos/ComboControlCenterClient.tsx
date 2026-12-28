@@ -116,6 +116,42 @@ function metricValue(label: string, value: string, hint?: string) {
   );
 }
 
+function DecisionAnalyticsCard({ metrics }: { metrics: ComboControlCenterMetrics }) {
+  const t = useTranslations();
+  const label = (key: string, fallback: string) => t.has(`combos.${key}`) ? t(`combos.${key}`) : fallback;
+  const d = metrics.decision;
+  if (!d) return null;
+  return (
+    <Card className="p-5">
+      <h2 className="ci-heading" data-size="lg">{label("decisionAnalytics", "Decision routing analytics")}</h2>
+      <p className="mt-1 text-sm text-text-muted">{label("decisionAnalyticsHint", "Process-local counters since start or reset; not filtered by the selected time range.")}</p>
+      <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {metricValue(label("decisionFresh", "Fresh attempts"), String(d.fresh), fmtMs(d.fresh ? d.totalDecisionLatencyMs / d.fresh : null))}
+        {metricValue(label("decisionReused", "Task cache hits"), String(d.reused))}
+        {metricValue(label("decisionJoined", "Coalesced waiters"), String(d.coalesced))}
+        {metricValue(label("decisionFallback", "Rules fallbacks"), String(d.fallback))}
+        {metricValue(label("decisionAccepted", "Accepted requests"), String(d.accepted), d.accepted ? fmtPercent(100 * d.totalConfidence / d.accepted) : "—")}
+        {metricValue(label("decisionRecovery", "Recovery affinity hits"), String(d.recovery))}
+      </div>
+      <div className="mt-4 grid gap-4 md:grid-cols-2">
+        <div>
+          <p className="text-sm font-semibold">{label("decisionSelected", "Semantically selected models")}</p>
+          {Object.entries(d.selected).map(([model, count]) => <div key={model} className="flex justify-between gap-2 text-xs text-text-muted"><span className="break-all">{model}</span><span>{count}</span></div>)}
+        </div>
+        <div>
+          <p className="text-sm font-semibold">{label("decisionServed", "Executed model metrics (all combo traffic)")}</p>
+          {Object.entries(metrics.byModel ?? {}).map(([model, counts]) => <div key={model} className="flex justify-between gap-2 text-xs text-text-muted"><span className="break-all">{model}</span><span>{counts.successes}/{counts.requests}</span></div>)}
+        </div>
+        <div>
+          <p className="text-sm font-semibold">{label("decisionReasons", "Fallback reasons")}</p>
+          {Object.entries(d.fallbackReasons).map(([reason, count]) => <div key={reason} className="flex justify-between gap-2 text-xs text-text-muted"><span>{reason}</span><span>{count}</span></div>)}
+        </div>
+      </div>
+      <Link href="/dashboard/costs" className="mt-3 inline-block text-sm text-primary">{label("decisionCosts", "View recorded costs")}</Link>
+    </Card>
+  );
+}
+
 function stateLabel(
   state: ComboControlCenterSummary["healthState"],
   t: ReturnType<typeof useTranslations>
@@ -612,6 +648,8 @@ export default function ComboControlCenterClient({ comboId }: { comboId: string 
           </div>
         </Card>
       </div>
+
+      {metrics?.decision && <DecisionAnalyticsCard metrics={metrics} />}
 
       <Card className="p-5">
         <h2 className="ci-heading" data-size="lg">

@@ -721,6 +721,11 @@ export const decisionPreviewSchema = z
     // Combo step model strings (`provider/model`); combo refs and wildcards are not sent.
     models: z.array(z.string().trim().min(1).max(300)).max(200),
     prompt: z.string().trim().min(1).max(8_000).optional(),
+    scenario: z.object({
+      estimatedInputTokens: z.number().int().min(1).max(10_000_000),
+      requiresTools: z.boolean(),
+      budgetCap: z.number().positive().max(10_000).optional(),
+    }).strict().optional(),
   })
   .strict();
 
