@@ -8,7 +8,7 @@
  * Docs: https://docs.typesafe.ai/api
  */
 
-import { buildJevQuestions, parseJevAssessment } from "../decision/jevAssessment.ts";
+import { buildJevQuestions, parseJevAssessment, MAX_ASSESSED_MODELS } from "../decision/jevAssessment.ts";
 import type { JevAssessment } from "../decision/types.ts";
 import { sanitizeErrorMessage } from "../../utils/error.ts";
 import {
@@ -99,7 +99,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function toFiniteNumber(value: unknown): number | null {
-  const n = typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;
+  const n = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN;
   return Number.isFinite(n) ? n : null;
 }
 
@@ -253,7 +253,8 @@ export async function evaluateSystemOneChoice(
         })
     : undefined;
 
-  const assessment = options.assessment;
+  const modelCount = Object.keys(criteria).length;
+  const assessment = modelCount >= 2 && modelCount <= MAX_ASSESSED_MODELS ? options.assessment : undefined;
   const result = await postDecisionJson({
     url: `${baseUrl}${TYPESAFE_SYSTEM_ONE_PATH}`,
     headers: { Authorization: `Bearer ${apiKey}` },

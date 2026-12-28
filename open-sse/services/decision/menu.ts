@@ -212,10 +212,13 @@ export function describeDecisionMenu(
   return Object.fromEntries(
     menu.map((id) => {
       const operator =
-        descriptions?.[id] ??
+        (descriptions && Object.hasOwn(descriptions, id) ? descriptions[id] : undefined) ??
         candidates
           .filter((item) => item.model === id)
-          .map((item) => descriptions?.[`${item.provider}/${id}`])
+          .map((item) => {
+            const key = `${item.provider}/${id}`;
+            return descriptions && Object.hasOwn(descriptions, key) ? descriptions[key] : undefined;
+          })
           .find(Boolean);
       if (operator && !includeModelCosts) return [id, operator];
       const cost = costs.get(id);

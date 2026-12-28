@@ -165,7 +165,7 @@ export function setDecisionDescription(
   text: string
 ): DecisionDraft {
   const descriptions = { ...(draft.descriptions ?? {}) };
-  if (text.trim()) descriptions[key] = text;
+  if (text.trim()) Object.defineProperty(descriptions, key, { value: text, enumerable: true, configurable: true, writable: true });
   else delete descriptions[key];
   return patchDecisionDraft(draft, { descriptions });
 }
@@ -186,7 +186,8 @@ export type DecisionModelRole = "standard" | "economy" | "strategic" | "both" | 
 export function getDecisionModelRole(draft: DecisionDraft, id: string): DecisionModelRole {
   const economy = draft.economyModel === id;
   const strategic = draft.strategicModel === id;
-  return economy && strategic ? "both" : economy ? "economy" : strategic ? "strategic" : draft.modelRoles?.[id] ?? "standard";
+  const specialist = draft.modelRoles && Object.hasOwn(draft.modelRoles, id) ? draft.modelRoles[id] : undefined;
+  return economy && strategic ? "both" : economy ? "economy" : strategic ? "strategic" : specialist ?? "standard";
 }
 
 /** Assigning a role moves that preference only. Economy must allow ordinary fallback. */
@@ -198,7 +199,9 @@ export function setDecisionModelRole(
   const economy = role === "economy" || role === "both";
   const strategic = role === "strategic" || role === "both";
   const modelRoles = { ...draft.modelRoles };
-  if (SPECIALIST_ROLES.includes(role as DecisionSpecialistRole)) modelRoles[id] = role as DecisionSpecialistRole;
+  if (SPECIALIST_ROLES.includes(role as DecisionSpecialistRole)) {
+    Object.defineProperty(modelRoles, id, { value: role, enumerable: true, configurable: true, writable: true });
+  }
   else delete modelRoles[id];
   return patchDecisionDraft(draft, {
     modelRoles,
