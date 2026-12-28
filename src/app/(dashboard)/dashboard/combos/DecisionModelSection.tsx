@@ -19,11 +19,12 @@ import {
   patchDecisionDraft,
   readDecisionDraft,
   setDecisionDescription,
+  setDecisionOnlyModel,
   type DecisionDecider,
   type DecisionDraft,
   type DecisionWireOption,
 } from "@/lib/combos/decisionModelDraft";
-import type { DecisionPreviewResult, DecisionPreviewTest } from "@/lib/combos/decisionPreview";
+import type { DecisionPreviewResult, DecisionPreviewTest, DecisionSimulation } from "@/lib/combos/decisionPreview";
 
 /** Translate `key` when the message exists; otherwise (or on ICU errors) return `fallback`. */
 function getI18nOrFallback(t: any, key: string, fallback: string) {
@@ -332,6 +333,16 @@ function DescriptionRow({
         disabled={draft.descriptions?.[rowKey] === undefined && full}
         onChange={(event) => onChange(setDecisionDescription(draft, rowKey, event.target.value))}
       />
+      {(inMenu || draft.decisionOnlyModels?.includes(rowKey)) && (
+        <div className="md:col-start-2">
+          <Checkbox
+            label={getI18nOrFallback(t, "decisionOnlyModelLabel", "Decision only (no automatic fallback)")}
+            aria-label={`${rowKey}: ${getI18nOrFallback(t, "decisionOnlyModelLabel", "Decision only (no automatic fallback)")}`}
+            checked={draft.decisionOnlyModels?.includes(rowKey) ?? false}
+            onChange={(event) => onChange(setDecisionOnlyModel(draft, rowKey, event.target.checked))}
+          />
+        </div>
+      )}
     </div>
   );
 }
@@ -390,7 +401,10 @@ function DecisionDescriptions({
 }) {
   const [pendingKeys, setPendingKeys] = useState<string[]>([]);
   const [newKey, setNewKey] = useState("");
-  const rows = decisionDescriptionRows(preview?.menu ?? [], draft.descriptions, pendingKeys);
+  const rows = decisionDescriptionRows(preview?.menu ?? [], draft.descriptions, [
+    ...pendingKeys,
+    ...(draft.decisionOnlyModels ?? []),
+  ]);
   const descriptionCount = Object.keys(draft.descriptions ?? {}).length;
   const addKey = () => {
     const key = newKey.trim();
@@ -400,7 +414,7 @@ function DecisionDescriptions({
   };
   const removeKey = (key: string) => {
     setPendingKeys((keys) => keys.filter((entry) => entry !== key));
-    onChange(setDecisionDescription(draft, key, ""));
+    onChange(setDecisionOnlyModel(setDecisionDescription(draft, key, ""), key, false));
   };
 
   return (
@@ -417,7 +431,7 @@ function DecisionDescriptions({
         {getI18nOrFallback(
           t,
           "decisionDescriptionsHint",
-          "Tell the decider what each model is good at. Leave a row empty to send the generated text shown as placeholder."
+          "Tell the decider what each model is good at. Leave a row empty to use its generated description. Decision-only models require an accepted decision; ordinary failover cannot select them."
         )}
       </p>
       <div className="mt-2 flex flex-col gap-2">
@@ -447,6 +461,28 @@ function DecisionDescriptions({
   );
 }
 
+function SimulationResult({ t, simulation }: { t: Parameters<typeof getI18nOrFallback>[0]; simulation: DecisionSimulation }) {
+  return (
+    <div className="mt-3 rounded border border-border p-3 text-xs">
+      <p className="font-semibold text-text-main">{getI18nOrFallback(t, "decisionSimCandidates", "Simulated candidates")}</p>
+      <ul className="mt-2 space-y-1">
+        {simulation.candidates.map((candidate, index) => (
+          <li key={`${candidate.modelStr}-${index}`} className="flex flex-wrap justify-between gap-2">
+            <span className="font-mono break-all">{candidate.modelStr}</span>
+            <span className={candidate.excluded.length ? "text-warning" : "text-text-muted"}>
+              {candidate.excluded.length ? candidate.excluded.join(", ") : getI18nOrFallback(t, "decisionSimEligible", "Eligible (static)")}
+              {candidate.decisionOnly ? " · Decision only" : ""}
+              {" · ~$"}{candidate.estimatedCost.toFixed(4)}
+            </span>
+          </li>
+        ))}
+      </ul>
+      <p className="mt-3 text-text-muted">{getI18nOrFallback(t, "decisionSimOrder", "Admissible model order (live Rules may reorder):")}</p>
+      <p className="break-words font-mono">{simulation.fallbackOrder.join(" → ") || "—"}</p>
+    </div>
+  );
+}
+
 /** One-off live test with the unsaved settings, through the preview route. */
 function DecisionTestPanel({
   t,
@@ -458,6 +494,11 @@ function DecisionTestPanel({
   stepModels: string[];
 }) {
   const [prompt, setPrompt] = useState("");
+  const [simulate, setSimulate] = useState(false);
+  const [tokens, setTokens] = useState<number | null>(80_000);
+  const [tools, setTools] = useState(true);
+  const [budget, setBudget] = useState<number | null>(null);
+  const [simulation, setSimulation] = useState<DecisionSimulation | null>(null);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<DecisionPreviewTest | null>(null);
   const [testError, setTestError] = useState(false);
@@ -465,8 +506,10 @@ function DecisionTestPanel({
     setTesting(true);
     setTestError(false);
     setTestResult(null);
+    setSimulation(null);
     try {
-      const result = await postPreview({ models: stepModels, decision: draft, prompt });
+      const result = await postPreview({ models: stepModels, decision: draft, prompt, ...(simulate ? { scenario: { estimatedInputTokens: tokens, requiresTools: tools, ...(budget !== null ? { budgetCap: budget } : {}) } } : {}) });
+      setSimulation(result.simulation ?? null);
       setTestResult(result.test ?? null);
     } catch {
       setTestError(true);
@@ -487,6 +530,17 @@ function DecisionTestPanel({
           "Sends the prompt and the current (unsaved) settings to the decider once. This is a real, possibly billed request."
         )}
       </p>
+      <div className="mt-3 space-y-2">
+        <Checkbox label={getI18nOrFallback(t, "decisionSimulate", "Simulate request requirements")} checked={simulate} onChange={(event) => setSimulate(event.target.checked)} />
+        {simulate && (
+          <div className="grid gap-2 md:grid-cols-2">
+            <NumberInput label={getI18nOrFallback(t, "decisionSimTokens", "Estimated input tokens")} min={1} max={10000000} value={tokens} onValueChange={setTokens} />
+            <NumberInput label={getI18nOrFallback(t, "decisionSimBudget", "Estimated budget cap (USD, optional)")} min={0.000001} max={10000} step={0.01} value={budget} onValueChange={setBudget} />
+            <Checkbox label={getI18nOrFallback(t, "decisionSimTools", "Requires tool calling")} checked={tools} onChange={(event) => setTools(event.target.checked)} />
+            <p className="text-xs text-text-muted">{getI18nOrFallback(t, "decisionSimHint", "Dry run: static context, tools and estimated budget checks. Live accounts, quotas and transport gates are not evaluated. Only the decider may be called.")}</p>
+          </div>
+        )}
+      </div>
       <div className="mt-2 flex flex-col md:flex-row gap-2">
         <Textarea
           rows={2}
@@ -496,7 +550,7 @@ function DecisionTestPanel({
           onChange={(event) => setPrompt(event.target.value)}
           className="flex-1"
         />
-        <Button size="sm" onClick={runTest} loading={testing} disabled={testing || !prompt.trim()}>
+        <Button size="sm" onClick={runTest} loading={testing} disabled={testing || !prompt.trim() || (simulate && (!tokens || !Number.isInteger(tokens) || tokens > 10000000 || (budget !== null && (budget <= 0 || budget > 10000))))}>
           {getI18nOrFallback(t, "decisionTestButton", "Test")}
         </Button>
       </div>
@@ -506,6 +560,7 @@ function DecisionTestPanel({
         </p>
       )}
       {testResult && <TestResult t={t} result={testResult} />}
+      {simulation && <SimulationResult t={t} simulation={simulation} />}
     </div>
   );
 }

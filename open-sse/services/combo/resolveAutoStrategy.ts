@@ -10,9 +10,11 @@ import { selectWithStrategyAsync, type RoutingDecision } from "../autoCombo/rout
 import type { TaskRecoveryFeedback } from "./attemptLoopTypes.ts";
 import { getSelfHealingManager } from "../autoCombo/selfHealing.ts";
 import { buildDecisionRoutingContext, type DecisionRuntime } from "../decision/factory.ts";
+import { getDecisionOnlyModels, isDecisionModelAllowed, ordinaryDecisionCandidates } from "../decision/modelPolicy.ts";
 import { buildComplexityRoutingHint } from "../autoCombo/complexityRouter";
 import { getModePack } from "../autoCombo/modePacks.ts";
 import { recordComboIntent } from "../comboMetrics.ts";
+import { recordDecisionMetric } from "../decision/metrics.ts";
 import { classifyWithConfig } from "../intentClassifier.ts";
 import type { RoutingHint } from "../manifestAdapter";
 import { parseModel } from "../model.ts";
@@ -130,6 +132,7 @@ export type ResolveAutoStrategyResult =
       primaryTierKeys?: ReadonlySet<string>;
       familyRecoveryBudget?: ComboFamilyBudget;
       taskRecoveryFeedback?: TaskRecoveryFeedback;
+      decisionExecutionFeedback?: (winner: ResolvedComboTarget) => void;
       /** Token owning this execution's candidate bucket; the caller releases it when done. */
       candidateToken?: number;
     };
@@ -337,6 +340,7 @@ export async function resolveAutoStrategyOrder(
   let semanticRanking = false;
   let primaryTierKeys: ReadonlySet<string> | undefined;
   let taskRecoveryFeedback: TaskRecoveryFeedback | undefined;
+  let decisionExecutionFeedback: ((winner: ResolvedComboTarget) => void) | undefined;
 
   const requestHasTools = Array.isArray(body?.tools) && body.tools.length > 0;
   let eligibleTargets = [...orderedTargets];
@@ -492,6 +496,9 @@ export async function resolveAutoStrategyOrder(
   // relayOptions) take precedence over the combo's stored config for this single
   // request. Unknown/garbage header values are ignored so the saved config is
   // preserved.
+  const decisionOnly = routingStrategy === "decision"
+    ? getDecisionOnlyModels(decisionConfig)
+    : new Set<string>();
   const { budgetCap, budgetFallback, requestBudgetCap, requestBudgetFallback } =
     resolveCandidateBudget(autoConfig, relayOptions);
   const requestModePack = resolveRequestModePack(relayOptions?.mode);
@@ -657,6 +664,13 @@ export async function resolveAutoStrategyOrder(
     let selectionReason = "";
     let strategyRanking: StrategyRankingEntry[] | undefined;
     let recordTaskRecovery: RoutingDecision["recordTaskRecovery"];
+    let acceptedDecisionModel: string | undefined;
+    const allowsTarget = (target: ResolvedComboTarget) =>
+      isDecisionModelAllowed(
+        parseModel(target.modelStr).model || target.modelStr,
+        decisionOnly,
+        acceptedDecisionModel
+      );
 
     if (routingStrategy !== "rules") {
       if (routingStrategy === "decision") {
@@ -688,6 +702,7 @@ export async function resolveAutoStrategyOrder(
               decisionConfig,
               {
                 ...deps.decisionRuntime,
+                comboName: combo.name,
                 taskScope:
                   relayOptions?.apiKeyId && relayOptions.conversationId
                     ? {
@@ -709,6 +724,7 @@ export async function resolveAutoStrategyOrder(
         selectionReason = decision.reason;
         strategyRanking = decision.ranking;
         recordTaskRecovery = decision.recordTaskRecovery;
+        acceptedDecisionModel = decision.acceptedDecisionModel;
         autoUsedExplicitRouter = true;
         decisionOwnsOrder = decision.preserveDecisionOrder === true;
         semanticRanking = routingStrategy === "decision" && !!decision.ranking?.length;
@@ -721,6 +737,11 @@ export async function resolveAutoStrategyOrder(
     }
 
     if (!selectedProvider || !selectedModel) {
+      const ordinaryCandidates = ordinaryDecisionCandidates(selectionCandidates, decisionOnly);
+      if (decisionOnly.size && ordinaryCandidates.length === 0) {
+        _unregisterExecutionCandidates([candidateToken]);
+        return { earlyResponse: unavailableResponse(503, "No ordinary candidates remain; decision-only models require an accepted decision") };
+      }
       let selection;
       try {
         selection = selectAutoProvider(
@@ -738,7 +759,7 @@ export async function resolveAutoStrategyOrder(
             heldCandidate,
             manifestHint: autoManifestHint,
           },
-          selectionCandidates,
+          ordinaryCandidates,
           taskType
         );
       } catch (err) {
@@ -762,7 +783,8 @@ export async function resolveAutoStrategyOrder(
     const rankedTargets = orderAccountPreferences(
       scoredTargets
         .filter((entry) => !restrictToRoutable || routableKeys.has(entry.target.executionKey))
-        .map((entry) => entry.target),
+        .map((entry) => entry.target)
+        .filter(allowsTarget),
       accountPreferences
     );
     const selectedTarget =
@@ -776,7 +798,7 @@ export async function resolveAutoStrategyOrder(
         );
       }) ||
       rankedTargets[0] ||
-      (!(softBudget || strictBudgetCap) ? eligibleTargets[0] : undefined);
+      (!(softBudget || strictBudgetCap) ? eligibleTargets.find(allowsTarget) : undefined);
     if (!selectedTarget) {
       _unregisterExecutionCandidates([candidateToken]);
       return {
@@ -794,6 +816,13 @@ export async function resolveAutoStrategyOrder(
     // Only learn from a real different-model recovery following repeated
     // pre-content empty responses of the semantic primary. Do not learn from
     // auth, quota, malformed input, or skipped/hedged targets.
+    if (routingStrategy === "decision" && acceptedDecisionModel) {
+      const semanticModel = acceptedDecisionModel;
+      decisionExecutionFeedback = (winner) => {
+        const model = parseModel(winner.modelStr).model || winner.modelStr;
+        recordDecisionMetric(combo.name, { kind: model === semanticModel ? "matchedExecutions" : "changedExecutions" });
+      };
+    }
     const feedback = recordTaskRecovery;
     if (feedback) {
       taskRecoveryFeedback = (winner, failures) => {
@@ -815,7 +844,13 @@ export async function resolveAutoStrategyOrder(
     // The selector's pool already excludes the quota tail and lower preference
     // tiers. Subscription ladder variants keep the incoming rung order.
     if (!preserveRungOrder) {
-      primaryTierKeys = new Set(selectionCandidates.map((candidate) => candidate.executionKey));
+      primaryTierKeys = new Set(
+        selectionCandidates
+          .filter((candidate) =>
+            isDecisionModelAllowed(candidate.model, decisionOnly, acceptedDecisionModel)
+          )
+          .map((candidate) => candidate.executionKey)
+      );
     }
     const headTargets = preserveRungOrder
       ? restoreIncomingOrder(rankedTargets, eligibleTargets)
@@ -829,7 +864,7 @@ export async function resolveAutoStrategyOrder(
       estimatedInputTokens
     );
     orderedTargets = dedupeTargetsByExecutionKey(
-      [...headTargets, ...fallbackTargets].filter(
+      [...headTargets, ...fallbackTargets.filter(allowsTarget)].filter(
         (entry): entry is ResolvedComboTarget => entry !== undefined && entry !== null
       )
     );
@@ -852,6 +887,10 @@ export async function resolveAutoStrategyOrder(
       `Auto selection: ${selectedTarget?.modelStr || `${selectedProvider}/${selectedModel}`} | intent=${intent} task=${taskType} | strategy=${routingStrategy} | ${selectionReason}`
     );
   } else {
+    if (decisionOnly.size) {
+      _unregisterExecutionCandidates([candidateToken]);
+      return { earlyResponse: unavailableResponse(503, "No eligible candidates remain for the decision-only model policy") };
+    }
     log.warn("COMBO", "Auto strategy has no candidates, keeping default ordering");
   }
 
@@ -862,6 +901,7 @@ export async function resolveAutoStrategyOrder(
     semanticRanking,
     primaryTierKeys,
     taskRecoveryFeedback,
+    decisionExecutionFeedback,
     familyRecoveryBudget: createComboFamilyBudget(
       strictBudgetCap || (softBudget ? budgetCap : undefined),
       estimatedInputTokens,

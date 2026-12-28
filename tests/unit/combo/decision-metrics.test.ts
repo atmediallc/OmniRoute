@@ -1,0 +1,25 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { recordDecisionMetric, getDecisionMetrics, resetDecisionMetrics } from "../../../open-sse/services/decision/metrics.ts";
+test("decision counters distinguish fresh, joined, reused and fallback; reset removes history", () => {
+  resetDecisionMetrics();
+  recordDecisionMetric("a", { kind: "fresh", latencyMs: 12 });
+  recordDecisionMetric("a", { kind: "coalesced" });
+  recordDecisionMetric("a", { kind: "reused" });
+  recordDecisionMetric("a", { kind: "accepted", model: "m", confidence: 0.8 });
+  recordDecisionMetric("a", { kind: "fallback", reason: "timeout" });
+  recordDecisionMetric("a", { kind: "matchedExecutions" });
+  recordDecisionMetric("a", { kind: "changedExecutions" });
+  const result = getDecisionMetrics("a");
+  assert.equal(result?.fresh, 1);
+  assert.equal(result?.coalesced, 1);
+  assert.equal(result?.reused, 1);
+  assert.equal(result?.fallbackReasons.timeout, 1);
+  assert.equal(result?.matchedExecutions, 1);
+  assert.equal(result?.changedExecutions, 1);
+  assert.equal(getDecisionMetrics("b"), undefined);
+  resetDecisionMetrics("a");
+  assert.equal(getDecisionMetrics("a"), undefined);
+  recordDecisionMetric("a", { kind: "reused" });
+  assert.equal(getDecisionMetrics("a")?.fresh, 0);
+});

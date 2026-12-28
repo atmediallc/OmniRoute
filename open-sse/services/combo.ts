@@ -170,6 +170,8 @@ import {
   permittedActiveConnections,
 } from "./combo/autoConnectionScope.ts";
 import { withComboFamilyBudget } from "./combo/familyRecoveryBudget.ts";
+import { getDecisionOnlyModels } from "./decision/modelPolicy.ts";
+import { withDecisionOnlyFamilyScope } from "./combo/decisionFamilyScope.ts";
 import { resolveComboTargetPipeline } from "./combo/targetResolution.ts";
 import { dispatchWithCooldownRetry } from "./combo/comboAttemptLoop.ts";
 import {
@@ -911,6 +913,14 @@ async function handleComboChatInner({
   body = comboCtx.body;
   const autoConfig = strategy === "auto" ? parseAutoConfig(combo, []) : null;
   const hasAccountPreferences = Object.keys(autoConfig?.accountPreferences ?? {}).length > 0;
+  const decisionOnly = autoConfig?.routingStrategy === "decision"
+    ? getDecisionOnlyModels(autoConfig.decisionConfig)
+    : new Set<string>();
+  const hasDecisionOnlyPolicy = decisionOnly.size > 0;
+  const preserveDecisionOrder =
+    autoConfig?.routingStrategy === "decision" &&
+    autoConfig.decisionConfig?.valid &&
+    autoConfig.decisionConfig.config.preserveDecisionOrder === true;
   const config = accountPreferenceAttemptConfig(
     disableFallbackCompression ? { ...setupConfig, fallbackCompressionMode: "off" } : setupConfig,
     hasAccountPreferences
@@ -948,7 +958,7 @@ async function handleComboChatInner({
   // falls through to the target iteration loop below. Implementations live in
   // combo/dispatchPrelude.ts; only the chaos + round-robin hand-offs are short
   // enough to stay inline.
-  if (pinnedModel && !hasAccountPreferences) {
+  if (pinnedModel && !hasAccountPreferences && !hasDecisionOnlyPolicy && !preserveDecisionOrder) {
     const pinnedDispatch = await tryPinnedModelDispatch({
       body,
       combo,
@@ -969,35 +979,36 @@ async function handleComboChatInner({
   }
 
   const cfg = config as Record<string, unknown>;
-  const fusionDispatch = await tryFusionDispatch({
-    body,
-    combo,
-    cfg,
-    config,
-    strategy,
-    allCombos,
-    nesting,
-    handleSingleModel,
-    handleSingleModelWithTimeout,
-    isModelAvailable,
-    log,
-    settings,
-    relayOptions,
-    signal,
-    apiKeyAllowedConnections,
-    hiddenModelsByProvider,
-    perTargetAdmission,
-    deferContextOverflowWhenCompressible,
-    compressionExclusions,
-    sourceFormat,
-    endpointPath,
-    requestHeaders,
-    runCombo: (nestedOptions) =>
-      handleComboChat(
-        { ...nestedOptions, endpointCapability, disableFallbackCompression },
-        scheduleTime
-      ),
-  });
+  const fusionDispatch =
+    hasDecisionOnlyPolicy ? null : await tryFusionDispatch({
+        body,
+        combo,
+        cfg,
+        config,
+        strategy,
+        allCombos,
+        nesting,
+        handleSingleModel,
+        handleSingleModelWithTimeout,
+        isModelAvailable,
+        log,
+        settings,
+        relayOptions,
+        signal,
+        apiKeyAllowedConnections,
+        hiddenModelsByProvider,
+        perTargetAdmission,
+        deferContextOverflowWhenCompressible,
+        compressionExclusions,
+        sourceFormat,
+        endpointPath,
+        requestHeaders,
+        runCombo: (nestedOptions) =>
+          handleComboChat(
+            { ...nestedOptions, endpointCapability, disableFallbackCompression },
+            scheduleTime
+          ),
+      });
   if (fusionDispatch) return fusionDispatch;
 
   // Chaos mode (parallel multi-model dispatch): detection + dispatch live in
@@ -1009,7 +1020,7 @@ async function handleComboChatInner({
       ? createChaosHeaderBarrier(handleSingleModelWithTimeout, perTargetAdmission, signal)
       : null;
   const chaosBudget = autoConfig && resolveCandidateBudget(autoConfig, relayOptions);
-  const chaosDispatch = hasAccountPreferences
+  const chaosDispatch = hasAccountPreferences || hasDecisionOnlyPolicy
     ? null
     : dispatchChaosFromCombo({
         cfg,
@@ -1033,7 +1044,7 @@ async function handleComboChatInner({
     return response;
   }
 
-  const pipelineDispatch = hasAccountPreferences
+  const pipelineDispatch = hasAccountPreferences || hasDecisionOnlyPolicy
     ? null
     : await tryPipelineDispatch({
         body,
@@ -1048,36 +1059,37 @@ async function handleComboChatInner({
         hiddenModelsByProvider,
       });
   if (pipelineDispatch) return pipelineDispatch;
-  const runtimeUnitDispatch = await tryRuntimeUnitDispatch({
-    invocationId: traceInvocationId,
-    body,
-    combo,
-    config,
-    strategy,
-    allCombos,
-    nesting,
-    handleSingleModel,
-    handleSingleModelWithTimeout,
-    isModelAvailable,
-    log,
-    settings,
-    resilienceSettings,
-    relayOptions,
-    signal,
-    apiKeyAllowedConnections,
-    hiddenModelsByProvider,
-    perTargetAdmission,
-    deferContextOverflowWhenCompressible,
-    compressionExclusions,
-    sourceFormat,
-    endpointPath,
-    requestHeaders,
-    runCombo: (nestedOptions) =>
-      handleComboChat(
-        { ...nestedOptions, endpointCapability, disableFallbackCompression },
-        scheduleTime
-      ),
-  });
+  const runtimeUnitDispatch =
+    hasDecisionOnlyPolicy ? null : await tryRuntimeUnitDispatch({
+        invocationId: traceInvocationId,
+        body,
+        combo,
+        config,
+        strategy,
+        allCombos,
+        nesting,
+        handleSingleModel,
+        handleSingleModelWithTimeout,
+        isModelAvailable,
+        log,
+        settings,
+        resilienceSettings,
+        relayOptions,
+        signal,
+        apiKeyAllowedConnections,
+        hiddenModelsByProvider,
+        perTargetAdmission,
+        deferContextOverflowWhenCompressible,
+        compressionExclusions,
+        sourceFormat,
+        endpointPath,
+        requestHeaders,
+        runCombo: (nestedOptions) =>
+          handleComboChat(
+            { ...nestedOptions, endpointCapability, disableFallbackCompression },
+            scheduleTime
+          ),
+      });
   if (runtimeUnitDispatch) return runtimeUnitDispatch;
 
   let activeNativeTurnPin = clientManagedResponsesContext
@@ -1336,7 +1348,7 @@ async function handleComboChatInner({
       );
     }
 
-    if (!hasAccountPreferences)
+    if (!hasAccountPreferences && !hasDecisionOnlyPolicy)
       scheduleShadowRouting(
         combo,
         config,
@@ -1404,6 +1416,7 @@ async function handleComboChatInner({
     const deps: AttemptLoopDeps = {
       strategy,
       taskRecoveryFeedback: targetResolution.taskRecoveryFeedback,
+      decisionExecutionFeedback: targetResolution.decisionExecutionFeedback,
       combo,
       config: config as AttemptLoopDeps["config"],
       log,
@@ -1474,10 +1487,12 @@ async function handleComboChatInner({
     try {
       return resolveHeldTruncatedResponse(
         state,
-        await withComboFamilyBudget(
-          targetResolution.familyRecoveryBudget,
-          () => dispatchWithCooldownRetry({ state, deps, extra }),
-          getSettingsPricing
+        await withDecisionOnlyFamilyScope(decisionOnly, () =>
+          withComboFamilyBudget(
+            targetResolution.familyRecoveryBudget,
+            () => dispatchWithCooldownRetry({ state, deps, extra }),
+            getSettingsPricing
+          )
         )
       );
     } finally {

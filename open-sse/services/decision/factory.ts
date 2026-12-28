@@ -13,6 +13,8 @@ import type { Decider } from "./types.ts";
 /** Request-scoped seams the combo pipeline hands to the decision strategy. */
 export interface DecisionRuntime {
   signal?: AbortSignal | null;
+  /** Log-safe operator combo name, for the existing combo metrics view. */
+  comboName?: string;
   /** The combo's `handleSingleModel` (for the `combo-model` decider). */
   dispatch?: HandleSingleModel;
   allCombos?: ComboCollectionLike;

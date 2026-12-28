@@ -317,3 +317,8 @@ test("truncated human instructions have distinct full-state digests, never tool 
   assert.ok(a?.fullStateDigest);
   assert.notEqual(a?.fullStateDigest, b?.fullStateDigest);
 });
+
+
+test("a genuine textless messages boundary never resurrects an input task", () => {
+  assert.equal(extractDecisionUserTurn({ messages: [{ role: "user", content: [] }], input: "old task" }), null);
+});

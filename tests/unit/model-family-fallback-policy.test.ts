@@ -3,9 +3,11 @@ import assert from "node:assert/strict";
 import {
   createRequestFamilyFallback,
   getNextRequestFamilyFallback,
+  getRequestModelFamily,
   isSameModelVersion,
   modelAfterFamilyFallback,
 } from "../../open-sse/services/modelFamilyFallbackPolicy.ts";
+import { withDecisionOnlyFamilyScope } from "../../open-sse/services/combo/decisionFamilyScope.ts";
 
 test("same-version effort recovery preserves Codex max/ultra effort siblings", async () => {
   assert.equal(isSameModelVersion("gpt-6-astra-high", "gpt-6-astra-ultra", "codex"), true);
@@ -125,4 +127,18 @@ test("alias-prefixed denied candidates terminate without escaping request policy
     }),
     null
   );
+});
+
+
+test("decision-only restrictions apply to inline effort recovery and do not leak", async () => {
+  const current = "codex/gpt-6-astra-high";
+  const unscoped = await getRequestModelFamily(current, "codex");
+  assert.ok(unscoped.includes("codex/gpt-6-astra-max"));
+  const scoped = await withDecisionOnlyFamilyScope(
+    new Set(["gpt-6-astra-max", "gpt-6-astra-ultra"]),
+    () => getRequestModelFamily(current, "codex")
+  );
+  assert.ok(!scoped.includes("codex/gpt-6-astra-max"));
+  assert.ok(!scoped.includes("codex/gpt-6-astra-ultra"));
+  assert.deepEqual(await getRequestModelFamily(current, "codex"), unscoped);
 });

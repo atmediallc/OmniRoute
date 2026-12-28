@@ -35,6 +35,8 @@ export interface DecisionUserTurn {
   state: string;
   /** Only needed when the transmitted state was truncated; never sent to the decider. */
   fullStateDigest?: string;
+  /** Stable, bounded wire message identity where supplied. Never sent to the decider. */
+  messageId?: string;
   source: "messages" | "input";
   index: number;
   continuation: boolean;
@@ -93,7 +95,12 @@ function lastUserTurn(
   if (!Array.isArray(items)) return null;
   let continuation = false;
   for (let index = items.length - 1; index >= 0; index -= 1) {
-    const item = items[index] as { role?: unknown; type?: unknown; content?: unknown } | null;
+    const item = items[index] as {
+      role?: unknown;
+      type?: unknown;
+      content?: unknown;
+      id?: unknown;
+    } | null;
     if (!item) continue;
     if (
       item.role === "tool" ||
@@ -121,7 +128,15 @@ function lastUserTurn(
       continue;
     }
     return text
-      ? { ...boundedState(text, fingerprint), source, index, continuation }
+      ? {
+          ...boundedState(text, fingerprint),
+          source,
+          index,
+          continuation,
+          ...(typeof item.id === "string" && item.id.length > 0 && item.id.length <= 256
+            ? { messageId: item.id }
+            : {}),
+        }
       : null;
   }
   return null;
@@ -138,8 +153,11 @@ export function extractDecisionUserTurn(
 ): DecisionUserTurn | null {
   if (!body || typeof body !== "object") return null;
   const record = body as { messages?: unknown; input?: unknown };
-  const fromMessages = lastUserTurn(record.messages, "messages", fingerprint);
-  if (fromMessages) return fromMessages;
+  // A messages envelope is authoritative, including a genuine textless
+  // human boundary; do not accidentally resurrect an older input task.
+  if (Array.isArray(record.messages) && record.messages.length > 0) {
+    return lastUserTurn(record.messages, "messages", fingerprint);
+  }
   if (typeof record.input === "string") {
     const text = stripHarnessWrappers(record.input).trim();
     return text
