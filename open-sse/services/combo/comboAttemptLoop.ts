@@ -509,6 +509,15 @@ export async function dispatchWithCooldownRetry(opts: {
             if (res && !anySuccess) {
               if (res.ok) {
                 anySuccess = true;
+                // No learning from an aborted request, speculative races, or a
+                // gate skip. Only the accepted winning attempt provides feedback.
+                if (!hedgingEnabled && !deps.signal?.aborted && !state.comboExpired) {
+                  try {
+                    deps.taskRecoveryFeedback?.(state.orderedTargets[i], state.comboErrors);
+                  } catch {
+                    deps.log.warn("COMBO", "Task recovery feedback failed; ignoring");
+                  }
+                }
                 globalResolve!(res.response!);
                 for (const [idx, ac] of state.abortControllers.entries()) {
                   // Reasoned abort: a superseded sibling must be distinguishable

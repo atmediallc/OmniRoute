@@ -113,6 +113,7 @@ import type {
   ResolvedComboTarget,
 } from "./types.ts";
 import type { ComboFamilyBudget } from "./familyRecoveryBudget.ts";
+import type { TaskRecoveryFeedback } from "./attemptLoopTypes.ts";
 import type { NativeTurnPin } from "./nativeCodexTurnPin.ts";
 
 export interface ResolveComboTargetPipelineDeps {
@@ -145,6 +146,7 @@ export interface ResolveComboTargetPipelineDeps {
 }
 
 export interface ResolvedComboTargetPipeline {
+  taskRecoveryFeedback?: TaskRecoveryFeedback;
   familyRecoveryBudget?: ComboFamilyBudget;
   /** Token owning this execution's candidate bucket (auto strategy); the caller releases it. */
   candidateToken?: number;
@@ -506,6 +508,7 @@ async function orderByStrategy(
       autoUsedExplicitRouter: boolean;
       primaryTierKeys?: ReadonlySet<string>;
       familyRecoveryBudget?: ComboFamilyBudget;
+      taskRecoveryFeedback?: TaskRecoveryFeedback;
       quotaShareRelease: (() => void) | null;
       stickyOverride?: ApplyStickinessResult;
       candidateToken?: number;
@@ -1170,6 +1173,7 @@ export async function resolveComboTargetPipeline(
     quotaShareRelease,
     compatRejectedTargets: continuity.compatRejectedTargets,
     familyRecoveryBudget: ordering.familyRecoveryBudget,
+    taskRecoveryFeedback: ordering.taskRecoveryFeedback,
     candidateToken: ordering.candidateToken,
     emptyPoolQuotaExhausted: quotaOnlyExclusionVerdict(expansionExclusions),
   };
