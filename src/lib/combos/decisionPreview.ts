@@ -16,6 +16,7 @@ import {
   costKey,
   resolvePoolCosts,
   type PricingLookup,
+  type TokenPricing,
 } from "@omniroute/open-sse/services/combo/candidateCost.ts";
 import { DECISION_ROUTER_FLAG } from "@omniroute/open-sse/services/autoCombo/decisionStrategy.ts";
 import {
@@ -130,10 +131,13 @@ export async function buildDecisionPreview(
       modelStr,
     };
   });
-  const costs = await resolvePoolCosts(targets, deps.getPricing);
+  const pricingProfiles = new Map<string, TokenPricing>();
+  const costs = await resolvePoolCosts(targets, deps.getPricing, pricingProfiles);
   const allCandidates = targets.map((target) => ({
     ...target,
     costPer1MTokens: costs.get(costKey(target.provider, target.model)) ?? Number.NaN,
+    tokenPricing: pricingProfiles.get(costKey(target.provider, target.model)),
+    pricingSource: pricingProfiles.has(costKey(target.provider, target.model)) ? "catalog" as const : "unknown" as const,
   }));
   const scenario = input.scenario;
   const adaptive = isAdaptiveCodingPack(input.modePack);

@@ -4,6 +4,7 @@
  * Observed operational quality is never promoted to semantic task success.
  */
 import { scorePool, normalizeScoringWeights, type ProviderCandidate, type ScoringFactors } from "../autoCombo/scoring.ts";
+import { estimateCatalogRequestCost } from "../combo/candidateCost.ts";
 import { getTaskFitness } from "../autoCombo/taskFitness.ts";
 import type { RoutingContext } from "../autoCombo/routerStrategy.ts";
 import { getProviderQuality } from "../routing/quality.ts";
@@ -54,7 +55,8 @@ export function estimateObservedCost(
     finitePositive(event.cost) && event.retries === 0 && !event.fallbackUsed
   ).slice(0, 30);
   if (comparable.length < 5) return undefined;
-  const costs = comparable.map((event) => event.cost! * inputTokens / event.inputTokens!).sort((a, b) => a - b);
+  // Compare whole-request costs, not output/cache charges scaled as input.
+  const costs = comparable.map((event) => event.cost!).sort((a, b) => a - b);
   const mid = Math.floor(costs.length / 2);
   const usd = costs.length % 2 ? costs[mid] : (costs[mid - 1] + costs[mid]) / 2;
   return finitePositive(usd) ? { usd, samples: costs.length } : undefined;
@@ -66,6 +68,7 @@ export interface AdaptiveSignals {
   semanticConfidence?: number;
   operational?: number;
   observedCost?: ObservedCost;
+  estimatedCost?: { usd: number; source: "observed" | "catalog" };
   score: number;
   factors?: ScoringFactors;
 }
@@ -87,21 +90,30 @@ export function buildAdaptiveSignals(
       quality.semanticConfidence > 0;
     const semantic = hasSemantic ? quality.semantic! : undefined;
     const confidence = hasSemantic ? quality.semanticConfidence! : undefined;
+    const observedCost = estimateObservedCost(candidate, context.estimatedInputTokens, events, now);
+    const tokens = context.estimatedInputTokens;
+    const outputHistory = events.filter(event => event.provider===candidate.provider && event.model===candidate.model && event.connectionId===candidate.connectionId && event.ts<=now && event.ts>=now-30*60_000 && event.outcome==="success" && event.finishReason!=="length" && finitePositive(event.outputTokens) && finitePositive(event.inputTokens) && finitePositive(tokens) && event.inputTokens>=tokens/2 && event.inputTokens<=tokens*2).slice(0,30).map(event=>event.outputTokens!).sort((a,b)=>a-b);
+    const outputEstimate = outputHistory.length>=5 ? outputHistory[Math.floor(outputHistory.length/2)] : Math.min(4096,Math.max(256,Math.ceil((tokens??0)*0.05)));
+    const catalogCost = estimateCatalogRequestCost(candidate.tokenPricing,tokens??0,outputEstimate);
+    const estimatedCost = observedCost && (candidate.cacheAffinity??0)>=0.5 ? {usd:observedCost.usd,source:"observed" as const} : catalogCost!==undefined ? {usd:catalogCost,source:"catalog" as const} : observedCost && catalogCost===undefined && candidate.pricingSource!=="unknown" ? {usd:observedCost.usd,source:"observed" as const} : undefined;
     return {
       candidate,
       semantic,
       semanticConfidence: confidence,
       operational: quality.samples > 0 ? quality.operational : undefined,
-      observedCost: estimateObservedCost(candidate, context.estimatedInputTokens, events, now),
+      observedCost,
+      estimatedCost,
     };
   });
-  // Compare like with like: when any account is unpriced, retain the existing
-  // catalog cost factor for all accounts. A cache hit affinity is not a hit rate.
-  const useObserved = values.length > 0 && values.every((value) => value.observedCost);
+  // Known estimates share USD/request units; unknown estimates receive only a
+  // neutral local score, never a fabricated quote. Budget gates stay unchanged.
+  const known = values.flatMap(value=>value.estimatedCost ? [value.estimatedCost.usd] : []).sort((a,b)=>a-b);
+  const neutral = known.length ? known[Math.floor(known.length/2)] : undefined;
+  const useEstimates = neutral !== undefined && finitePositive(context.estimatedInputTokens);
   const projected = values.map((value) => ({
     ...value.candidate,
     quality: value.semantic === undefined ? 0.5 : 0.5 + value.semanticConfidence! * (value.semantic - 0.5),
-    ...(useObserved ? { costPer1MTokens: value.observedCost!.usd * 1_000_000 / context.estimatedInputTokens! } : {}),
+    ...(useEstimates ? { costPer1MTokens: (value.estimatedCost?.usd ?? neutral!) * 1_000_000 / context.estimatedInputTokens! } : {}),
   }));
   const weights = normalizeScoringWeights(context.weights);
   const scored = scorePool(projected, context.taskType, weights, getTaskFitness, context.manifestHint);
@@ -127,10 +139,10 @@ export function adaptiveDecisionHint(
     if (seen.has(model) || !Object.hasOwn(options, model)) continue;
     seen.add(model);
     const quality = entry.semantic === undefined ? "unknown" : rounded(entry.semantic);
-    const cost = entry.observedCost ? "$" + Number(entry.observedCost.usd.toPrecision(3)) : "unknown";
+    const cost = entry.estimatedCost ? "$" + Number(entry.estimatedCost.usd.toPrecision(3)) + " (" + entry.estimatedCost.source + ")" : "unknown";
     const operational = entry.operational === undefined ? "unknown" : rounded(entry.operational);
     lines.push(JSON.stringify(model) + ": local score " + rounded(entry.score) +
-      ", semantic quality " + quality + ", operational reliability " + operational + ", comparable observed cost " + cost);
+      ", semantic quality " + quality + ", operational reliability " + operational + ", estimated request cost " + cost);
     if (lines.length >= 50) break;
   }
   return "Quality/cost policy. Task risk: " + risk +

@@ -66,7 +66,7 @@ export type EvaluateSystemOneChoiceOptions = {
   apiKey: string | null | undefined;
   state: string;
   criteria: SystemOneChoiceCriteria;
-  assessment?: { phase?: string };
+  assessment?: { phase?: string; structured?: boolean; estimatedInputTokens?: number; requestHasTools?: boolean };
   /** Defaults to a routing-oriented instruction. */
   instructions?: string;
   model?: string;
@@ -105,13 +105,13 @@ function toFiniteNumber(value: unknown): number | null {
 
 function parseProbabilities(value: unknown): Record<string, number> | null {
   if (!isRecord(value)) return null;
-  const out: Record<string, number> = {};
+  const entries: [string, number][] = [];
   for (const [key, raw] of Object.entries(value)) {
     const n = toFiniteNumber(raw);
-    if (n === null || n < 0) return null;
-    out[key] = n;
+    if (n === null || n < 0 || n > 1) return null;
+    entries.push([key, n]);
   }
-  return out;
+  return Object.fromEntries(entries);
 }
 
 /**
@@ -168,7 +168,7 @@ export function parseSystemOneChoiceResponse(body: unknown): SystemOneChoiceResu
 }
 
 function normalizeCriteria(criteriaEntries: [string, unknown][]): Record<string, string | null> {
-  const criteria: Record<string, string | null> = {};
+  const criteria: Record<string, string | null> = Object.create(null);
   for (const [key, value] of criteriaEntries) {
     criteria[key.trim()] =
       typeof value === "string"
@@ -259,10 +259,16 @@ export async function evaluateSystemOneChoice(
     headers: { Authorization: `Bearer ${apiKey}` },
     body: {
       model,
-      state: assessment ? { task: state, localPhaseHint: assessment.phase ?? "unknown" } : state,
+      state: assessment?.structured ? {
+        task: state,
+        localPhaseHint: assessment.phase ?? "unknown",
+        ...(typeof assessment.estimatedInputTokens === "number" && Number.isFinite(assessment.estimatedInputTokens)
+          ? { estimatedInputTokens: Math.max(0, Math.round(assessment.estimatedInputTokens)) } : {}),
+        ...(typeof assessment.requestHasTools === "boolean" ? { toolCallingRequired: assessment.requestHasTools } : {}),
+      } : state,
       questions: {
         route: { type: "choice", instructions, criteria },
-        ...(assessment ? buildJevQuestions(criteria) : {}),
+        ...(assessment ? buildJevQuestions(criteria, assessment.phase) : {}),
       },
     },
     timeoutMs,

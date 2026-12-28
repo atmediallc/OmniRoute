@@ -59,6 +59,8 @@ const TASK_RECOVERY_TTL_MS = 120_000;
 const TASK_RECOVERY_FAILURE_THRESHOLD = 2;
 type ChosenModel = Pick<DecisionChoiceSuccess, "choice" | "confidence" | "backendModel"> & {
   probabilities?: Record<string, number>;
+  composite?: DecisionChoiceSuccess["composite"];
+  rawChoice?: string;
 };
 type CachedTaskDecision = {
   chosen: ChosenModel;
@@ -186,10 +188,10 @@ export class DecisionStrategyImpl implements RouterStrategy {
           state: turn.state,
           options,
           instructions,
-          ...(method !== "choice" && menuSize <= MAX_ASSESSED_MODELS ? { assessment: { phase: phase?.phase } } : {}),
+          ...(method !== "choice" && menuSize <= MAX_ASSESSED_MODELS ? { assessment: { phase: phase?.phase, structured: method === "multi", ...(config.contextAware ? { estimatedInputTokens: context.estimatedInputTokens, requestHasTools: context.requestHasTools } : {}) } } : {}),
           signal,
         });
-        const result = composeJevDecision(rawResult, options, config, signals, context.weights, classifyTaskRisk(turn.state, phase?.phase));
+        const result = composeJevDecision(rawResult, options, config, signals, context.weights, classifyTaskRisk(turn.state, phase?.phase), turn.continuation && phase && phase.boundary !== turn.index ? phase.phase : undefined);
         if (result.ok && result.usage) recordDecisionMetric(metricName, { kind: "usage", ...result.usage });
         if (result.ok && result.composite) recordDecisionMetric(metricName, { kind: "comparison", outcome: !result.composite.selected ? "abstain" : result.composite.selected === result.choice ? "agree" : "differ" });
         if (result.ok && !decisionRejectionReason(result, options, config.minConfidence, config)) {
@@ -303,7 +305,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
     return {
       ...picked,
       strategy: this.name,
-      preserveDecisionOrder: config.preserveDecisionOrder === true || decisionOnly.size > 0,
+      preserveDecisionOrder: decisionMethod(config) === "multi" || config.preserveDecisionOrder === true || decisionOnly.size > 0,
       acceptedDecisionModel: recovering ? undefined : chosen.choice,
       ranking: config.semanticFailover && chosen.probabilities
         ? buildSemanticRanking(candidates, chosen.probabilities)
@@ -312,7 +314,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
       candidatesConsidered: candidates.length,
       reason: `decision(${kind}): selected ${chosen.choice} from ${menuSize}; confidence ${formatScore(
         chosen.confidence
-      )}${model}${reused ? "; task decision reused" : joined ? "; task decision coalesced" : ""}${recovering ? `; task recovery affinity ${picked.provider}/${picked.model}` : ""}${phase ? `; phase=${phase.phase}; probabilities=${JSON.stringify(chosen.probabilities ?? {})}` : ""} (${picked.reason})`,
+      )}${model}${reused ? "; task decision reused" : joined ? "; task decision coalesced" : ""}${recovering ? `; task recovery affinity ${picked.provider}/${picked.model}` : ""}${phase ? `; phase=${phase.phase}; probabilities=${JSON.stringify(chosen.probabilities ?? {})}` : ""}${chosen.composite ? `; composite=${chosen.composite.mode}; rawChoice=${JSON.stringify(chosen.rawChoice)}; weighted=${JSON.stringify(chosen.composite.selected ?? null)}; risk=${chosen.composite.risk}` : ""} (${picked.reason})`,
     };
   }
 
@@ -325,6 +327,8 @@ export class DecisionStrategyImpl implements RouterStrategy {
       choice: effectiveChoice(answer),
       confidence: answer.confidence,
       backendModel: answer.backendModel,
+      composite: answer.composite,
+      rawChoice: answer.choice,
       probabilities: config.semanticFailover || config.phaseAware
         ? validatedDecisionProbabilities(answer, options)
         : undefined,

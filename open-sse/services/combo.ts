@@ -20,7 +20,7 @@ import { recordComboFailure } from "./combo/failureTracker.ts";
 import { buildRecoveryHint } from "./combo/pinRecovery.ts";
 import { buildTargetTimeoutRunner } from "./combo/targetTimeoutRunner.ts";
 import { resolveCandidateBudget } from "./combo/candidateBudget.ts";
-import { costKey, resolvePoolCosts } from "./combo/candidateCost.ts";
+import { costKey, resolvePoolCosts, type TokenPricing } from "./combo/candidateCost.ts";
 import { getComboMetrics } from "./comboMetrics.ts";
 import { qualityScoreFor } from "./routing/index.ts";
 import {
@@ -477,6 +477,7 @@ export async function buildAutoCandidates(
     }
   );
 
+  const pricingProfiles = new Map<string, TokenPricing>();
   const poolCosts = await resolvePoolCosts(
     fingerprintExpandedTargets.map((t) => {
       const parsed = parseModel(t.modelStr);
@@ -485,7 +486,8 @@ export async function buildAutoCandidates(
         model: parsed.model || t.modelStr,
       };
     }),
-    getPricingForModel
+    getPricingForModel,
+    pricingProfiles
   );
 
   const candidates = await Promise.all(
@@ -501,6 +503,7 @@ export async function buildAutoCandidates(
         Number.isFinite(historicalTotal) && historicalTotal >= MIN_HISTORY_SAMPLES;
 
       const costPer1MTokens = poolCosts.get(costKey(provider, model)) ?? 1;
+      const tokenPricing = pricingProfiles.get(costKey(provider, model));
 
       const modelMetric = metrics?.byModel?.[modelStr] || null;
       const avgLatency = Number(modelMetric?.avgLatencyMs);
@@ -647,6 +650,8 @@ export async function buildAutoCandidates(
         quotaTotal: 100,
         circuitBreakerState,
         costPer1MTokens,
+        pricingSource: tokenPricing ? "catalog" as const : "unknown" as const,
+        tokenPricing,
         p95LatencyMs,
         latencyStdDev,
         errorRate,

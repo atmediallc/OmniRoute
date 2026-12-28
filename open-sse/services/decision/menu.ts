@@ -195,13 +195,14 @@ export function buildDecisionMenu(
  */
 export function describeDecisionMenu(
   menu: string[],
-  candidates: Pick<ProviderCandidate, "provider" | "model" | "costPer1MTokens">[],
+  candidates: Pick<ProviderCandidate, "provider" | "model" | "costPer1MTokens" | "pricingSource">[],
   descriptions: Record<string, string> | undefined,
   includeModelCosts = false
 ): Record<string, string> {
   const costs = new Map<string, number>();
   for (const item of candidates) {
     const cost = item.costPer1MTokens;
+    if (item.pricingSource === "unknown") continue;
     if (!Number.isFinite(cost) || cost < 0) continue;
     costs.set(item.model, Math.min(costs.get(item.model) ?? Infinity, cost));
   }
@@ -219,7 +220,8 @@ export function describeDecisionMenu(
       if (operator && !includeModelCosts) return [id, operator];
       const cost = costs.get(id);
       const description = operator || `Model ${id}`;
-      if (cost === undefined || ranked.length < 2) return [id, description];
+      if (cost === undefined) return [id, includeModelCosts ? `${description}; catalog price unknown` : description];
+      if (ranked.length < 2) return [id, description];
       return [
         id,
         `${description}; estimated cost ${Number(cost.toPrecision(3))} per 1M tokens (cost rank ${

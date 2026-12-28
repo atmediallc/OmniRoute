@@ -37,7 +37,7 @@ export interface DecisionChoiceRequest {
   options: Record<string, string>;
   instructions?: string;
   /** Native System One only; bounded local phase and candidate descriptions. */
-  assessment?: { phase?: string };
+  assessment?: { phase?: string; structured?: boolean; estimatedInputTokens?: number; requestHasTools?: boolean };
   signal?: AbortSignal | null;
 }
 
