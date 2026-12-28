@@ -87,6 +87,7 @@ type Prepared =
       phase?: TaskPhaseSignal;
       adaptiveRisk?: TaskRisk;
       adaptiveWeights?: RoutingContext["weights"];
+      signals?: ReturnType<typeof buildAdaptiveSignals>;
       evidenceSignature?: string;
     };
 
@@ -169,7 +170,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
       recordDecisionMetric(metricName, { kind: "reused" });
     } else {
       const method = decisionMethod(config);
-      const signals = adaptiveRisk || method !== "choice" ? buildAdaptiveSignals(candidates, context, undefined, Date.now(), phase?.phase) : [];
+      const signals = prepared.signals ?? [];
       const baseInstructions = phaseDecisionInstructions(config, context, phase?.phase, options);
       const instructions = adaptiveRisk
         ? [baseInstructions, adaptiveDecisionHint(signals, options, adaptiveRisk, context)].filter(Boolean).join(" ")
@@ -236,7 +237,8 @@ export class DecisionStrategyImpl implements RouterStrategy {
             (item) => item.model === config.economyModel && !decisionOnly.has(item.model) && item.circuitBreakerState !== "OPEN"
           );
           const fallbackPool = adaptiveRisk || preferred || !ordinaryShortlist.length ? candidates : ordinaryShortlist;
-          const picked = this.fallbackDecision(fallbackPool, context, rejected, kind);
+          const picked = this.fallbackDecision(fallbackPool, context, rejected, kind,
+            answer.composite?.mode === "multi" ? answer.composite.risk : undefined);
           recordDecisionMetric(metricName, { kind: "rejectedChoice", model: answer.choice });
           const distribution = validatedDecisionProbabilities(answer, options);
           const diagnostics = config.phaseAware
@@ -266,6 +268,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
     const matching = recovering
       ? recoveryCandidates
       : candidates.filter((item) => item.model === chosen.choice);
+    if (!matching.length) return this.fallbackDecision(candidates, context, "out_of_menu", kind);
     const picked = this.fallback.select(matching, context);
     recordDecisionMetric(metricName, { kind: "accepted", model: chosen.choice, confidence: chosen.confidence });
     if (recovering) recordDecisionMetric(metricName, { kind: "recovery" });
@@ -353,13 +356,15 @@ export class DecisionStrategyImpl implements RouterStrategy {
     const adaptive = isAdaptiveCodingPack(context.modePack);
     const effectiveConfig = (adaptive || method === "multi") && config.phaseAware === undefined ? { ...config, phaseAware: true } : config;
     const phase = effectiveConfig.phaseAware ? analyzeTaskPhase(decision.body ?? { messages: context.messages }, turn) : undefined;
-    const signals = method === "multi" ? buildAdaptiveSignals(candidates, context, undefined, Date.now(), phase?.phase) : [];
+    const signals = adaptive || method !== "choice"
+      ? buildAdaptiveSignals(candidates, context, undefined, Date.now(), phase?.phase)
+      : [];
     const menu = method === "multi" ? assessedMenu(signals, config) : buildDecisionMenu(candidates, config.maxCandidates);
     if (menu.length < 2) return { skip: "single_option", kind: config.decider };
     const options = describeDecisionMenu(menu, candidates, config.descriptions, config.includeModelCosts ?? adaptive);
     // Coarse buckets avoid invalidating on every minor metric fluctuation.
     const evidenceSignature = method === "multi" ? JSON.stringify(signals.filter(s=>menu.includes(s.candidate.model)).map(s=>[s.candidate.model, Math.round((s.semantic??0.5)*10), Math.round((s.operational??0.5)*10), Math.round(s.score*10)]).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)))) : undefined;
-    return { config: effectiveConfig, decision, options, turn, menuSize: menu.length, phase, evidenceSignature,
+    return { config: effectiveConfig, decision, options, turn, menuSize: menu.length, phase, evidenceSignature, signals,
       ...((adaptive || method === "multi") ? { adaptiveRisk: classifyTaskRisk(turn.state, phase?.phase), adaptiveWeights: normalizeScoringWeights(context.weights) } : {}) };
   }
 
@@ -407,7 +412,8 @@ export class DecisionStrategyImpl implements RouterStrategy {
     pool: ProviderCandidate[],
     context: RoutingContext,
     reason: string,
-    kind?: string
+    kind?: string,
+    semanticRisk?: TaskRisk
   ): RoutingDecision {
     recordDecisionMetric(context.decision?.comboName, { kind: "fallback", reason });
     const candidates = ordinaryDecisionCandidates(pool, getDecisionOnlyModels(context.decision?.config));
@@ -420,7 +426,8 @@ export class DecisionStrategyImpl implements RouterStrategy {
       const body = context.decision?.body ?? { messages: context.messages };
       const turn = extractDecisionUserTurn(body);
       const phase = (resolved.config.phaseAware ?? true) && turn ? analyzeTaskPhase(body, turn).phase : undefined;
-      risk = classifyTaskRisk(turn?.state ?? "", phase);
+      // Abstention must not erase independently detected elevated risk.
+      risk = semanticRisk === "elevated" ? "elevated" : classifyTaskRisk(turn?.state ?? "", phase);
       preferred = adaptiveFallbackPool(buildAdaptiveSignals(candidates, context, undefined, Date.now(), phase), resolved.config, risk, phase);
     } else {
       const economy = reason !== "disabled" && resolved?.valid ? resolved.config.economyModel : undefined;

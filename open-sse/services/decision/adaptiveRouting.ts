@@ -162,14 +162,17 @@ export function adaptiveFallbackPool(
   risk: TaskRisk,
   phase?: TaskPhase
 ): ProviderCandidate[] {
-  const healthy = signals.filter((entry) => entry.candidate.circuitBreakerState !== "OPEN");
-  const pool = healthy.length ? healthy : signals;
+  const restricted = new Set(config.decisionOnlyModels ?? []);
+  const ordinary = signals.filter((entry) => !restricted.has(entry.candidate.model));
+  const healthy = ordinary.filter((entry) => entry.candidate.circuitBreakerState !== "OPEN");
+  const pool = healthy.length ? healthy : ordinary;
   const preferred = (entry: AdaptiveSignals) => entry.semantic === undefined || entry.semanticConfidence! < 0.5 || entry.semantic >= 0.35;
-  let eligible = pool;
+  const adequate = pool.filter(preferred);
+  let eligible = adequate.length ? adequate : pool;
   if (risk === "elevated") {
     const strategicPhase = phase === "architecture" || phase === "planning" || phase === "review";
-    const strategic = pool.filter((entry) => entry.candidate.model === config.strategicModel && preferred(entry));
-    const advanced = pool.filter((entry) => {
+    const strategic = eligible.filter((entry) => entry.candidate.model === config.strategicModel && preferred(entry));
+    const advanced = eligible.filter((entry) => {
       const role = config.modelRoles?.[entry.candidate.model];
       return (role === "advanced" || role === "large-scale" || entry.candidate.model === config.strategicModel) && preferred(entry);
     });

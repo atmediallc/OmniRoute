@@ -55,7 +55,10 @@ export type DecisionChoiceSuccess = {
   /** Local policy result; original choice/probabilities remain intact. */
   composite?: { mode: "shadow" | "multi"; selected?: string; risk: "routine" | "elevated" | "unknown"; scores: Record<string, number> };
 };
-export interface JevScore { score: number; confidence: number }
+export interface JevScore {
+  score: number;
+  confidence: number;
+}
 export interface JevAssessment {
   intent: string;
   complexity: JevScore;
