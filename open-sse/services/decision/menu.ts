@@ -5,7 +5,6 @@
  *
  * Menu and descriptions ported from #18555 (decisionModelStrategy.ts).
  */
-import { createHash } from "node:crypto";
 import type { ProviderCandidate } from "../autoCombo/scoring.ts";
 import { stripHarnessWrappers } from "../specificityRules.ts";
 
@@ -41,11 +40,16 @@ export interface DecisionUserTurn {
   continuation: boolean;
 }
 
-function boundedState(text: string): Pick<DecisionUserTurn, "state" | "fullStateDigest"> {
+type StateFingerprint = (text: string) => string;
+
+function boundedState(
+  text: string,
+  fingerprint?: StateFingerprint
+): Pick<DecisionUserTurn, "state" | "fullStateDigest"> {
   return {
     state: text.slice(0, MAX_DECISION_STATE_CHARS),
-    ...(text.length > MAX_DECISION_STATE_CHARS && {
-      fullStateDigest: createHash("sha256").update(text).digest("hex"),
+    ...(fingerprint && text.length > MAX_DECISION_STATE_CHARS && {
+      fullStateDigest: fingerprint(text),
     }),
   };
 }
@@ -83,7 +87,8 @@ const RESPONSE_TOOL_OUTPUT_TYPES = new Set([
 
 function lastUserTurn(
   items: unknown,
-  source: DecisionUserTurn["source"]
+  source: DecisionUserTurn["source"],
+  fingerprint?: StateFingerprint
 ): DecisionUserTurn | null {
   if (!Array.isArray(items)) return null;
   let continuation = false;
@@ -116,7 +121,7 @@ function lastUserTurn(
       continue;
     }
     return text
-      ? { ...boundedState(text), source, index, continuation }
+      ? { ...boundedState(text, fingerprint), source, index, continuation }
       : null;
   }
   return null;
@@ -127,23 +132,26 @@ function lastUserTurn(
  * Only top-level user text is read; never system/assistant messages or tool payloads.
  * With no human text in the available history, keep the normal no_user_text fallback.
  */
-export function extractDecisionUserTurn(body: unknown): DecisionUserTurn | null {
+export function extractDecisionUserTurn(
+  body: unknown,
+  fingerprint?: StateFingerprint
+): DecisionUserTurn | null {
   if (!body || typeof body !== "object") return null;
   const record = body as { messages?: unknown; input?: unknown };
-  const fromMessages = lastUserTurn(record.messages, "messages");
+  const fromMessages = lastUserTurn(record.messages, "messages", fingerprint);
   if (fromMessages) return fromMessages;
   if (typeof record.input === "string") {
     const text = stripHarnessWrappers(record.input).trim();
     return text
       ? {
-          ...boundedState(text),
+          ...boundedState(text, fingerprint),
           source: "input",
           index: 0,
           continuation: false,
         }
       : null;
   }
-  return lastUserTurn(record.input, "input");
+  return lastUserTurn(record.input, "input", fingerprint);
 }
 
 export function extractDecisionUserText(body: unknown): string | null {

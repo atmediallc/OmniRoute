@@ -258,7 +258,10 @@ export class DecisionStrategyImpl implements RouterStrategy {
     const { config } = resolved;
     const menu = buildDecisionMenu(candidates);
     if (menu.length < 2) return { skip: "single_option", kind: config.decider };
-    const turn = extractDecisionUserTurn(decision.body ?? { messages: context.messages });
+    const turn = extractDecisionUserTurn(
+      decision.body ?? { messages: context.messages },
+      (text) => opaqueTokenFingerprint(text, { key: this.taskKeySecret })
+    );
     if (!turn) return { skip: "no_user_text", kind: config.decider };
     const options = describeDecisionMenu(menu, candidates, config.descriptions);
     return { config, decision, options, turn, menuSize: menu.length };
