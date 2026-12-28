@@ -24,9 +24,10 @@ import {
   buildDecisionMenu,
   describeDecisionMenu,
 } from "@omniroute/open-sse/services/decision/menu.ts";
+import { classifyTaskPhase } from "@omniroute/open-sse/services/decision/taskPhase.ts";
 import {
   buildSemanticRanking,
-  decisionInstructions,
+  phaseDecisionInstructions,
   decisionRejectionReason,
   validatedDecisionProbabilities,
 } from "@omniroute/open-sse/services/decision/policy.ts";
@@ -70,6 +71,7 @@ export interface DecisionSimulation {
   /** Static admissible tail, not a prediction of live Rules/account scoring. */
   fallbackOrder: string[];
   liveChecksRequired: true;
+  taskPhase?: string;
 }
 
 /** `reason` is log-safe: never a URL, key, prompt or upstream body. */
@@ -137,13 +139,19 @@ export async function buildDecisionPreview(
         }),
         fallbackOrder: [],
         liveChecksRequired: true,
+        ...(input.decision?.phaseAware && input.prompt ? { taskPhase: classifyTaskPhase(extractDecisionUserText({ input: input.prompt }) ?? "") } : {}),
       }
     : undefined;
   const candidates = simulation
     ? allCandidates.filter((_, index) => simulation.candidates[index].excluded.length === 0)
     : allCandidates;
   if (simulation) {
-    simulation.fallbackOrder = [...new Set(candidates.filter((candidate) => !restricted.has(candidate.model)).map((candidate) => candidate.modelStr))];
+    const ordinary = candidates.filter((candidate) => !restricted.has(candidate.model));
+    const economy = input.decision?.economyModel;
+    simulation.fallbackOrder = [...new Set([
+      ...ordinary.filter((candidate) => candidate.model === economy),
+      ...ordinary.filter((candidate) => candidate.model !== economy),
+    ].map((candidate) => candidate.modelStr))];
   }
   const menu = buildDecisionMenu(candidates, input.decision?.maxCandidates);
   const generated = describeDecisionMenu(menu, candidates, undefined);
@@ -165,11 +173,11 @@ export async function buildDecisionPreview(
     config: { valid: true, config },
     apiKeyAllowedConnections: null,
   });
-  const decisionOptions = describeDecisionMenu(menu, candidates, config.descriptions);
+  const decisionOptions = describeDecisionMenu(menu, candidates, config.descriptions, config.includeModelCosts);
   const result = await decide({
     state: extractDecisionUserText({ input: prompt }) ?? "",
     options: decisionOptions,
-    instructions: decisionInstructions(config.contextAware, { estimatedInputTokens: scenario?.estimatedInputTokens, requestHasTools: scenario?.requiresTools }),
+    instructions: phaseDecisionInstructions(config, { estimatedInputTokens: scenario?.estimatedInputTokens, requestHasTools: scenario?.requiresTools }, config.phaseAware ? classifyTaskPhase(extractDecisionUserText({ input: prompt }) ?? "") : undefined, decisionOptions),
   });
   if (!result.ok) {
     // `strict: false` does not narrow the `ok` union, so name the failure variant.
@@ -183,7 +191,7 @@ export async function buildDecisionPreview(
       },
     };
   }
-  const rejected = decisionRejectionReason(result, decisionOptions, config.minConfidence);
+  const rejected = decisionRejectionReason(result, decisionOptions, config.minConfidence, config);
   if (simulation && !rejected) {
     const probabilities = config.semanticFailover ? validatedDecisionProbabilities(result, decisionOptions) : undefined;
     const ranked = orderByStrategyRanking(candidates, probabilities ? buildSemanticRanking(candidates, probabilities) : undefined);

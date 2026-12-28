@@ -1,0 +1,15 @@
+# Phase-aware decision routing
+
+Opt in under Smart Routing / Decision model. The existing decision router, eligibility checks, account selection, fallback and provider caches remain in place.
+
+- **Reevaluate on agentic task phase changes:** infer a bounded local phase from the human task and recognized tool-call metadata, with no tool output or assistant text transmitted. An unknown or mixed operation is not asserted to be routine. Cache identity includes the phase and transition boundary, retaining absolute TTL, conversation scope, configuration and candidate invalidation. This is heuristic, not a workflow orchestrator; one model still serves each request.
+- **Include catalog costs:** appends available catalog price/rank to operator descriptions. Catalog prices may not represent subscriptions, cache discounts or actual invoices.
+- **Economy execution / fallback model:** exact menu model ID. The decider receives a preference when eligible. Ordinary fallback prefers that model only if it remains eligible and is not decision-only; other ordinary models remain available.
+- **Strategic reasoning model:** exact menu model ID, a semantic preference, never a way to bypass eligibility.
+- **Adaptive confidence:** both floor and margin are required. A decision below the normal threshold must meet the floor and have a valid complete distribution with the chosen model ahead of the runner-up by the specified margin. Start with the existing fixed policy; calibrate from labelled scenarios before enabling.
+- The task-only complexity hint is opt-in. Context length still determines eligibility, and tool-use retains a cheap-tier floor. Context-exclusion logs include estimated tokens and registry limits. No context limit is overridden.
+- The simulator shares the acceptance policy, cost descriptions, and phase hints; static eligibility is not a guarantee of live availability. Process-local analytics track rejected model IDs and phases, and opt-in logs include bounded probabilities.
+
+Example for the six-model programming combo: set economy model to `deepseek-v4.1-flash-high` and strategic model to `gpt-6.3-astra-high`, enable phase-aware routing and catalog costs, retain candidate limit 6 and a short decision TTL. Reserve specialist models with decision-only if automatic fallback is undesirable. Leave at least one ordinary eligible model; a sole fallback creates a single point of failure. Review actual decisions, not forced traffic percentages.
+
+Validation: use fresh conversations for planning, implementation, testing, and mixed-tool calls; repeat within one task and check phase transitions, cache reuse and re-evaluation. Compare context estimates with provider limits before attempting to alter registry metadata. Run the existing combo decision tests and the phase policy tests under Node and Bun. No deployment or runtime settings are changed by the code alone.

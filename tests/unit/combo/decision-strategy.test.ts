@@ -663,3 +663,48 @@ test("decision menu cap excludes extra model IDs from Jev but not ordinary Rules
   assert.equal(result.acceptedDecisionModel, undefined);
   assert.equal(result.model, "extra");
 });
+
+
+test("phase-aware cache reuses a phase but reevaluates when the agent switches operations", async () => {
+  const spy = spyDecider(picked("capable"));
+  const strategy = new DecisionStrategyImpl({ fallback: rules, isEnabled: () => true, createDecider: spy.createDecider });
+  const messages: unknown[] = [{ role: "user", content: "Design architecture and implement" }];
+  const makeContext = () => {
+    const ctx = context({ decider: "systemone", phaseAware: true, taskCacheMinutes: 5 }, { messages });
+    return { ...ctx, decision: { ...ctx.decision, taskScope: { apiKeyId: "key", conversationId: "session", comboId: "combo" } } };
+  };
+  const append = (name: string) => messages.push(
+    { role: "assistant", content: [{ type: "tool_use", name, input: {} }] },
+    { role: "user", content: [{ type: "tool_result", content: "private" }] },
+  );
+  await strategy.selectAsync(pool, makeContext());
+  append("Read");
+  await strategy.selectAsync(pool, makeContext());
+  assert.equal(spy.requests.length, 1);
+  append("Edit");
+  await strategy.selectAsync(pool, makeContext());
+  assert.equal(spy.requests.length, 2);
+  append("Write");
+  await strategy.selectAsync(pool, makeContext());
+  assert.equal(spy.requests.length, 2);
+  append("Test");
+  await strategy.selectAsync(pool, makeContext());
+  assert.equal(spy.requests.length, 3);
+  append("Edit");
+  await strategy.selectAsync(pool, makeContext());
+  assert.equal(spy.requests.length, 4);
+  assert.match(spy.requests[2].instructions ?? "", /phase: testing/);
+});
+
+test("economy fallback is explicit and never selects a decision-only model", async () => {
+  const spy = spyDecider(picked("capable", 0.2));
+  const strategy = new DecisionStrategyImpl({ fallback: rules, isEnabled: () => true, createDecider: spy.createDecider });
+  const settings = { decider: "systemone", economyModel: "cheap", minConfidence: 0.5 };
+  const fallback = await strategy.selectAsync(pool, context(settings));
+  assert.equal(fallback.model, "cheap");
+  assert.equal(fallback.preserveDecisionOrder, true);
+  const protectedFallback = await strategy.selectAsync(pool, context({ ...settings, decisionOnlyModels: ["cheap"] }));
+  assert.equal(protectedFallback.model, "capable");
+  const closedFallback = await strategy.selectAsync(pool.map((c) => c.model === "cheap" ? { ...c, circuitBreakerState: "OPEN" as const } : c), context(settings));
+  assert.equal(closedFallback.model, "capable");
+});

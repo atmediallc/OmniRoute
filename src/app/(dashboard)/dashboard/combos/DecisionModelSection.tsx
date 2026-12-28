@@ -204,6 +204,47 @@ function DecisionPolicyFields({
         checked={draft.contextAware ?? false}
         onChange={(event) => update({ contextAware: event.target.checked })}
       />
+      <Checkbox
+        label={getI18nOrFallback(t, "decisionPhaseAware", "Reevaluate on agentic task phase changes")}
+        checked={draft.phaseAware ?? false}
+        onChange={(event) => update({ phaseAware: event.target.checked })}
+      />
+      <Checkbox
+        label={getI18nOrFallback(t, "decisionIncludeModelCosts", "Include catalog costs with custom descriptions")}
+        checked={draft.includeModelCosts ?? false}
+        onChange={(event) => update({ includeModelCosts: event.target.checked })}
+      />
+      <Input
+        label={getI18nOrFallback(t, "decisionEconomyModel", "Economy execution / fallback model (exact model ID)")}
+        value={draft.economyModel ?? ""}
+        maxLength={300}
+        onChange={(event) => update({ economyModel: event.target.value })}
+      />
+      <Input
+        label={getI18nOrFallback(t, "decisionStrategicModel", "Strategic reasoning model (exact model ID)")}
+        value={draft.strategicModel ?? ""}
+        maxLength={300}
+        onChange={(event) => update({ strategicModel: event.target.value })}
+      />
+      <NumberInput
+        label={getI18nOrFallback(t, "decisionConfidenceFloor", "Adaptive confidence floor (optional)")}
+        min={0}
+        max={1}
+        step={0.01}
+        value={draft.confidenceFloor ?? null}
+        onValueChange={(value) => update({ confidenceFloor: value ?? undefined })}
+      />
+      <NumberInput
+        label={getI18nOrFallback(t, "decisionConfidenceMargin", "Adaptive top-two probability margin (optional)")}
+        min={0.01}
+        max={1}
+        step={0.01}
+        value={draft.confidenceMargin ?? null}
+        onValueChange={(value) => update({ confidenceMargin: value ?? undefined })}
+      />
+      <p className="text-xs text-text-muted">
+        {getI18nOrFallback(t, "decisionAdaptiveHint", "Both adaptive fields must be set. Below the normal minimum, a decision requires the floor and a complete probability distribution with the chosen model ahead by the configured margin. Economy fallback must be eligible and not decision-only.")}
+      </p>
       <NumberInput
         label={getI18nOrFallback(t, "decisionTaskCacheMinutes", "Task decision cache (minutes)")}
         min={0}
@@ -466,12 +507,14 @@ function SimulationResult({ t, simulation }: { t: Parameters<typeof getI18nOrFal
   return (
     <div className="mt-3 rounded border border-border p-3 text-xs">
       <p className="font-semibold text-text-main">{getI18nOrFallback(t, "decisionSimCandidates", "Simulated candidates")}</p>
+      {simulation.taskPhase && <p className="text-text-muted">Task phase: {simulation.taskPhase}</p>}
       <ul className="mt-2 space-y-1">
         {simulation.candidates.map((candidate, index) => (
           <li key={`${candidate.modelStr}-${index}`} className="flex flex-wrap justify-between gap-2">
             <span className="font-mono break-all">{candidate.modelStr}</span>
             <span className={candidate.excluded.length ? "text-warning" : "text-text-muted"}>
               {candidate.excluded.length ? candidate.excluded.join(", ") : getI18nOrFallback(t, "decisionSimEligible", "Eligible (static)")}
+              {candidate.contextLimit !== null ? ` · ${candidate.contextLimit.toLocaleString()} context` : ""}
               {candidate.decisionOnly ? " · Decision only" : ""}
               {" · ~$"}{candidate.estimatedCost.toFixed(4)}
             </span>

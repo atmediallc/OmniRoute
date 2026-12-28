@@ -47,6 +47,14 @@ export const decisionRoutingConfigSchema = z
     preserveDecisionOrder: z.boolean().optional(),
     taskCacheMinutes: z.number().int().min(0).max(60).optional(),
     contextAware: z.boolean().optional(),
+    /** Opt-in local phase-aware decisions and task-only complexity. */
+    phaseAware: z.boolean().optional(),
+    includeModelCosts: z.boolean().optional(),
+    economyModel: z.string().trim().min(1).max(MAX_DECISION_DESCRIPTION_KEY_CHARS).optional(),
+    strategicModel: z.string().trim().min(1).max(MAX_DECISION_DESCRIPTION_KEY_CHARS).optional(),
+    /** Both required for margin-based acceptance below minConfidence. */
+    confidenceFloor: z.number().min(0).max(1).optional(),
+    confidenceMargin: z.number().min(0.01).max(1).optional(),
     /** Exact decision-menu model ids, never eligible for an ordinary fallback. */
     decisionOnlyModels: z
       .array(z.string().trim().min(1).max(MAX_DECISION_DESCRIPTION_KEY_CHARS))

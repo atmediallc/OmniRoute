@@ -13,12 +13,16 @@ export interface DecisionMetrics {
   totalConfidence: number;
   selected: Record<string, number>;
   fallbackReasons: Record<string, number>;
+  rejectedChoices?: Record<string, number>;
+  phases?: Record<string, number>;
 }
 
 type Event =
   | { kind: "fresh"; latencyMs: number }
   | { kind: "accepted"; model: string; confidence: number }
   | { kind: "fallback"; reason: string }
+  | { kind: "rejectedChoice"; model: string }
+  | { kind: "phase"; phase: string }
   | { kind: "reused" | "coalesced" | "recovery" | "matchedExecutions" | "changedExecutions" };
 
 const entries = new Map<string, DecisionMetrics>();
@@ -34,14 +38,20 @@ export function recordDecisionMetric(name: string | undefined, event: Event): vo
     const oldest = entries.keys().next().value;
     if (oldest !== undefined) entries.delete(oldest);
   }
-  const entry = entries.get(name) ?? {
+  const entry: DecisionMetrics = entries.get(name) ?? {
     fresh: 0, coalesced: 0, reused: 0, accepted: 0, fallback: 0, recovery: 0,
     matchedExecutions: 0, changedExecutions: 0,
     totalDecisionLatencyMs: 0, totalConfidence: 0,
     selected: Object.create(null) as Record<string, number>,
     fallbackReasons: Object.create(null) as Record<string, number>,
   };
-  entry[event.kind]++;
+  if (event.kind === "rejectedChoice") {
+    increment(entry.rejectedChoices ??= Object.create(null), event.model);
+  } else if (event.kind === "phase") {
+    increment(entry.phases ??= Object.create(null), event.phase);
+  } else {
+    entry[event.kind]++;
+  }
   if (event.kind === "fresh") entry.totalDecisionLatencyMs += Math.max(0, event.latencyMs);
   if (event.kind === "accepted") {
     entry.totalConfidence += event.confidence;
@@ -53,7 +63,7 @@ export function recordDecisionMetric(name: string | undefined, event: Event): vo
 
 export function getDecisionMetrics(name: string): DecisionMetrics | undefined {
   const entry = entries.get(name);
-  return entry && { ...entry, selected: { ...entry.selected }, fallbackReasons: { ...entry.fallbackReasons } };
+  return entry && { ...entry, selected: { ...entry.selected }, fallbackReasons: { ...entry.fallbackReasons }, ...(entry.rejectedChoices && { rejectedChoices: { ...entry.rejectedChoices } }), ...(entry.phases && { phases: { ...entry.phases } }) };
 }
 
 export function resetDecisionMetrics(name?: string): void {

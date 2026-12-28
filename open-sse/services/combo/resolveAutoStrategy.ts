@@ -415,7 +415,7 @@ export async function resolveAutoStrategyOrder(
       );
       const excluded = eligibleTargets.filter((target) => !filteredByContext.includes(target));
       if (excluded.length) {
-        log.info("COMBO", `Auto strategy: context compatibility excluded ${excluded.map((target) => target.modelStr).join(", ")}`);
+        log.info("COMBO", `Auto strategy: context compatibility excluded ${excluded.map((target) => target.modelStr).join(", ")} (estimatedInputTokens=${estimatedInputTokens}; limits=${excluded.map((target) => `${target.modelStr}:${getModelContextLimitForModelString(target.modelStr) ?? "unknown"}`).join(",")})`);
       }
       eligibleTargets = filteredByContext;
     } else {
@@ -556,7 +556,8 @@ export async function resolveAutoStrategyOrder(
   const autoManifestHint: RoutingHint | null = await buildComplexityRoutingHint(
     eligibleTargets.filter((t) => t.kind === "model"),
     body,
-    log
+    log,
+    routingStrategy === "decision" && decisionConfig?.valid === true && decisionConfig.config.phaseAware === true
   );
 
   const {

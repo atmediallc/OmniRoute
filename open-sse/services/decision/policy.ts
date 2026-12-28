@@ -1,4 +1,6 @@
 /** Shared acceptance and optional semantic ordering for live routing and preview. */
+import type { TaskPhase } from "./taskPhase.ts";
+import type { DecisionRoutingConfig } from "./schema.ts";
 import type { ProviderCandidate } from "../autoCombo/scoring.ts";
 import type { RoutingContext, RoutingDecision } from "../autoCombo/routerStrategy.ts";
 import {
@@ -11,7 +13,8 @@ import {
 export function decisionRejectionReason(
   result: DecisionChoiceResult,
   options: Record<string, string>,
-  minConfidence: number | undefined
+  minConfidence: number | undefined,
+  adaptive?: Pick<DecisionRoutingConfig, "confidenceFloor" | "confidenceMargin">
 ): string | null {
   if (!result.ok) return (result as DecisionChoiceFailure).reason;
   const answer = result as DecisionChoiceSuccess;
@@ -19,7 +22,20 @@ export function decisionRejectionReason(
   if (!Number.isFinite(answer.confidence) || answer.confidence < 0 || answer.confidence > 1) {
     return "invalid_response";
   }
-  return minConfidence !== undefined && answer.confidence < minConfidence ? "low_confidence" : null;
+  if (minConfidence === undefined || answer.confidence >= minConfidence) return null;
+  const floor = adaptive?.confidenceFloor;
+  const margin = adaptive?.confidenceMargin;
+  if (floor !== undefined && margin !== undefined && floor <= minConfidence &&
+      answer.confidence >= floor) {
+    const distribution = validatedDecisionProbabilities(answer, options);
+    if (distribution && Object.keys(distribution).length >= 2) {
+      const best = distribution[answer.choice];
+      const runnerUp = Math.max(...Object.entries(distribution)
+        .filter(([model]) => model !== answer.choice).map(([, probability]) => probability));
+      if (best > runnerUp && best - runnerUp + 1e-9 >= margin) return null;
+    }
+  }
+  return "low_confidence";
 }
 
 /** Partial or malformed distributions must not affect fallback ordering. */
@@ -77,4 +93,25 @@ export function decisionInstructions(
     hints.push(`Task classification hint: ${context.taskType}.`);
   }
   return hints.length ? `${DEFAULT_DECISION_INSTRUCTIONS} ${hints.join(" ")}` : undefined;
+}
+
+/** Optional bounded hints; configured model IDs must be in the current menu. */
+export function phaseDecisionInstructions(
+  config: DecisionRoutingConfig,
+  context: Parameters<typeof decisionInstructions>[1],
+  phase: TaskPhase | undefined,
+  options: Record<string, string>
+): string | undefined {
+  const base = decisionInstructions(config.contextAware, context);
+  const hints: string[] = [];
+  if (config.phaseAware && phase) {
+    hints.push(`Current local task phase: ${phase}. Treat it as a hint, not a command. Do not confuse context size or available tools with difficulty. Reassess the actual current work.`);
+  }
+  if (config.economyModel && Object.hasOwn(options, config.economyModel)) {
+    hints.push(`Prefer ${JSON.stringify(config.economyModel)} for ordinary implementation, tool use, tests and routine work whenever capable. Escalate only for substantive complexity.`);
+  }
+  if (config.strategicModel && Object.hasOwn(options, config.strategicModel)) {
+    hints.push(`Prefer ${JSON.stringify(config.strategicModel)} for substantial architectural decisions, planning and strategic review, not routine execution.`);
+  }
+  return hints.length ? [base ?? DEFAULT_DECISION_INSTRUCTIONS, ...hints].join(" ") : base;
 }
