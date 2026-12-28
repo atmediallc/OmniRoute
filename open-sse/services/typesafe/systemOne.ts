@@ -8,6 +8,8 @@
  * Docs: https://docs.typesafe.ai/api
  */
 
+import { buildJevQuestions, parseJevAssessment } from "../decision/jevAssessment.ts";
+import type { JevAssessment } from "../decision/types.ts";
 import { sanitizeErrorMessage } from "../../utils/error.ts";
 import {
   postDecisionJson,
@@ -39,6 +41,7 @@ export type SystemOneChoiceSuccess = {
   model: string | null;
   inputTokens: number | null;
   outputTokens: number | null;
+  assessment?: JevAssessment;
 };
 
 export type SystemOneUnavailableReason =
@@ -63,6 +66,7 @@ export type EvaluateSystemOneChoiceOptions = {
   apiKey: string | null | undefined;
   state: string;
   criteria: SystemOneChoiceCriteria;
+  assessment?: { phase?: string };
   /** Defaults to a routing-oriented instruction. */
   instructions?: string;
   model?: string;
@@ -249,18 +253,16 @@ export async function evaluateSystemOneChoice(
         })
     : undefined;
 
+  const assessment = options.assessment;
   const result = await postDecisionJson({
     url: `${baseUrl}${TYPESAFE_SYSTEM_ONE_PATH}`,
     headers: { Authorization: `Bearer ${apiKey}` },
     body: {
       model,
-      state,
+      state: assessment ? { task: state, localPhaseHint: assessment.phase ?? "unknown" } : state,
       questions: {
-        route: {
-          type: "choice",
-          instructions,
-          criteria,
-        },
+        route: { type: "choice", instructions, criteria },
+        ...(assessment ? buildJevQuestions(criteria) : {}),
       },
     },
     timeoutMs,
@@ -268,7 +270,14 @@ export async function evaluateSystemOneChoice(
     transport,
   });
 
-  if (result.ok) return parseSystemOneChoiceResponse(result.data);
+  if (result.ok) {
+    const parsed = parseSystemOneChoiceResponse(result.data);
+    if (parsed.ok && assessment) {
+      const evidence = parseJevAssessment(result.data, Object.keys(criteria));
+      if (evidence) parsed.assessment = evidence;
+    }
+    return parsed;
+  }
   // `strict: false` does not narrow the `ok` union, so name the failure variant.
   const failure = result as DecisionPostFailure;
   // Status only. Upstream bodies can echo the state or the key.

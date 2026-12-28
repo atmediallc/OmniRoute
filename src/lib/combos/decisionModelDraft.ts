@@ -31,6 +31,7 @@ export interface DecisionDraft {
   taskCacheMinutes?: number;
   contextAware?: boolean;
   phaseAware?: boolean;
+  decisionMethod?: "choice" | "shadow" | "multi";
   includeModelCosts?: boolean;
   economyModel?: string;
   strategicModel?: string;
@@ -87,6 +88,7 @@ export function readDecisionDraft(config: unknown): DecisionDraft {
     taskCacheMinutes: finite(raw.taskCacheMinutes),
     contextAware: typeof raw.contextAware === "boolean" ? raw.contextAware : undefined,
     phaseAware: typeof raw.phaseAware === "boolean" ? raw.phaseAware : undefined,
+    decisionMethod: raw.decisionMethod === "choice" || raw.decisionMethod === "shadow" || raw.decisionMethod === "multi" ? raw.decisionMethod : undefined,
     includeModelCosts: typeof raw.includeModelCosts === "boolean" ? raw.includeModelCosts : undefined,
     economyModel: text(raw.economyModel),
     strategicModel: text(raw.strategicModel),
@@ -118,6 +120,7 @@ export function patchDecisionDraft(
     if (typeof value === "string" && value.trim()) cleaned[key] = value;
   };
   keepText("model");
+  if (next.decider === "systemone" && next.decisionMethod) cleaned.decisionMethod = next.decisionMethod;
   keepText("economyModel");
   keepText("strategicModel");
   for (const key of ["confidenceFloor", "confidenceMargin"] as const) {

@@ -197,6 +197,18 @@ function DecisionPolicyFields({
 }) {
   return (
     <div className="space-y-3">
+      {draft.decider === "systemone" && (
+        <Select native
+          label={getI18nOrFallback(t, "decisionMethod", "Decision method")}
+          value={draft.decisionMethod ?? "choice"}
+          options={[
+            { value: "choice", label: getI18nOrFallback(t, "decisionMethodChoice", "Choice (existing)") },
+            { value: "shadow", label: getI18nOrFallback(t, "decisionMethodShadow", "Multi-question (compare only)") },
+            { value: "multi", label: getI18nOrFallback(t, "decisionMethodMulti", "Multi-question (weighted)") },
+          ]}
+          onChange={(event) => update({ decisionMethod: event.target.value as DecisionDraft["decisionMethod"] })}
+        />
+      )}
       <div className="grid gap-2 md:grid-cols-2">
         <Checkbox
           label={getI18nOrFallback(t, "decisionPreserveOrder", "Preserve decision order")}
@@ -789,7 +801,7 @@ export default function DecisionModelSection({
         <summary className="cursor-pointer text-sm font-medium text-text-main">
           {getI18nOrFallback(t, "decisionTestTitle", "Test decision")}
         </summary>
-        <DecisionTestPanel t={t} draft={draft} stepModels={stepModels} policy={adaptive ? { modePack: routing.modePack, weights: routing.weights } : undefined} />
+        <DecisionTestPanel t={t} draft={draft} stepModels={stepModels} policy={adaptive || (draft.decider === "systemone" && draft.decisionMethod && draft.decisionMethod !== "choice") ? { modePack: routing.modePack, weights: routing.weights } : undefined} />
       </details>
     </Card.Section>
   );

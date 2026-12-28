@@ -3,7 +3,7 @@
  * no account identity or request content sent in the hints, no budget overrides.
  * Observed operational quality is never promoted to semantic task success.
  */
-import { scorePool, normalizeScoringWeights, type ProviderCandidate } from "../autoCombo/scoring.ts";
+import { scorePool, normalizeScoringWeights, type ProviderCandidate, type ScoringFactors } from "../autoCombo/scoring.ts";
 import { getTaskFitness } from "../autoCombo/taskFitness.ts";
 import type { RoutingContext } from "../autoCombo/routerStrategy.ts";
 import { getProviderQuality } from "../routing/quality.ts";
@@ -67,6 +67,7 @@ export interface AdaptiveSignals {
   operational?: number;
   observedCost?: ObservedCost;
   score: number;
+  factors?: ScoringFactors;
 }
 
 type AdaptiveContext = Pick<RoutingContext, "taskType" | "weights" | "manifestHint" | "estimatedInputTokens">;
@@ -104,9 +105,10 @@ export function buildAdaptiveSignals(
   }));
   const weights = normalizeScoringWeights(context.weights);
   const scored = scorePool(projected, context.taskType, weights, getTaskFitness, context.manifestHint);
-  const scores = new Map(scored.map((entry) => [JSON.stringify([entry.provider, entry.model, entry.connectionId]), entry.score]));
+  const scores = new Map(scored.map((entry) => [JSON.stringify([entry.provider, entry.model, entry.connectionId]), entry]));
   return values.map((value) => ({
-    ...value, score: scores.get(JSON.stringify([value.candidate.provider, value.candidate.model, value.candidate.connectionId])) ?? 0,
+    ...value, score: scores.get(JSON.stringify([value.candidate.provider, value.candidate.model, value.candidate.connectionId]))?.score ?? 0,
+    factors: scores.get(JSON.stringify([value.candidate.provider, value.candidate.model, value.candidate.connectionId]))?.factors,
   })).sort((a, b) => b.score - a.score);
 }
 

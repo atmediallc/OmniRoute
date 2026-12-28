@@ -22,6 +22,12 @@ export function decisionRejectionReason(
   if (!Number.isFinite(answer.confidence) || answer.confidence < 0 || answer.confidence > 1) {
     return "invalid_response";
   }
+  if (answer.composite?.mode === "multi") {
+    // A composite is derived locally from validated native answers. Its weighted
+    // score is not the confidence of the raw Choice.
+    return answer.composite.selected && Object.hasOwn(options, answer.composite.selected)
+      ? null : "low_confidence";
+  }
   if (minConfidence === undefined || answer.confidence >= minConfidence) return null;
   const floor = adaptive?.confidenceFloor;
   const margin = adaptive?.confidenceMargin;

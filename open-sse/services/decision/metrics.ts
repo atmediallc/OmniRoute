@@ -17,6 +17,9 @@ export interface DecisionMetrics {
   phases?: Record<string, number>;
   /** Successful execution callbacks, not semantic task completion. */
   executedByPhase?: Record<string, number>;
+  decisionInputTokens?: number;
+  decisionOutputTokens?: number;
+  comparisons?: Record<string, number>;
 }
 
 type Event =
@@ -26,6 +29,8 @@ type Event =
   | { kind: "rejectedChoice"; model: string }
   | { kind: "phase"; phase: string }
   | { kind: "executedPhase"; phase: string; model: string }
+  | { kind: "usage"; inputTokens: number; outputTokens: number }
+  | { kind: "comparison"; outcome: "agree" | "differ" | "abstain" }
   | { kind: "reused" | "coalesced" | "recovery" | "matchedExecutions" | "changedExecutions" };
 
 const entries = new Map<string, DecisionMetrics>();
@@ -48,7 +53,12 @@ export function recordDecisionMetric(name: string | undefined, event: Event): vo
     selected: Object.create(null) as Record<string, number>,
     fallbackReasons: Object.create(null) as Record<string, number>,
   };
-  if (event.kind === "rejectedChoice") {
+  if (event.kind === "usage") {
+    entry.decisionInputTokens = (entry.decisionInputTokens ?? 0) + event.inputTokens;
+    entry.decisionOutputTokens = (entry.decisionOutputTokens ?? 0) + event.outputTokens;
+  } else if (event.kind === "comparison") {
+    increment(entry.comparisons ??= Object.create(null), event.outcome);
+  } else if (event.kind === "rejectedChoice") {
     increment(entry.rejectedChoices ??= Object.create(null), event.model);
   } else if (event.kind === "phase") {
     increment(entry.phases ??= Object.create(null), event.phase);
@@ -68,7 +78,7 @@ export function recordDecisionMetric(name: string | undefined, event: Event): vo
 
 export function getDecisionMetrics(name: string): DecisionMetrics | undefined {
   const entry = entries.get(name);
-  return entry && { ...entry, selected: { ...entry.selected }, fallbackReasons: { ...entry.fallbackReasons }, ...(entry.rejectedChoices && { rejectedChoices: { ...entry.rejectedChoices } }), ...(entry.phases && { phases: { ...entry.phases } }), ...(entry.executedByPhase && { executedByPhase: { ...entry.executedByPhase } }) };
+  return entry && { ...entry, selected: { ...entry.selected }, fallbackReasons: { ...entry.fallbackReasons }, ...(entry.rejectedChoices && { rejectedChoices: { ...entry.rejectedChoices } }), ...(entry.phases && { phases: { ...entry.phases } }), ...(entry.executedByPhase && { executedByPhase: { ...entry.executedByPhase } }), ...(entry.comparisons && { comparisons: { ...entry.comparisons } }) };
 }
 
 export function resetDecisionMetrics(name?: string): void {

@@ -49,6 +49,8 @@ export const decisionRoutingConfigSchema = z
     contextAware: z.boolean().optional(),
     /** Opt-in local phase-aware decisions and task-only complexity. */
     phaseAware: z.boolean().optional(),
+    /** Native System One: shadow records comparison without changing selection. */
+    decisionMethod: z.enum(["choice", "shadow", "multi"]).optional(),
     includeModelCosts: z.boolean().optional(),
     economyModel: z.string().trim().min(1).max(MAX_DECISION_DESCRIPTION_KEY_CHARS).optional(),
     strategicModel: z.string().trim().min(1).max(MAX_DECISION_DESCRIPTION_KEY_CHARS).optional(),

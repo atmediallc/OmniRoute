@@ -36,6 +36,8 @@ export interface DecisionChoiceRequest {
   /** Menu: model id → description sent to the decider. */
   options: Record<string, string>;
   instructions?: string;
+  /** Native System One only; bounded local phase and candidate descriptions. */
+  assessment?: { phase?: string };
   signal?: AbortSignal | null;
 }
 
@@ -48,7 +50,19 @@ export type DecisionChoiceSuccess = {
   /** Model that answered, truncated for logs. */
   backendModel?: string;
   latencyMs: number;
+  usage?: { inputTokens: number; outputTokens: number };
+  assessment?: JevAssessment;
+  /** Local policy result; original choice/probabilities remain intact. */
+  composite?: { mode: "shadow" | "multi"; selected?: string; risk: "routine" | "elevated" | "unknown"; scores: Record<string, number> };
 };
+export interface JevScore { score: number; confidence: number }
+export interface JevAssessment {
+  intent: string;
+  complexity: JevScore;
+  risk: JevScore;
+  advanced: number;
+  models: Record<string, { adequacy: number; fit: JevScore }>;
+}
 
 export type DecisionChoiceFailure = {
   ok: false;

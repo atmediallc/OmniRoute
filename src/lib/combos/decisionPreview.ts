@@ -27,6 +27,8 @@ import {
   buildDecisionMenu,
   describeDecisionMenu,
 } from "@omniroute/open-sse/services/decision/menu.ts";
+import { assessedMenu, composeJevDecision, decisionMethod, effectiveChoice } from "@omniroute/open-sse/services/decision/compositeRouting.ts";
+import { MAX_ASSESSED_MODELS } from "@omniroute/open-sse/services/decision/jevAssessment.ts";
 import { classifyTaskPhase } from "@omniroute/open-sse/services/decision/taskPhase.ts";
 import {
   buildSemanticRanking,
@@ -92,6 +94,9 @@ export interface DecisionPreviewTest {
   probabilities?: Record<string, number>;
   backendModel?: string;
   latencyMs?: number;
+  rawChoice?: string;
+  composite?: import("@omniroute/open-sse/services/decision/types.ts").DecisionChoiceSuccess["composite"];
+  usage?: { inputTokens: number; outputTokens: number };
 }
 
 export interface DecisionPreviewResult {
@@ -132,7 +137,8 @@ export async function buildDecisionPreview(
   }));
   const scenario = input.scenario;
   const adaptive = isAdaptiveCodingPack(input.modePack);
-  const config = input.decision && adaptive && input.decision.phaseAware === undefined
+  const method = input.decision ? decisionMethod(input.decision) : "choice";
+  const config = input.decision && (adaptive || method === "multi") && input.decision.phaseAware === undefined
     ? { ...input.decision, phaseAware: true } : input.decision;
   const state = extractDecisionUserText({ input: input.prompt ?? "" }) ?? "";
   const phase = config?.phaseAware && state ? classifyTaskPhase(state) : undefined;
@@ -170,7 +176,7 @@ export async function buildDecisionPreview(
   const candidates = simulation
     ? allCandidates.filter((_, index) => simulation.candidates[index].excluded.length === 0)
     : allCandidates;
-  const signals = adaptive ? buildAdaptiveSignals(staticCandidates(candidates), scoringContext, [], Date.now(), phase) : [];
+  const signals = adaptive || method !== "choice" ? buildAdaptiveSignals(staticCandidates(candidates), scoringContext, [], Date.now(), phase) : [];
   if (simulation) {
     const ordinary = candidates.filter((candidate) => !restricted.has(candidate.model));
     const economy = input.decision?.economyModel;
@@ -205,7 +211,7 @@ export async function buildDecisionPreview(
       }
     }
   }
-  const menu = buildDecisionMenu(candidates, input.decision?.maxCandidates);
+  const menu = config && method === "multi" ? assessedMenu(signals, config) : buildDecisionMenu(candidates, input.decision?.maxCandidates);
   const generated = describeDecisionMenu(menu, candidates, undefined);
   const prompt = input.prompt?.trim();
   const base = { menu, generated, ...(simulation ? { simulation } : {}) };
@@ -228,11 +234,13 @@ export async function buildDecisionPreview(
   const baseInstructions = phaseDecisionInstructions(config, {
     estimatedInputTokens: scenario?.estimatedInputTokens, requestHasTools: scenario?.requiresTools,
   }, phase, decisionOptions);
-  const result = await decide({
+  const rawResult = await decide({
     state,
     options: decisionOptions,
-    instructions: adaptive ? [baseInstructions, adaptiveDecisionHint(signals, decisionOptions, risk, scoringContext)].filter(Boolean).join(" ") : baseInstructions,
+    instructions: adaptive || method === "multi" ? [baseInstructions, adaptiveDecisionHint(signals, decisionOptions, risk, scoringContext)].filter(Boolean).join(" ") : baseInstructions,
+    ...(method !== "choice" && menu.length <= MAX_ASSESSED_MODELS ? { assessment: { phase } } : {}),
   });
+  const result = composeJevDecision(rawResult, decisionOptions, config, signals, weights, risk);
   if (!result.ok) {
     // `strict: false` does not narrow the `ok` union, so name the failure variant.
     const failure = result as DecisionChoiceFailure;
@@ -246,13 +254,14 @@ export async function buildDecisionPreview(
     };
   }
   const rejected = decisionRejectionReason(result, decisionOptions, config.minConfidence, config);
+  const selected = effectiveChoice(result);
   if (simulation && !rejected) {
     const probabilities = config.semanticFailover ? validatedDecisionProbabilities(result, decisionOptions) : undefined;
     const ranked = orderByStrategyRanking(candidates, probabilities ? buildSemanticRanking(candidates, probabilities) : undefined);
     // Preserve the accepted model as the head. Other protected IDs never enter the tail.
     simulation.fallbackOrder = [...new Set([
-      ...ranked.filter((candidate) => candidate.model === result.choice),
-      ...ranked.filter((candidate) => candidate.model !== result.choice && !restricted.has(candidate.model)),
+      ...ranked.filter((candidate) => candidate.model === selected),
+      ...ranked.filter((candidate) => candidate.model !== selected && !restricted.has(candidate.model)),
     ].map((candidate) => candidate.modelStr))];
   }
   return {
@@ -260,7 +269,10 @@ export async function buildDecisionPreview(
     test: {
       status: rejected === "low_confidence" ? "fallback" : rejected ? "failed" : "selected",
       ...(rejected ? { reason: rejected } : {}),
-      choice: result.choice,
+      choice: selected,
+      rawChoice: result.choice,
+      composite: result.composite,
+      usage: result.usage,
       confidence: result.confidence,
       probabilities: result.probabilities,
       ...(result.backendModel ? { backendModel: result.backendModel } : {}),

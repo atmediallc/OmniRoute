@@ -49,6 +49,7 @@ export function createSystemOneDecider(options: SystemOneDeciderOptions): Decide
       state: request.state,
       criteria: request.options,
       instructions: request.instructions,
+      assessment: request.assessment,
       model: options.model,
       timeoutMs: options.timeoutMs,
       signal: request.signal,
@@ -59,6 +60,11 @@ export function createSystemOneDecider(options: SystemOneDeciderOptions): Decide
         choice: result.choice,
         confidence: result.confidence,
         probabilities: result.probabilities,
+        ...(result.assessment ? { assessment: result.assessment } : {}),
+        ...(result.inputTokens !== null && result.outputTokens !== null &&
+          Number.isSafeInteger(result.inputTokens) && Number.isSafeInteger(result.outputTokens) &&
+          result.inputTokens >= 0 && result.outputTokens >= 0
+          ? { usage: { inputTokens: result.inputTokens, outputTokens: result.outputTokens } } : {}),
         ...(toLoggableModelName(result.model) && {
           backendModel: toLoggableModelName(result.model),
         }),
