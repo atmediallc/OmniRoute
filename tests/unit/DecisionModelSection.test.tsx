@@ -72,6 +72,21 @@ describe("DecisionModelSection", () => {
     expect(previewCalls).toHaveLength(0);
   });
 
+  it("persists opt-in decision policy from the dashboard", () => {
+    const onConfig = vi.fn();
+    render(<Harness initial={{ routerStrategy: "decision" }} onConfig={onConfig} />);
+    fireEvent.click(screen.getByLabelText("Preserve decision order"));
+    fireEvent.click(screen.getByLabelText("Rank fallbacks by decision probabilities"));
+    fireEvent.click(screen.getByLabelText("Include context size and tool requirements"));
+    fireEvent.change(screen.getByLabelText("Task decision cache (minutes)"), { target: { value: "30" } });
+    expect(lastDecision(onConfig)).toMatchObject({
+      preserveDecisionOrder: true,
+      semanticFailover: true,
+      contextAware: true,
+      taskCacheMinutes: 30,
+    });
+  });
+
   it("offers the three deciders and no API-key field", () => {
     render(<Harness initial={{ routerStrategy: "decision" }} onConfig={() => {}} />);
     expect(screen.getByText("Decision router")).toBeTruthy();

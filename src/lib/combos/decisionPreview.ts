@@ -41,7 +41,7 @@ export interface DecisionPreviewInput {
 
 /** `reason` is log-safe: never a URL, key, prompt or upstream body. */
 export interface DecisionPreviewTest {
-  status: "selected" | "skipped" | "failed";
+  status: "selected" | "fallback" | "skipped" | "failed";
   reason?: string;
   httpStatus?: number;
   choice?: string;
@@ -124,7 +124,7 @@ export async function buildDecisionPreview(
     menu,
     generated,
     test: {
-      status: rejected && rejected !== "low_confidence" ? "failed" : "selected",
+      status: rejected === "low_confidence" ? "fallback" : rejected ? "failed" : "selected",
       ...(rejected ? { reason: rejected } : {}),
       choice: result.choice,
       confidence: result.confidence,

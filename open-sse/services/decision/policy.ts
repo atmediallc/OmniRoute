@@ -44,6 +44,7 @@ export function buildSemanticRanking(
   candidates: Pick<ProviderCandidate, "provider" | "model">[],
   probabilities: Record<string, number>
 ): NonNullable<RoutingDecision["ranking"]> {
+  if (Object.values(probabilities).filter((value) => value > 0).length < 2) return [];
   const unique = new Map<string, { provider: string; model: string }>();
   for (const { provider, model } of candidates) {
     if ((probabilities[model] ?? 0) > 0) unique.set(JSON.stringify([provider, model]), { provider, model });

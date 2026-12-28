@@ -473,3 +473,59 @@ test("recovery feedback cannot cross task or caller boundaries or overwrite a fr
   const unscoped = await strategy.selectAsync(pool, context({ decider: "systemone" }, firstTaskBody));
   assert.equal(unscoped.recordTaskRecovery, undefined);
 });
+
+test("opt-in semantic ranking survives task reuse and keeps the accepted decision", async () => {
+  const spy = spyDecider({
+    ok: true,
+    choice: "capable",
+    confidence: 0.8,
+    probabilities: { capable: 0.8, cheap: 0.2 },
+    latencyMs: 2,
+  });
+  const strategy = new DecisionStrategyImpl({
+    fallback: rules,
+    isEnabled: () => true,
+    createDecider: spy.createDecider,
+  });
+  const config = { decider: "systemone", semanticFailover: true, preserveDecisionOrder: true };
+  for (const body of [firstTaskBody, continuedTaskBody]) {
+    const result = await strategy.selectAsync(pool, scopedTaskContext(body, taskScope, config));
+    assert.equal(result.model, "capable");
+    assert.equal(result.preserveDecisionOrder, true);
+    assert.deepEqual(result.ranking?.map((item) => item.model), ["capable", "capable", "cheap"]);
+  }
+  assert.equal(spy.requests.length, 1);
+});
+
+test("task cache can be disabled per combo; incomplete probabilities keep the normal fallback", async () => {
+  const spy = spyDecider(picked("capable"));
+  const strategy = new DecisionStrategyImpl({
+    fallback: rules,
+    isEnabled: () => true,
+    createDecider: spy.createDecider,
+  });
+  const config = { decider: "systemone", semanticFailover: true, taskCacheMinutes: 0 };
+  for (const body of [firstTaskBody, continuedTaskBody]) {
+    const result = await strategy.selectAsync(pool, scopedTaskContext(body, taskScope, config));
+    assert.equal(result.ranking, undefined);
+    assert.equal(result.recordTaskRecovery, undefined);
+  }
+  assert.equal(spy.requests.length, 2);
+});
+
+test("a rejected fresh decision invalidates the old accepted task entry", async () => {
+  const responses = [picked("capable"), picked("capable", 0.1), picked("cheap")];
+  let calls = 0;
+  const strategy = new DecisionStrategyImpl({
+    fallback: rules,
+    isEnabled: () => true,
+    createDecider: () => async () => responses[calls++],
+  });
+  const config = { decider: "systemone", minConfidence: 0.65 };
+  await strategy.selectAsync(pool, scopedTaskContext(firstTaskBody, taskScope, config));
+  const rejected = await strategy.selectAsync(pool, scopedTaskContext(firstTaskBody, taskScope, config));
+  assert.match(rejected.reason, /low_confidence/);
+  const continued = await strategy.selectAsync(pool, scopedTaskContext(continuedTaskBody, taskScope, config));
+  assert.equal(continued.model, "cheap");
+  assert.equal(calls, 3);
+});

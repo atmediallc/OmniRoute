@@ -5,6 +5,7 @@
  *
  * Menu and descriptions ported from #18555 (decisionModelStrategy.ts).
  */
+import { createHash } from "node:crypto";
 import type { ProviderCandidate } from "../autoCombo/scoring.ts";
 import { stripHarnessWrappers } from "../specificityRules.ts";
 
@@ -33,9 +34,20 @@ function readContentText(content: unknown): string | null {
 
 export interface DecisionUserTurn {
   state: string;
+  /** Only needed when the transmitted state was truncated; never sent to the decider. */
+  fullStateDigest?: string;
   source: "messages" | "input";
   index: number;
   continuation: boolean;
+}
+
+function boundedState(text: string): Pick<DecisionUserTurn, "state" | "fullStateDigest"> {
+  return {
+    state: text.slice(0, MAX_DECISION_STATE_CHARS),
+    ...(text.length > MAX_DECISION_STATE_CHARS && {
+      fullStateDigest: createHash("sha256").update(text).digest("hex"),
+    }),
+  };
 }
 
 /** Anthropic encodes tool results as user-role messages. Never inspect their payloads. */
@@ -104,7 +116,7 @@ function lastUserTurn(
       continue;
     }
     return text
-      ? { state: text.slice(0, MAX_DECISION_STATE_CHARS), source, index, continuation }
+      ? { ...boundedState(text), source, index, continuation }
       : null;
   }
   return null;
@@ -124,7 +136,7 @@ export function extractDecisionUserTurn(body: unknown): DecisionUserTurn | null 
     const text = stripHarnessWrappers(record.input).trim();
     return text
       ? {
-          state: text.slice(0, MAX_DECISION_STATE_CHARS),
+          ...boundedState(text),
           source: "input",
           index: 0,
           continuation: false,

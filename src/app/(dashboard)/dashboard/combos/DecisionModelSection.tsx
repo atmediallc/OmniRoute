@@ -64,7 +64,7 @@ const MODEL_PLACEHOLDERS: Record<DecisionDecider, string> = {
 };
 
 function TestResult({ t, result }: { t: any; result: DecisionPreviewTest }) {
-  if (result.status !== "selected") {
+  if (result.status !== "selected" && result.status !== "fallback") {
     return (
       <p className="mt-2 text-xs text-warning">
         {result.status === "failed"
