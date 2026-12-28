@@ -1,3 +1,8 @@
+---
+title: "Phase-aware decision routing"
+description: "Configure agentic routing phases, economic model preferences, adaptive confidence, and decision analytics."
+---
+
 # Phase-aware decision routing
 
 Opt in under Smart Routing / Decision model. The existing decision router, eligibility checks, account selection, fallback and provider caches remain in place.
