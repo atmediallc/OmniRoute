@@ -135,9 +135,9 @@ test("routine Spanish work returns to Economy when cost and adequacy support it"
   assert.equal(decisionRejectionReason(result, Object.fromEntries(MODELS.map((m) => [m, m])), 0.5, config), null);
 });
 
-test("inadequate economy is gated before economic comparison", () => {
+test("inadequate economy is gated in the advisory comparison only", () => {
   // Give the economy candidate an optimistic raw answer plus optimistic fit;
-  // the adequacy gate must still exclude it.
+  // the advisory adequacy gate must still exclude it, without vetoing Choice.
   const result = decide(
     answer("eco", assessment({ intent: "implementation", adequacy: { eco: 0.5 }, fit: { eco: 1 } })),
     costFirst,
@@ -233,7 +233,8 @@ test("fresh risky tasks stay elevated while confirmed routine continuations can 
   assert.ok(confirmedTesting.ok);
   if (confirmedTesting.ok) {
     assert.equal(confirmedTesting.composite?.risk, "routine");
-    assert.equal(effectiveChoice(confirmedTesting), "eco");
+    assert.equal(effectiveChoice(confirmedTesting), "arch");
+    assert.equal(confirmedTesting.composite?.selected, "eco");
   }
 });
 

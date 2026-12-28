@@ -59,35 +59,40 @@ test("native questions share one request and preserve typed score normalization"
   }
 });
 
-test("missing or inconsistent answers abstain; score is not a probability", () => {
+test("missing optional assessments abstain only from comparison, never from valid Choice", () => {
   const response = reply();
   assert.ok(parseJevAssessment(response, Object.keys(menu)));
   response.answers.risk.score = 3;
   assert.equal(parseJevAssessment(response, Object.keys(menu)), undefined);
   const result = composeJevDecision({ ...answer(), assessment: undefined }, menu, config, signals, weights("costInv"), "routine");
-  assert.equal(decisionRejectionReason(result, menu, 0.5, config), "low_confidence");
+  assert.equal(decisionRejectionReason(result, menu, 0.5, config), null);
 });
 
-test("dashboard weights affect the deterministic winner; shadow never overrides Choice", () => {
+test("dashboard weights affect advisory ranking; neither method overrides Choice", () => {
   const economical = composeJevDecision(answer(), menu, config, signals, weights("costInv"), "routine");
   const quality = composeJevDecision(answer(), menu, config, signals, weights("quality"), "routine");
   const shadow = composeJevDecision(answer(), menu, { ...config, decisionMethod: "shadow" }, signals, weights("costInv"), "routine");
   assert.ok(economical.ok && quality.ok && shadow.ok);
   if (economical.ok && quality.ok && shadow.ok) {
-    assert.equal(effectiveChoice(economical), "cheap");
+    assert.equal(effectiveChoice(economical), "strong");
+    assert.equal(economical.composite?.selected, "cheap");
+    assert.equal(quality.composite?.selected, "strong");
     assert.equal(effectiveChoice(quality), "strong");
     assert.equal(effectiveChoice(shadow), "strong");
     assert.equal(shadow.composite?.selected, "cheap");
   }
 });
 
-test("protected model requires accepted raw Choice and typed evidence", () => {
+test("protected model requires accepted raw Choice, never advisory authorization", () => {
   const blocked = composeJevDecision({ ...answer(), choice: "cheap", probabilities: { cheap: 0.8, strong: 0.2 } }, menu, { ...config, decisionOnlyModels: ["strong"] }, signals, weights("quality"), "routine");
   assert.ok(blocked.ok);
   if (blocked.ok) assert.equal(effectiveChoice(blocked), "cheap");
   const ambiguous = composeJevDecision({ ...answer(), confidence: 0.2 }, menu, { ...config, decisionOnlyModels: ["strong"] }, signals, weights("quality"), "routine");
   assert.ok(ambiguous.ok);
-  if (ambiguous.ok) assert.equal(effectiveChoice(ambiguous), "cheap");
+  if (ambiguous.ok) {
+    assert.equal(ambiguous.composite?.selected, "cheap");
+    assert.equal(decisionRejectionReason(ambiguous, menu, 0.5, config), "low_confidence");
+  }
 });
 
 test("a confirmed routine continuation can de-escalate prior risk, but not a fresh risky task", () => {
@@ -150,7 +155,7 @@ test("malformed assessment shapes abstain without throwing", () => {
     assert.ok(result.ok);
     if (result.ok) {
       assert.equal(result.composite?.selected, undefined);
-      assert.equal(decisionRejectionReason(result, menu, 0.5, config), "low_confidence");
+      assert.equal(decisionRejectionReason(result, menu, 0.5, config), null);
     }
   }
 });

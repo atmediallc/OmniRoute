@@ -52,8 +52,14 @@ export type DecisionChoiceSuccess = {
   latencyMs: number;
   usage?: { inputTokens: number; outputTokens: number };
   assessment?: JevAssessment;
-  /** Local policy result; original choice/probabilities remain intact. */
-  composite?: { mode: "shadow" | "multi"; selected?: string; risk: "routine" | "elevated" | "unknown"; scores: Record<string, number> };
+  /** Advisory local comparison. It never authorizes or vetoes the original Choice. */
+  composite?: {
+    mode: "shadow" | "multi";
+    selected?: string;
+    risk: "routine" | "elevated" | "unknown";
+    scores: Record<string, number>;
+    abstention?: "missing_assessment" | "invalid_choice_distribution" | "no_qualified_candidates" | "close_scores";
+  };
 };
 export interface JevScore {
   score: number;

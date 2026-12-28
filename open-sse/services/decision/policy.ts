@@ -22,11 +22,14 @@ export function decisionRejectionReason(
   if (!Number.isFinite(answer.confidence) || answer.confidence < 0 || answer.confidence > 1) {
     return "invalid_response";
   }
-  if (answer.composite?.mode === "multi") {
-    // A composite is derived locally from validated native answers. Its weighted
-    // score is not the confidence of the raw Choice.
-    return answer.composite.selected && Object.hasOwn(options, answer.composite.selected)
-      ? null : "low_confidence";
+  // Native multi-question results are advisory. Only the original Choice can
+  // authorize a model, and its distribution must still be valid. The adapter
+  // also verifies native distributions before returning a successful result.
+  if (answer.composite) {
+    const distribution = validatedDecisionProbabilities(answer, options);
+    if (!distribution || distribution[answer.choice] + 1e-6 < Math.max(...Object.values(distribution))) {
+      return "invalid_response";
+    }
   }
   if (minConfidence === undefined || answer.confidence >= minConfidence) return null;
   const floor = adaptive?.confidenceFloor;
@@ -131,4 +134,11 @@ export function phaseDecisionInstructions(
     }
   }
   return hints.length ? [base ?? DEFAULT_DECISION_INSTRUCTIONS, ...hints].join(" ") : base;
+}
+
+/** Restore an accepted target after soft ordering, without adding filtered targets. */
+export function prioritizeDecisionTarget<T>(targets: T[], matches: (target: T) => boolean): T[] {
+  const index = targets.findIndex(matches);
+  if (index <= 0) return targets;
+  return [targets[index], ...targets.slice(0, index), ...targets.slice(index + 1)];
 }

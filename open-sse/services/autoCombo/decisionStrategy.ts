@@ -238,7 +238,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
           );
           const fallbackPool = adaptiveRisk || preferred || !ordinaryShortlist.length ? candidates : ordinaryShortlist;
           const distribution = validatedDecisionProbabilities(answer, options);
-          const detail = `confidence=${formatScore(answer.confidence)}; minimum=${config.minConfidence}; shortlist=${new Set(shortlist.map((item) => item.model)).size}/${menuSize}${
+          const detail = `confidence=${formatScore(answer.confidence)}; minimum=${config.minConfidence}; shortlist=${new Set(shortlist.map((item) => item.model)).size}/${menuSize}${answer.composite ? `; comparison=${answer.composite.abstention ?? "scored"}` : ""}${
             config.phaseAware
               ? `; phase=${phase?.phase ?? "unknown"}; preferred=${JSON.stringify(answer.choice)}; probabilities=${JSON.stringify(distribution ?? {})}`
               : ""
@@ -313,7 +313,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
     return {
       ...picked,
       strategy: this.name,
-      preserveDecisionOrder: decisionMethod(config) === "multi" || config.preserveDecisionOrder === true || decisionOnly.size > 0,
+      preserveDecisionOrder: config.decider === "systemone" || config.preserveDecisionOrder === true || decisionOnly.size > 0,
       acceptedDecisionModel: recovering ? undefined : chosen.choice,
       ranking: config.semanticFailover && chosen.probabilities
         ? buildSemanticRanking(candidates, chosen.probabilities)
@@ -322,7 +322,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
       candidatesConsidered: candidates.length,
       reason: `decision(${kind}): selected ${chosen.choice} from ${menuSize}; confidence ${formatScore(
         chosen.confidence
-      )}${model}${reused ? "; task decision reused" : joined ? "; task decision coalesced" : ""}${recovering ? `; task recovery affinity ${picked.provider}/${picked.model}` : ""}${phase ? `; phase=${phase.phase}; probabilities=${JSON.stringify(chosen.probabilities ?? {})}` : ""}${chosen.composite ? `; composite=${chosen.composite.mode}; rawChoice=${JSON.stringify(chosen.rawChoice)}; weighted=${JSON.stringify(chosen.composite.selected ?? null)}; risk=${chosen.composite.risk}` : ""} (${picked.reason})`,
+      )}${model}${reused ? "; task decision reused" : joined ? "; task decision coalesced" : ""}${recovering ? `; task recovery affinity ${picked.provider}/${picked.model}` : ""}${phase ? `; phase=${phase.phase}; probabilities=${JSON.stringify(chosen.probabilities ?? {})}` : ""}${chosen.composite ? `; composite=${chosen.composite.mode}; rawChoice=${JSON.stringify(chosen.rawChoice)}; weighted=${JSON.stringify(chosen.composite.selected ?? null)}; risk=${chosen.composite.risk}; comparison=${chosen.composite.abstention ?? "scored"}` : ""} (${picked.reason})`,
     };
   }
 
@@ -438,7 +438,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
       const turn = extractDecisionUserTurn(body);
       const phase = (resolved.config.phaseAware ?? true) && turn ? analyzeTaskPhase(body, turn).phase : undefined;
       // Abstention must not erase independently detected elevated risk.
-      risk = semanticRisk === "elevated" ? "elevated" : classifyTaskRisk(turn?.state ?? "", phase);
+      risk = semanticRisk ?? classifyTaskRisk(turn?.state ?? "", phase);
       preferred = adaptiveFallbackPool(buildAdaptiveSignals(candidates, context, undefined, Date.now(), phase), resolved.config, risk, phase);
     } else {
       const economy = reason !== "disabled" && resolved?.valid ? resolved.config.economyModel : undefined;

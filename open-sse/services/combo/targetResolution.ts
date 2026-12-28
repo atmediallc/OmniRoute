@@ -33,6 +33,7 @@ import { parseModel } from "../model.ts";
 import { getRemainingCooldownMs, isProviderInCooldown } from "../providerCooldownTracker.ts";
 import { orderAccountPreferences } from "./accountPreferences.ts";
 import { placeFamilyFirst } from "./familyPreference.ts";
+import { prioritizeDecisionTarget } from "../decision/policy.ts";
 import { getDecisionOnlyModels } from "../decision/modelPolicy.ts";
 import { isDecisionOnlyTarget } from "./decisionFamilyScope.ts";
 import { parseAutoConfig } from "./autoConfig.ts";
@@ -512,6 +513,7 @@ async function orderByStrategy(
       orderedTargets: ResolvedComboTarget[];
       autoUsedExplicitRouter: boolean;
       decisionOwnsOrder?: boolean;
+      authoritativeDecisionModel?: string;
       semanticRanking?: boolean;
       primaryTierKeys?: ReadonlySet<string>;
       familyRecoveryBudget?: ComboFamilyBudget;
@@ -1163,6 +1165,15 @@ export async function resolveComboTargetPipeline(
         primaryTierKeys,
         lookupConnectionId,
       });
+    }
+    if (ordering.authoritativeDecisionModel) {
+      const model = ordering.authoritativeDecisionModel;
+      // Only reorder surviving primary-tier targets; never restore a model or
+      // account removed by a hard eligibility/compatibility filter.
+      orderedTargets = prioritizeDecisionTarget(orderedTargets, target =>
+        !!primaryTierKeys?.has(target.executionKey) &&
+        (parseModel(target.modelStr).model || target.modelStr) === model
+      );
     }
     if (
       ordering.decisionOwnsOrder &&

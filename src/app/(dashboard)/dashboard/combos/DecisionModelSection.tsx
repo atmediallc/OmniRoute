@@ -104,8 +104,9 @@ function TestResult({ t, result }: { t: any; result: DecisionPreviewTest }) {
       {result.composite && (
         <div className="mt-2 space-y-1 text-text-muted">
           <p>{getI18nOrFallback(t, "decisionRawChoice", "Jev Choice")}: {result.rawChoice}</p>
-          <p>{getI18nOrFallback(t, "decisionWeightedChoice", "Weighted selection")}: {result.composite.selected ?? getI18nOrFallback(t, "decisionAbstained", "Abstain")}</p>
+          <p>{getI18nOrFallback(t, "decisionWeightedRecommendation", "Weighted recommendation (advisory)")}: {result.composite.selected ?? getI18nOrFallback(t, "decisionAbstained", "Abstain")}</p>
           <p>{getI18nOrFallback(t, "decisionRisk", "Risk")}: {result.composite.risk}</p>
+          {result.composite.abstention && <p>{getI18nOrFallback(t, "decisionComparisonReason", "Comparison abstention")}: {result.composite.abstention}</p>}
           {result.assessment && (
             <p>{getI18nOrFallback(t, "decisionSemanticIntent", "Semantic intent")}: {result.assessment.intent} · {getI18nOrFallback(t, "decisionComplexity", "Complexity")}: {formatScore(result.assessment.complexity.score)} · {getI18nOrFallback(t, "decisionAdvancedReasoning", "Advanced reasoning")}: {formatScore(result.assessment.advanced)}</p>
           )}
@@ -120,7 +121,7 @@ function TestResult({ t, result }: { t: any; result: DecisionPreviewTest }) {
       {result.usage && <p className="mt-1 text-text-muted">{getI18nOrFallback(t, "decisionUsage", "Decider tokens")}: {result.usage.inputTokens} in · {result.usage.outputTokens} out</p>}
       {result.reason === "low_confidence" && (
         <p className="mt-1 text-warning">
-          {result.composite?.mode === "multi" ? getI18nOrFallback(t, "decisionCompositeAbstain", "Insufficient typed evidence; live routing would use ordinary Rules fallback.") : getI18nOrFallback(t, "decisionTestLowConfidence", "Below minimum confidence; live routing would use Rules fallback.")}
+          {getI18nOrFallback(t, "decisionTestLowConfidence", "Below minimum confidence; live routing would use Rules fallback.")}
         </p>
       )}
       {probabilities.length > 0 && (
@@ -227,7 +228,7 @@ function DecisionPolicyFields({
           options={[
             { value: "choice", label: getI18nOrFallback(t, "decisionMethodChoice", "Choice (existing)") },
             { value: "shadow", label: getI18nOrFallback(t, "decisionMethodShadow", "Multi-question (compare only)") },
-            { value: "multi", label: getI18nOrFallback(t, "decisionMethodMulti", "Multi-question (weighted)") },
+            { value: "multi", label: getI18nOrFallback(t, "decisionMethodJevPriority", "Multi-question (Jev priority)") },
           ]}
           onChange={(event) => update({ decisionMethod: event.target.value as DecisionDraft["decisionMethod"] })}
         />

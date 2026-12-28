@@ -774,7 +774,7 @@ test("weighted mode owns execution order without an explicit preserve flag", asy
     context({ decider: "systemone", decisionMethod: "multi", economyModel: "cheap" })
   );
   assert.equal(result.preserveDecisionOrder, true);
-  assert.ok(result.acceptedDecisionModel === "cheap" || result.acceptedDecisionModel === "capable");
+  assert.equal(result.acceptedDecisionModel, "capable");
 });
 
 test("adaptive task cache invalidates on material semantic evidence changes", async () => {
@@ -803,7 +803,7 @@ test("adaptive task cache invalidates on material semantic evidence changes", as
   }
 });
 
-test("weighted mode can choose the deterministic winner while raw Choice stays diagnostic", async () => {
+test("Jev priority keeps native Choice even when the weighted recommendation differs", async () => {
   const typed = {
     intent: "implementation",
     complexity: { score: 0.1, confidence: 0.9 },
@@ -832,8 +832,8 @@ test("weighted mode can choose the deterministic winner while raw Choice stays d
     ...context({ decider: "systemone", decisionMethod: "multi", economyModel: "cheap" }),
     weights,
   });
-  assert.equal(result.model, "cheap");
-  assert.equal(result.acceptedDecisionModel, "cheap");
+  assert.equal(result.model, "capable");
+  assert.equal(result.acceptedDecisionModel, "capable");
   assert.equal(result.preserveDecisionOrder, true);
   assert.match(result.reason, /composite=multi; rawChoice="capable"; weighted="cheap"/);
 });
@@ -869,4 +869,24 @@ test("shadow evaluates the weighted policy but executes the original accepted Ch
   assert.equal(result.model, "capable");
   assert.equal(result.acceptedDecisionModel, "capable");
   assert.match(result.reason, /composite=shadow; rawChoice="capable"; weighted="cheap"/);
+});
+
+test("Jev confidence 0.98 remains accepted without optional assessment, including protected model", async () => {
+  const spy = spyDecider({ ok: true, choice: "capable", confidence: 0.98, probabilities: { cheap: 0.02, capable: 0.98 }, latencyMs: 1 });
+  const strategy = new DecisionStrategyImpl({ fallback: rules, isEnabled: () => true, createDecider: spy.createDecider });
+  const config = { decider: "systemone", decisionMethod: "multi", minConfidence: 0.5, economyModel: "cheap", decisionOnlyModels: ["capable"], preserveDecisionOrder: false };
+  const result = await strategy.selectAsync(pool, context(config));
+  assert.equal(result.model, "capable");
+  assert.equal(result.acceptedDecisionModel, "capable");
+  assert.equal(result.preserveDecisionOrder, true);
+  assert.match(result.reason, /comparison=missing_assessment/);
+  assert.doesNotMatch(result.reason, /fallback \(low_confidence\)/);
+});
+test("actual low confidence does not authorize protected Jev Choice", async () => {
+  const spy = spyDecider({ ok: true, choice: "capable", confidence: 0.1, probabilities: { cheap: 0.4, capable: 0.6 }, latencyMs: 1 });
+  const strategy = new DecisionStrategyImpl({ fallback: rules, isEnabled: () => true, createDecider: spy.createDecider });
+  const result = await strategy.selectAsync(pool, context({ decider: "systemone", decisionMethod: "multi", minConfidence: 0.5, economyModel: "cheap", decisionOnlyModels: ["capable"] }));
+  assert.equal(result.model, "cheap");
+  assert.equal(result.acceptedDecisionModel, undefined);
+  assert.match(result.reason, /fallback \(low_confidence\)/);
 });

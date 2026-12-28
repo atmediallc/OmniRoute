@@ -186,3 +186,18 @@ test("quality-cost preview shares active weights, phase and static risk-sensitiv
   assert.match(instructions, /quality 0.35/);
   assert.match(instructions, /Task risk: elevated/);
 });
+
+test("Jev priority preview accepts high confidence even if optional assessment is missing", async () => {
+  const result = await buildDecisionPreview({
+    models, modePack: "quality-cost-balanced",
+    decision: { decider: "systemone", decisionMethod: "multi", minConfidence: 0.5, decisionOnlyModels: ["gpt-4o"] },
+    prompt: "Design architecture", scenario: { estimatedInputTokens: 1000, requiresTools: false },
+  }, {
+    getPricing: pricing, isEnabled: () => true, contextLimit: () => 100000,
+    createDecider: () => async () => ({ ok: true, choice: "gpt-4o", confidence: 0.98, probabilities: { "gpt-4o": 0.98, "gpt-4o-mini": 0.02 }, latencyMs: 1 }),
+  });
+  assert.equal(result.test?.status, "selected");
+  assert.equal(result.test?.choice, "gpt-4o");
+  assert.equal(result.test?.composite?.abstention, "missing_assessment");
+  assert.equal(result.simulation?.fallbackOrder[0], "openai/gpt-4o");
+});

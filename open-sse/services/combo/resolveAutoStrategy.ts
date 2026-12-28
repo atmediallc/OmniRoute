@@ -15,6 +15,7 @@ import { buildComplexityRoutingHint } from "../autoCombo/complexityRouter";
 import { getModePack, isAdaptiveCodingPack } from "../autoCombo/modePacks.ts";
 import { recordComboIntent } from "../comboMetrics.ts";
 import { recordDecisionMetric } from "../decision/metrics.ts";
+import { prioritizeDecisionTarget } from "../decision/policy.ts";
 import { analyzeTaskPhase } from "../decision/taskPhase.ts";
 import { classifyWithConfig } from "../intentClassifier.ts";
 import type { RoutingHint } from "../manifestAdapter";
@@ -129,6 +130,7 @@ export type ResolveAutoStrategyResult =
       orderedTargets: ResolvedComboTarget[];
       autoUsedExplicitRouter: boolean;
       decisionOwnsOrder?: boolean;
+      authoritativeDecisionModel?: string;
       semanticRanking?: boolean;
       primaryTierKeys?: ReadonlySet<string>;
       familyRecoveryBudget?: ComboFamilyBudget;
@@ -338,6 +340,7 @@ export async function resolveAutoStrategyOrder(
   let orderedTargets = deps.orderedTargets;
   let autoUsedExplicitRouter = false;
   let decisionOwnsOrder = false;
+  let authoritativeDecisionModel: string | undefined;
   let semanticRanking = false;
   let primaryTierKeys: ReadonlySet<string> | undefined;
   let taskRecoveryFeedback: TaskRecoveryFeedback | undefined;
@@ -783,15 +786,14 @@ export async function resolveAutoStrategyOrder(
     }
 
     const routableKeys = new Set(routableCandidates.map((candidate) => candidate.executionKey));
-    const rankedTargets = orderAccountPreferences(
+    let rankedTargets = orderAccountPreferences(
       scoredTargets
         .filter((entry) => !restrictToRoutable || routableKeys.has(entry.target.executionKey))
         .map((entry) => entry.target)
         .filter(allowsTarget),
       accountPreferences
     );
-    const selectedTarget =
-      rankedTargets.find((target) => {
+    let selectedTarget = rankedTargets.find((target) => {
         const parsed = parseModel(target.modelStr);
         const modelId = parsed.model || target.modelStr;
         return (
@@ -799,8 +801,29 @@ export async function resolveAutoStrategyOrder(
           modelId === selectedModel &&
           (!selectedConnectionId || target.connectionId === selectedConnectionId)
         );
-      }) ||
-      rankedTargets[0] ||
+      });
+    // Native Jev owns the model, not a specific account. A stale account may
+    // be replaced only by another eligible account for the accepted model.
+    if (routingStrategy === "decision" && decisionConfig?.valid &&
+        decisionConfig.config.decider === "systemone" && acceptedDecisionModel) {
+      const primaryKeys = new Set(selectionCandidates.map(candidate => candidate.executionKey));
+      const matches = (target: ResolvedComboTarget) =>
+        primaryKeys.has(target.executionKey) &&
+        (parseModel(target.modelStr).model || target.modelStr) === acceptedDecisionModel;
+      selectedTarget = selectedTarget && matches(selectedTarget)
+        ? selectedTarget : rankedTargets.find(matches);
+      if (selectedTarget) {
+        authoritativeDecisionModel = acceptedDecisionModel;
+      } else {
+        log.warn("COMBO", "Accepted Jev model no longer eligible; using ordinary fallback");
+        recordDecisionMetric(combo.name, { kind: "fallback", reason: "accepted_model_unavailable" });
+        acceptedDecisionModel = undefined;
+        decisionOwnsOrder = false;
+        selectionReason = "decision(systemone): fallback (accepted_model_unavailable)";
+        rankedTargets = rankedTargets.filter(allowsTarget);
+      }
+    }
+    selectedTarget ??= rankedTargets[0] ??
       (!(softBudget || strictBudgetCap) ? eligibleTargets.find(allowsTarget) : undefined);
     if (!selectedTarget) {
       _unregisterExecutionCandidates([candidateToken]);
@@ -845,7 +868,7 @@ export async function resolveAutoStrategyOrder(
         }
       };
     }
-    const preserveRungOrder =
+    const preserveRungOrder = !authoritativeDecisionModel &&
       (combo as { autoConfig?: { preserveRungOrder?: unknown } })?.autoConfig?.preserveRungOrder ===
       true;
     // The selector's pool already excludes the quota tail and lower preference
@@ -882,6 +905,9 @@ export async function resolveAutoStrategyOrder(
         ...orderedTargets.filter((target) => penalisedKeys.has(target.executionKey)),
       ];
     }
+    if (authoritativeDecisionModel) {
+      orderedTargets = prioritizeDecisionTarget(orderedTargets, target => target.executionKey === selectedTarget.executionKey);
+    }
     if (hasAccountPreferences) {
       log.info(
         "COMBO",
@@ -905,6 +931,7 @@ export async function resolveAutoStrategyOrder(
     orderedTargets,
     autoUsedExplicitRouter,
     decisionOwnsOrder,
+    authoritativeDecisionModel,
     semanticRanking,
     primaryTierKeys,
     taskRecoveryFeedback,

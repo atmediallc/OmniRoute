@@ -46,7 +46,8 @@ function assessRisk(
   localRisk: TaskRisk,
   continuationPhase?: string
 ): TaskRisk {
-  if (!assessment) return "elevated";
+  // Missing optional evidence is not itself evidence of elevated risk.
+  if (!assessment) return localRisk;
   const { intent, risk, complexity, advanced } = assessment;
   const confirmedRoutine =
     (continuationPhase === "routine" || continuationPhase === "testing") &&
@@ -84,8 +85,8 @@ function validModelEvidence(value: unknown): value is JevAssessment["models"][st
     isRecord(value.fit) && isUnit(value.fit.score) && isUnit(value.fit.confidence);
 }
 
-/** Shadow never overrides Choice. Weighted mode may authorize a protected model
- * only with an accepted native Choice and independent sufficient evidence. */
+/** Compare weighted scores for diagnostics. Neither mode can override or veto
+ * an accepted native Choice; local gates apply only to this comparison. */
 export function composeJevDecision(
   result: DecisionChoiceResult,
   options: Record<string, string>,
@@ -103,10 +104,11 @@ export function composeJevDecision(
   const risk = assessRisk(assessment, localRisk, continuationPhase);
   const empty = { mode, risk, scores: {} };
   if (
-    !assessment || !distribution || !Object.hasOwn(options, answer.choice) ||
+    !distribution || !Object.hasOwn(options, answer.choice) ||
     !isUnit(answer.confidence) ||
     distribution[answer.choice] + 1e-6 < Math.max(...Object.values(distribution))
-  ) return { ...answer, composite: empty };
+  ) return { ...answer, composite: { ...empty, abstention: "invalid_choice_distribution" } };
+  if (!assessment) return { ...answer, composite: { ...empty, abstention: "missing_assessment" } };
 
   const restricted = new Set(config.decisionOnlyModels ?? []);
   const rawAccepted = !decisionRejectionReason(
@@ -161,12 +163,14 @@ export function composeJevDecision(
   }
   return {
     ...answer,
-    composite: { mode, risk, scores: Object.fromEntries(ranked), ...(selected ? { selected } : {}) },
+    composite: {
+      mode, risk, scores: Object.fromEntries(ranked),
+      ...(selected ? { selected } : { abstention: ranked.length ? "close_scores" as const : "no_qualified_candidates" as const }),
+    },
   };
 }
 
-/** Call only after acceptance. The raw Choice remains available for diagnostics. */
+/** Call only after acceptance. Jev owns model selection; Rules owns account selection. */
 export function effectiveChoice(answer: DecisionChoiceSuccess): string {
-  return answer.composite?.mode === "multi" && answer.composite.selected
-    ? answer.composite.selected : answer.choice;
+  return answer.choice;
 }

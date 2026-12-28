@@ -5,6 +5,7 @@ import {
   decisionInstructions,
   decisionRejectionReason,
   validatedDecisionProbabilities,
+  prioritizeDecisionTarget,
 } from "../../../open-sse/services/decision/policy.ts";
 import { getModePack } from "../../../open-sse/services/autoCombo/modePacks.ts";
 
@@ -61,4 +62,19 @@ test("Agentic Coding scoring profile is normalized and prioritizes task fit over
   assert.ok(pack);
   assert.ok(Math.abs(Object.values(pack).reduce((sum, n) => sum + n, 0) - 1) < 1e-9);
   assert.ok(pack.taskFit > pack.costInv);
+});
+
+test("native Choice acceptance is independent of the advisory winner or abstention", () => {
+  const composite = { mode: "multi" as const, risk: "elevated" as const, scores: { cheap: 0.99 } };
+  assert.equal(decisionRejectionReason({ ...answer, confidence: 0.98, composite }, options, 0.5), null);
+  assert.equal(decisionRejectionReason({ ...answer, composite: { ...composite, selected: "cheap" } }, options, 0.5), null);
+  assert.equal(decisionRejectionReason({ ...answer, confidence: 0.1, composite: { ...composite, selected: "cheap" } }, options, 0.5), "low_confidence");
+  assert.equal(decisionRejectionReason({ ...answer, probabilities: { capable: 1 }, composite }, options, 0.5), "invalid_response");
+  assert.equal(decisionRejectionReason({ ...answer, probabilities: { cheap: 0.8, capable: 0.1, third: 0.1 }, composite }, options, 0.5), "invalid_response");
+});
+test("decision target restoration never resurrects filtered or lower-tier candidates", () => {
+  const targets = [{ model: "cheap", primary: true }, { model: "capable", primary: false }, { model: "capable", primary: true }];
+  assert.deepEqual(prioritizeDecisionTarget(targets, t => t.primary && t.model === "capable"), [targets[2], targets[0], targets[1]]);
+  assert.equal(prioritizeDecisionTarget(targets.slice(0, 2), t => t.primary && t.model === "missing").length, 2);
+  assert.deepEqual(prioritizeDecisionTarget(targets.slice(0, 2), t => t.primary && t.model === "capable"), targets.slice(0, 2));
 });
