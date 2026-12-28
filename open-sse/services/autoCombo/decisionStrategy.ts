@@ -41,8 +41,14 @@ export const DECISION_ROUTER_FLAG = "COMBO_DECISION_ROUTER_ENABLED";
 
 const TASK_DECISION_TTL_MS = 15 * 60 * 1000;
 const MAX_TASK_DECISIONS = 1024;
+const TASK_RECOVERY_TTL_MS = 120_000;
+const TASK_RECOVERY_FAILURE_THRESHOLD = 2;
 type ChosenModel = Pick<DecisionChoiceSuccess, "choice" | "confidence" | "backendModel">;
-type CachedTaskDecision = { chosen: ChosenModel; expiresAt: number };
+type CachedTaskDecision = {
+  chosen: ChosenModel;
+  expiresAt: number;
+  recovery?: { provider: string; model: string; expiresAt: number };
+};
 
 export interface DecisionStrategyOptions {
   fallback: RouterStrategy;
@@ -185,18 +191,60 @@ export class DecisionStrategyImpl implements RouterStrategy {
       }
     }
 
-    const matching = candidates.filter((item) => item.model === chosen.choice);
+    const entry = taskKey ? this.taskDecisions.get(taskKey) : undefined;
+    const recovery = reused ? cached?.recovery : undefined;
+    const recoveryCandidates =
+      recovery && recovery.expiresAt > Date.now()
+        ? candidates.filter(
+            (item) => item.model === recovery.model && item.provider === recovery.provider &&
+              item.circuitBreakerState !== "OPEN"
+          )
+        : [];
+    const recovering = recoveryCandidates.length > 0;
+    const matching = recovering
+      ? recoveryCandidates
+      : candidates.filter((item) => item.model === chosen.choice);
     const picked = this.fallback.select(matching, context);
+    // The request-local callback is invoked only by the actual winning combo attempt,
+    // not by speculative losers, a preview or a decider response. Keep the semantic
+    // choice unchanged and bound recovery to this exact authenticated task/menu.
+    const recordTaskRecovery: RoutingDecision["recordTaskRecovery"] =
+      taskKey && entry && entry.chosen === chosen && !recovering
+        ? (winner, failures) => {
+            if (
+              failures < TASK_RECOVERY_FAILURE_THRESHOLD ||
+              decision.signal?.aborted ||
+              this.taskDecisions.get(taskKey) !== entry ||
+              entry.expiresAt <= Date.now() ||
+              (winner.provider === picked.provider && winner.model === picked.model) ||
+              winner.model === chosen.choice ||
+              !candidates.some((item) =>
+                item.provider === winner.provider && item.model === winner.model &&
+                item.circuitBreakerState !== "OPEN"
+              )
+            ) return false;
+            this.taskDecisions.set(taskKey, {
+              ...entry,
+              recovery: {
+                provider: winner.provider,
+                model: winner.model,
+                expiresAt: Math.min(entry.expiresAt, Date.now() + TASK_RECOVERY_TTL_MS),
+              },
+            });
+            return true;
+          }
+        : undefined;
     const model = chosen.backendModel
       ? `; decision model ${JSON.stringify(chosen.backendModel)}`
       : "";
     return {
       ...picked,
       strategy: this.name,
+      recordTaskRecovery,
       candidatesConsidered: candidates.length,
       reason: `decision(${kind}): selected ${chosen.choice} from ${menuSize}; confidence ${formatScore(
         chosen.confidence
-      )}${model}${reused ? "; task decision reused" : ""} (${picked.reason})`,
+      )}${model}${reused ? "; task decision reused" : ""}${recovering ? `; task recovery affinity ${picked.provider}/${picked.model}` : ""} (${picked.reason})`,
     };
   }
 
