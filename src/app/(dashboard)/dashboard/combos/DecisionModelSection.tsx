@@ -24,6 +24,7 @@ import {
   type DecisionDraft,
   type DecisionWireOption,
 } from "@/lib/combos/decisionModelDraft";
+import { MAX_DECISION_MENU_ITEMS } from "@omniroute/open-sse/services/decision/types.ts";
 import type { DecisionPreviewResult, DecisionPreviewTest, DecisionSimulation } from "@/lib/combos/decisionPreview";
 
 /** Translate `key` when the message exists; otherwise (or on ICU errors) return `fallback`. */
@@ -499,6 +500,7 @@ function DecisionTestPanel({
   const [tools, setTools] = useState(true);
   const [budget, setBudget] = useState<number | null>(null);
   const [simulation, setSimulation] = useState<DecisionSimulation | null>(null);
+  const [testedMenu, setTestedMenu] = useState<string[] | null>(null);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<DecisionPreviewTest | null>(null);
   const [testError, setTestError] = useState(false);
@@ -507,9 +509,11 @@ function DecisionTestPanel({
     setTestError(false);
     setTestResult(null);
     setSimulation(null);
+    setTestedMenu(null);
     try {
       const result = await postPreview({ models: stepModels, decision: draft, prompt, ...(simulate ? { scenario: { estimatedInputTokens: tokens, requiresTools: tools, ...(budget !== null ? { budgetCap: budget } : {}) } } : {}) });
       setSimulation(result.simulation ?? null);
+      setTestedMenu(result.menu);
       setTestResult(result.test ?? null);
     } catch {
       setTestError(true);
@@ -557,6 +561,12 @@ function DecisionTestPanel({
       {testError && (
         <p className="mt-2 text-xs text-error">
           {getI18nOrFallback(t, "decisionTestError", "The preview request failed.")}
+        </p>
+      )}
+      {testedMenu && (
+        <p className="mt-2 break-words text-xs text-text-muted">
+          {getI18nOrFallback(t, "decisionTestMenu", "Decision candidates")}: {testedMenu.length}
+          {testedMenu.length > 0 && ` — ${testedMenu.join(", ")}`}
         </p>
       )}
       {testResult && <TestResult t={t} result={testResult} />}
@@ -623,6 +633,40 @@ export default function DecisionModelSection({
         </p>
       </div>
       <DecisionSettingsFields t={t} draft={draft} update={update} />
+      <div className="mt-3">
+        <Select
+          native
+          label={getI18nOrFallback(t, "decisionCandidateLimit", "Decision candidate limit (models)")}
+          value={draft.maxCandidates === undefined ? "auto" : String(draft.maxCandidates)}
+          onChange={(event) =>
+            update({ maxCandidates: event.target.value === "auto" ? undefined : Number(event.target.value) })
+          }
+          options={[
+            {
+              value: "auto",
+              label: getI18nOrFallback(t, "decisionCandidateAutomatic", "Automatic (up to 50)"),
+            },
+            ...Array.from({ length: MAX_DECISION_MENU_ITEMS - 1 }, (_, index) => ({
+              value: String(index + 2),
+              label: String(index + 2),
+            })),
+          ]}
+        />
+        <p className="mt-1 text-xs text-text-muted">
+          {getI18nOrFallback(
+            t,
+            "decisionCandidateLimitHint",
+            "Maximum unique model IDs sent to the decider after eligibility checks, in routing order. Accounts do not count twice. Other ordinary models can still be used for fallback."
+          )}
+        </p>
+        {preview && (
+          <p className="mt-1 text-xs text-text-muted">
+            {getI18nOrFallback(t, "decisionCandidateConfigured", "Models in configured preview")}: {preview.menu.length}
+            {" · "}
+            {getI18nOrFallback(t, "decisionCandidatePreviewLimit", "Maximum in decision preview")}: {Math.min(preview.menu.length, draft.maxCandidates ?? MAX_DECISION_MENU_ITEMS)}
+          </p>
+        )}
+      </div>
       <DecisionPolicyFields t={t} draft={draft} update={update} />
       <DecisionDescriptions t={t} draft={draft} preview={preview} onChange={onChange} />
       <DecisionTestPanel t={t} draft={draft} stepModels={stepModels} />

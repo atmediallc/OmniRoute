@@ -87,6 +87,23 @@ describe("DecisionModelSection", () => {
     });
   });
 
+  it("edits and clears the decision candidate limit without changing the provider pool", () => {
+    const onConfig = vi.fn();
+    render(
+      <Harness
+        initial={{ routerStrategy: "decision", candidatePool: ["openai", "anthropic"] }}
+        onConfig={onConfig}
+      />
+    );
+    const field = screen.getByLabelText("Decision candidate limit (models)");
+    fireEvent.change(field, { target: { value: "6" } });
+    expect(lastDecision(onConfig).maxCandidates).toBe(6);
+    expect(onConfig.mock.calls.at(-1)?.[0].candidatePool).toEqual(["openai", "anthropic"]);
+    expect(comboRuntimeConfigSchema.safeParse(onConfig.mock.calls.at(-1)?.[0]).success).toBe(true);
+    fireEvent.change(field, { target: { value: "auto" } });
+    expect(lastDecision(onConfig).maxCandidates).toBeUndefined();
+  });
+
   it("offers the three deciders and no API-key field", () => {
     render(<Harness initial={{ routerStrategy: "decision" }} onConfig={() => {}} />);
     expect(screen.getByText("Decision router")).toBeTruthy();
