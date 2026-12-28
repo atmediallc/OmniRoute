@@ -148,6 +148,26 @@ function DecisionAnalyticsCard({ metrics }: { metrics: ComboControlCenterMetrics
           <p className="text-sm font-semibold">{label("decisionReasons", "Fallback reasons")}</p>
           {Object.entries(d.fallbackReasons).map(([reason, count]) => <div key={reason} className="flex justify-between gap-2 text-xs text-text-muted"><span>{reason}</span><span>{count}</span></div>)}
         </div>
+        {d.rejectedChoices && (
+          <div>
+            <p className="text-sm font-semibold">{label("decisionRejectedChoices", "Preferred models rejected for low confidence")}</p>
+            {Object.entries(d.rejectedChoices).map(([model, count]) => (
+              <div key={model} className="flex justify-between gap-2 text-xs text-text-muted">
+                <span className="break-all">{model}</span><span>{count}</span>
+              </div>
+            ))}
+          </div>
+        )}
+        {d.phases && (
+          <div>
+            <p className="text-sm font-semibold">{label("decisionTaskPhases", "Inferred task phases")}</p>
+            {Object.entries(d.phases).map(([phase, count]) => (
+              <div key={phase} className="flex justify-between gap-2 text-xs text-text-muted">
+                <span>{phase}</span><span>{count}</span>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
       <Link href="/dashboard/costs" className="mt-3 inline-block text-sm text-primary">{label("decisionCosts", "View recorded costs")}</Link>
     </Card>
