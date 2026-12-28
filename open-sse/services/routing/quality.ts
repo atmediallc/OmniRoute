@@ -176,12 +176,24 @@ export function recordQualityEvent(event: {
  * operational/HTP success. `confidence` should reflect the evaluator's certainty
  * (e.g. number of eval cases backing the score).
  */
+const phaseSemantic = new Map<string, { score: number; confidence: number }>();
+const PHASE_SEMANTIC_CAP = 4096;
+const phaseKey = (provider: string, model: string, phase: string) => JSON.stringify([provider, model, phase]);
+
 export function setSemanticQuality(
   provider: string,
   model: string,
   score: number,
-  confidence: number
+  confidence: number,
+  phase?: string
 ): void {
+  if (phase && ["research", "architecture", "planning", "implementation", "debugging", "testing", "review", "routine", "unknown"].includes(phase)) {
+    const key = phaseKey(provider, model, phase);
+    phaseSemantic.delete(key);
+    phaseSemantic.set(key, { score: Math.max(0, Math.min(1, Number.isFinite(score) ? score : 0.5)), confidence: Math.max(0, Math.min(1, Number.isFinite(confidence) ? confidence : 0)) });
+    if (phaseSemantic.size > PHASE_SEMANTIC_CAP) phaseSemantic.delete(phaseSemantic.keys().next().value!);
+    return;
+  }
   const state = getOrCreate(keyOf(provider || "unknown", model || "unknown"));
   state.semantic = Math.max(0, Math.min(1, Number.isFinite(score) ? score : 0.5));
   state.semanticConfidence = Math.max(0, Math.min(1, Number.isFinite(confidence) ? confidence : 0));
@@ -232,17 +244,18 @@ function confidenceOf(samples: number): number {
  * Operational quality for a (provider, model), confidence-adjusted and blended
  * toward the neutral midpoint. See module docs for the cold-start guarantee.
  */
-export function getProviderQuality(provider: string, model: string): ProviderQuality {
+export function getProviderQuality(provider: string, model: string, phase?: string): ProviderQuality {
   const state = states.get(keyOf(provider, model));
+  const evaluated = phase ? phaseSemantic.get(phaseKey(provider, model, phase)) : undefined;
   const now = Date.now();
   if (!state || state.samples === 0) {
     return {
       provider,
       model,
       operational: NEUTRAL_SCORE,
-      semantic: null,
+      semantic: evaluated?.score ?? state?.semantic ?? null,
       confidence: 0,
-      semanticConfidence: null,
+      semanticConfidence: evaluated?.confidence ?? state?.semanticConfidence ?? null,
       samples: 0,
       anomalies: 0,
       rateLimited: 0,
@@ -260,9 +273,9 @@ export function getProviderQuality(provider: string, model: string): ProviderQua
     provider,
     model,
     operational,
-    semantic: state.semantic,
+    semantic: evaluated?.score ?? state.semantic,
     confidence,
-    semanticConfidence: state.semanticConfidence,
+    semanticConfidence: evaluated?.confidence ?? state.semanticConfidence,
     samples: state.samples,
     anomalies: state.anomalies,
     rateLimited: state.rateLimited,
@@ -319,6 +332,7 @@ export function classifyQuality(q: ProviderQuality): QualityClassification {
 /** Test/ops hook: reset all quality state. */
 export function resetQualityTracker(): void {
   states.clear();
+  phaseSemantic.clear();
 }
 
 export const QUALITY_WELL_KNOWN = {

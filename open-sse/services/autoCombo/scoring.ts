@@ -113,6 +113,9 @@ export interface ProviderCandidate {
   quotaTotal: number;
   circuitBreakerState: "CLOSED" | "HALF_OPEN" | "OPEN";
   costPer1MTokens: number;
+  /** Optional provenance for adaptive routing; legacy scorer keeps neutral imputation. */
+  pricingSource?: "catalog" | "unknown";
+  tokenPricing?: import("../combo/candidateCost.ts").TokenPricing;
   p95LatencyMs: number;
   /** Average time-to-first-token in ms, when stream telemetry is available. */
   avgTtftMs?: number;

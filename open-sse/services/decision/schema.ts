@@ -49,9 +49,16 @@ export const decisionRoutingConfigSchema = z
     contextAware: z.boolean().optional(),
     /** Opt-in local phase-aware decisions and task-only complexity. */
     phaseAware: z.boolean().optional(),
+    /** Native System One: shadow records comparison without changing selection. */
+    decisionMethod: z.enum(["choice", "shadow", "multi"]).optional(),
     includeModelCosts: z.boolean().optional(),
     economyModel: z.string().trim().min(1).max(MAX_DECISION_DESCRIPTION_KEY_CHARS).optional(),
     strategicModel: z.string().trim().min(1).max(MAX_DECISION_DESCRIPTION_KEY_CHARS).optional(),
+    /** Additional reusable specializations; economy/strategic retain their existing fields. */
+    modelRoles: z.record(
+      z.string().trim().min(1).max(MAX_DECISION_DESCRIPTION_KEY_CHARS),
+      z.enum(["advanced", "large-scale", "specialist", "research"])
+    ).refine((roles) => Object.keys(roles).length <= MAX_DECISION_MENU_ITEMS).optional(),
     /** Both required for margin-based acceptance below minConfidence. */
     confidenceFloor: z.number().min(0).max(1).optional(),
     confidenceMargin: z.number().min(0.01).max(1).optional(),

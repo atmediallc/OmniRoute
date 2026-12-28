@@ -22,6 +22,12 @@ export function decisionRejectionReason(
   if (!Number.isFinite(answer.confidence) || answer.confidence < 0 || answer.confidence > 1) {
     return "invalid_response";
   }
+  if (answer.composite?.mode === "multi") {
+    // A composite is derived locally from validated native answers. Its weighted
+    // score is not the confidence of the raw Choice.
+    return answer.composite.selected && Object.hasOwn(options, answer.composite.selected)
+      ? null : "low_confidence";
+  }
   if (minConfidence === undefined || answer.confidence >= minConfidence) return null;
   const floor = adaptive?.confidenceFloor;
   const margin = adaptive?.confidenceMargin;
@@ -112,6 +118,17 @@ export function phaseDecisionInstructions(
   }
   if (config.strategicModel && Object.hasOwn(options, config.strategicModel)) {
     hints.push(`Prefer ${JSON.stringify(config.strategicModel)} for substantial architectural decisions, planning and strategic review, not routine execution.`);
+  }
+  const roleHints = {
+    advanced: "complex engineering, difficult debugging, security and concurrency",
+    "large-scale": "complex coordinated multi-file implementation and migrations",
+    specialist: "specialized work described by its operator description",
+    research: "substantial read-only research and information collection",
+  } as const;
+  for (const [id, role] of Object.entries(config.modelRoles ?? {})) {
+    if (Object.hasOwn(options, id) && Object.hasOwn(roleHints, role)) {
+      hints.push(`${JSON.stringify(id)} specializes in ${roleHints[role]}; select only when relevant.`);
+    }
   }
   return hints.length ? [base ?? DEFAULT_DECISION_INSTRUCTIONS, ...hints].join(" ") : base;
 }

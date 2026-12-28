@@ -3,7 +3,7 @@ import {
   normalizeScoringWeights,
   type ScoringWeights,
 } from "../autoCombo/scoring.ts";
-import { getModePack } from "../autoCombo/modePacks.ts";
+import { resolveModePackWeights } from "../autoCombo/modePacks.ts";
 import { resolveNadirRoutingConfig } from "../autoCombo/nadirStrategy.ts";
 import { resolveDecisionRoutingConfig } from "../decision/schema.ts";
 import { isRecord } from "./comboData.ts";
@@ -46,7 +46,7 @@ export function parseAutoConfig(combo: ComboLike, eligibleTargets: ResolvedCombo
   const configuredWeights =
     autoConfigSource.weights && typeof autoConfigSource.weights === "object"
       ? (autoConfigSource.weights as ScoringWeights)
-      : DEFAULT_WEIGHTS;
+      : undefined;
   const explorationRate = Number.isFinite(Number(autoConfigSource.explorationRate))
     ? Number(autoConfigSource.explorationRate)
     : 0.05;
@@ -62,7 +62,7 @@ export function parseAutoConfig(combo: ComboLike, eligibleTargets: ResolvedCombo
   const modePack =
     typeof autoConfigSource.modePack === "string" ? autoConfigSource.modePack : undefined;
   const weights = normalizeScoringWeights(
-    modePack ? getModePack(modePack) || configuredWeights : configuredWeights
+    resolveModePackWeights(modePack, configuredWeights) ?? DEFAULT_WEIGHTS
   );
   const resetWindowConfig = resolveAutoResetWindowConfig(autoConfigSource);
   const slaPolicy = resolveSlaRoutingPolicy(autoConfigSource);

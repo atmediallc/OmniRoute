@@ -44,6 +44,11 @@ import type {
   DecisionChoiceSuccess,
 } from "../decision/types.ts";
 import type { ProviderCandidate } from "./scoring.ts";
+import { normalizeScoringWeights } from "./scoring.ts";
+import { isAdaptiveCodingPack } from "./modePacks.ts";
+import { adaptiveDecisionHint, adaptiveFallbackPool, buildAdaptiveSignals, classifyTaskRisk, type TaskRisk } from "../decision/adaptiveRouting.ts";
+import { assessedMenu, composeJevDecision, decisionMethod, effectiveChoice } from "../decision/compositeRouting.ts";
+import { MAX_ASSESSED_MODELS } from "../decision/jevAssessment.ts";
 import type { RouterStrategy, RoutingContext, RoutingDecision } from "./routerStrategy.ts";
 
 export const DECISION_ROUTER_FLAG = "COMBO_DECISION_ROUTER_ENABLED";
@@ -54,6 +59,8 @@ const TASK_RECOVERY_TTL_MS = 120_000;
 const TASK_RECOVERY_FAILURE_THRESHOLD = 2;
 type ChosenModel = Pick<DecisionChoiceSuccess, "choice" | "confidence" | "backendModel"> & {
   probabilities?: Record<string, number>;
+  composite?: DecisionChoiceSuccess["composite"];
+  rawChoice?: string;
 };
 type CachedTaskDecision = {
   chosen: ChosenModel;
@@ -78,6 +85,10 @@ type Prepared =
       turn: DecisionUserTurn;
       menuSize: number;
       phase?: TaskPhaseSignal;
+      adaptiveRisk?: TaskRisk;
+      adaptiveWeights?: RoutingContext["weights"];
+      signals?: ReturnType<typeof buildAdaptiveSignals>;
+      evidenceSignature?: string;
     };
 
 /**
@@ -139,7 +150,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
     if ("skip" in prepared) {
       return this.fallbackDecision(candidates, context, prepared.skip, prepared.kind);
     }
-    const { config, decision, options, turn, menuSize, phase } = prepared;
+    const { config, decision, options, turn, menuSize, phase, adaptiveRisk } = prepared;
     const kind = config.decider;
     const metricName = decision.comboName;
     if (phase) recordDecisionMetric(metricName, { kind: "phase", phase: phase.phase });
@@ -158,7 +169,12 @@ export class DecisionStrategyImpl implements RouterStrategy {
       chosen = cached.chosen;
       recordDecisionMetric(metricName, { kind: "reused" });
     } else {
-      const instructions = phaseDecisionInstructions(config, context, phase?.phase, options);
+      const method = decisionMethod(config);
+      const signals = prepared.signals ?? [];
+      const baseInstructions = phaseDecisionInstructions(config, context, phase?.phase, options);
+      const instructions = adaptiveRisk
+        ? [baseInstructions, adaptiveDecisionHint(signals, options, adaptiveRisk, context)].filter(Boolean).join(" ")
+        : baseInstructions;
       const execute = async (signal: AbortSignal | null | undefined) => {
         // The producer owns the generation and cache write, not each waiter.
         // This prevents older results or cancelled callers from overwriting
@@ -169,12 +185,16 @@ export class DecisionStrategyImpl implements RouterStrategy {
           const previous = this.taskDecisions.get(taskKey);
           if (previous) this.taskDecisions.set(taskKey, { ...previous, expiresAt: 0 });
         }
-        const result = await this.createDecider(config, decision)({
+        const rawResult = await this.createDecider(config, decision)({
           state: turn.state,
           options,
           instructions,
+          ...(method !== "choice" && menuSize <= MAX_ASSESSED_MODELS ? { assessment: { phase: phase?.phase, structured: method === "multi", ...(config.contextAware ? { estimatedInputTokens: context.estimatedInputTokens, requestHasTools: context.requestHasTools } : {}) } } : {}),
           signal,
         });
+        const result = composeJevDecision(rawResult, options, config, signals, context.weights, classifyTaskRisk(turn.state, phase?.phase), turn.continuation && phase && phase.boundary !== turn.index ? phase.phase : undefined);
+        if (result.ok && result.usage) recordDecisionMetric(metricName, { kind: "usage", ...result.usage });
+        if (result.ok && result.composite) recordDecisionMetric(metricName, { kind: "comparison", outcome: !result.composite.selected ? "abstain" : result.composite.selected === result.choice ? "agree" : "differ" });
         if (result.ok && !decisionRejectionReason(result, options, config.minConfidence, config)) {
           // Give each actual producer a distinct result identity, even if a
           // test or an injected decider returns a shared object.
@@ -216,17 +236,23 @@ export class DecisionStrategyImpl implements RouterStrategy {
           const preferred = config.economyModel && candidates.some(
             (item) => item.model === config.economyModel && !decisionOnly.has(item.model) && item.circuitBreakerState !== "OPEN"
           );
-          const fallbackPool = preferred || !ordinaryShortlist.length ? candidates : ordinaryShortlist;
-          const picked = this.fallbackDecision(fallbackPool, context, rejected, kind);
-          recordDecisionMetric(metricName, { kind: "rejectedChoice", model: answer.choice });
+          const fallbackPool = adaptiveRisk || preferred || !ordinaryShortlist.length ? candidates : ordinaryShortlist;
           const distribution = validatedDecisionProbabilities(answer, options);
-          const diagnostics = config.phaseAware
-            ? `; phase=${phase?.phase ?? "unknown"}; preferred=${JSON.stringify(answer.choice)}; probabilities=${JSON.stringify(distribution ?? {})}`
-            : "";
-          return {
-            ...picked,
-            reason: `${picked.reason}; confidence=${formatScore(answer.confidence)}; minimum=${config.minConfidence}; shortlist=${new Set(shortlist.map((item) => item.model)).size}/${menuSize}${diagnostics}`,
-          };
+          const detail = `confidence=${formatScore(answer.confidence)}; minimum=${config.minConfidence}; shortlist=${new Set(shortlist.map((item) => item.model)).size}/${menuSize}${
+            config.phaseAware
+              ? `; phase=${phase?.phase ?? "unknown"}; preferred=${JSON.stringify(answer.choice)}; probabilities=${JSON.stringify(distribution ?? {})}`
+              : ""
+          }`;
+          const picked = this.fallbackDecision(
+            fallbackPool,
+            context,
+            rejected,
+            kind,
+            answer.composite?.mode === "multi" ? answer.composite.risk : undefined,
+            detail
+          );
+          recordDecisionMetric(metricName, { kind: "rejectedChoice", model: answer.choice });
+          return picked;
         }
         return this.fallbackDecision(candidates, context, rejected, kind);
       }
@@ -247,6 +273,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
     const matching = recovering
       ? recoveryCandidates
       : candidates.filter((item) => item.model === chosen.choice);
+    if (!matching.length) return this.fallbackDecision(candidates, context, "out_of_menu", kind);
     const picked = this.fallback.select(matching, context);
     recordDecisionMetric(metricName, { kind: "accepted", model: chosen.choice, confidence: chosen.confidence });
     if (recovering) recordDecisionMetric(metricName, { kind: "recovery" });
@@ -286,7 +313,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
     return {
       ...picked,
       strategy: this.name,
-      preserveDecisionOrder: config.preserveDecisionOrder === true || decisionOnly.size > 0,
+      preserveDecisionOrder: decisionMethod(config) === "multi" || config.preserveDecisionOrder === true || decisionOnly.size > 0,
       acceptedDecisionModel: recovering ? undefined : chosen.choice,
       ranking: config.semanticFailover && chosen.probabilities
         ? buildSemanticRanking(candidates, chosen.probabilities)
@@ -295,7 +322,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
       candidatesConsidered: candidates.length,
       reason: `decision(${kind}): selected ${chosen.choice} from ${menuSize}; confidence ${formatScore(
         chosen.confidence
-      )}${model}${reused ? "; task decision reused" : joined ? "; task decision coalesced" : ""}${recovering ? `; task recovery affinity ${picked.provider}/${picked.model}` : ""}${phase ? `; phase=${phase.phase}; probabilities=${JSON.stringify(chosen.probabilities ?? {})}` : ""} (${picked.reason})`,
+      )}${model}${reused ? "; task decision reused" : joined ? "; task decision coalesced" : ""}${recovering ? `; task recovery affinity ${picked.provider}/${picked.model}` : ""}${phase ? `; phase=${phase.phase}; probabilities=${JSON.stringify(chosen.probabilities ?? {})}` : ""}${chosen.composite ? `; composite=${chosen.composite.mode}; rawChoice=${JSON.stringify(chosen.rawChoice)}; weighted=${JSON.stringify(chosen.composite.selected ?? null)}; risk=${chosen.composite.risk}` : ""} (${picked.reason})`,
     };
   }
 
@@ -305,9 +332,11 @@ export class DecisionStrategyImpl implements RouterStrategy {
     options: Record<string, string>
   ): ChosenModel {
     return {
-      choice: answer.choice,
+      choice: effectiveChoice(answer),
       confidence: answer.confidence,
       backendModel: answer.backendModel,
+      composite: answer.composite,
+      rawChoice: answer.choice,
       probabilities: config.semanticFailover || config.phaseAware
         ? validatedDecisionProbabilities(answer, options)
         : undefined,
@@ -323,16 +352,29 @@ export class DecisionStrategyImpl implements RouterStrategy {
     const resolved = decision?.config;
     if (!decision || !resolved?.valid) return { skip: "not_configured" };
     const { config } = resolved;
-    const menu = buildDecisionMenu(candidates, config.maxCandidates);
-    if (menu.length < 2) return { skip: "single_option", kind: config.decider };
+    const method = decisionMethod(config);
     const turn = extractDecisionUserTurn(
       decision.body ?? { messages: context.messages },
       (text) => opaqueTokenFingerprint(text, { key: this.taskKeySecret })
     );
     if (!turn) return { skip: "no_user_text", kind: config.decider };
-    const options = describeDecisionMenu(menu, candidates, config.descriptions, config.includeModelCosts);
-    const phase = config.phaseAware ? analyzeTaskPhase(decision.body ?? { messages: context.messages }, turn) : undefined;
-    return { config, decision, options, turn, menuSize: menu.length, phase };
+    const adaptive = isAdaptiveCodingPack(context.modePack);
+    // Shadow evaluates the comparison only: it must not change instructions or
+    // fallback policy as if this were an adaptive or weighted decision.
+    const adaptivePolicy = adaptive || method === "multi";
+    const effectiveConfig = adaptivePolicy && config.phaseAware === undefined ? { ...config, phaseAware: true } : config;
+    const phase = effectiveConfig.phaseAware ? analyzeTaskPhase(decision.body ?? { messages: context.messages }, turn) : undefined;
+    const signals = adaptive || method !== "choice"
+      ? buildAdaptiveSignals(candidates, context, undefined, Date.now(), phase?.phase)
+      : [];
+    const menu = method === "multi" ? assessedMenu(signals, config) : buildDecisionMenu(candidates, config.maxCandidates);
+    if (menu.length < 2) return { skip: "single_option", kind: config.decider };
+    const options = describeDecisionMenu(menu, candidates, config.descriptions, config.includeModelCosts ?? adaptive);
+    // Coarse buckets avoid invalidating on every minor metric fluctuation.
+    const evidenceSignature = adaptive || method !== "choice" ? JSON.stringify(signals.filter(s=>menu.includes(s.candidate.model)).map(s=>[s.candidate.model, Math.round((s.semantic??0.5)*10), Math.round((s.operational??0.5)*10), Math.round(s.score*10)]).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)))) : undefined;
+    return { config: effectiveConfig, decision, options, turn, menuSize: menu.length, phase, evidenceSignature, signals,
+      ...(adaptivePolicy ? { adaptiveRisk: classifyTaskRisk(turn.state, phase?.phase) } : {}),
+      ...(adaptive || method !== "choice" ? { adaptiveWeights: normalizeScoringWeights(context.weights) } : {}) };
   }
 
   /**
@@ -368,6 +410,9 @@ export class DecisionStrategyImpl implements RouterStrategy {
         turn.fullStateDigest ?? null,
         turn.state,
         prepared.phase ?? null,
+        ...(prepared.evidenceSignature ? [prepared.evidenceSignature] : []),
+        ...(prepared.adaptiveRisk ? [prepared.adaptiveRisk] : []),
+        ...(prepared.adaptiveWeights ? [prepared.adaptiveWeights] : []),
       ]),
       { key: this.taskKeySecret }
     );
@@ -377,16 +422,30 @@ export class DecisionStrategyImpl implements RouterStrategy {
     pool: ProviderCandidate[],
     context: RoutingContext,
     reason: string,
-    kind?: string
+    kind?: string,
+    semanticRisk?: TaskRisk,
+    detail?: string
   ): RoutingDecision {
     recordDecisionMetric(context.decision?.comboName, { kind: "fallback", reason });
     const candidates = ordinaryDecisionCandidates(pool, getDecisionOnlyModels(context.decision?.config));
     if (!candidates.length) throw new Error("[decision] No ordinary fallback candidates; decision-only models require an accepted decision");
     const resolved = context.decision?.config;
-    const economy = reason !== "disabled" && resolved?.valid ? resolved.config.economyModel : undefined;
-    const preferred = economy ? candidates.filter((item) => item.model === economy && item.circuitBreakerState !== "OPEN") : [];
+    const adaptive = reason !== "disabled" && this.isEnabled() && resolved?.valid && (isAdaptiveCodingPack(context.modePack) || decisionMethod(resolved.config) === "multi");
+    let risk: TaskRisk | undefined;
+    let preferred: ProviderCandidate[] = [];
+    if (adaptive && resolved?.valid) {
+      const body = context.decision?.body ?? { messages: context.messages };
+      const turn = extractDecisionUserTurn(body);
+      const phase = (resolved.config.phaseAware ?? true) && turn ? analyzeTaskPhase(body, turn).phase : undefined;
+      // Abstention must not erase independently detected elevated risk.
+      risk = semanticRisk === "elevated" ? "elevated" : classifyTaskRisk(turn?.state ?? "", phase);
+      preferred = adaptiveFallbackPool(buildAdaptiveSignals(candidates, context, undefined, Date.now(), phase), resolved.config, risk, phase);
+    } else {
+      const economy = reason !== "disabled" && resolved?.valid ? resolved.config.economyModel : undefined;
+      preferred = economy ? candidates.filter((item) => item.model === economy && item.circuitBreakerState !== "OPEN") : [];
+    }
     const decision = this.fallback.select(preferred.length ? preferred : candidates, context);
     const label = kind ? `decision(${kind})` : "decision";
-    return { ...decision, ...(preferred.length ? { preserveDecisionOrder: true } : {}), reason: `${label}: fallback (${reason}); ${decision.reason}` };
+    return { ...decision, ...(preferred.length ? { preserveDecisionOrder: true } : {}), reason: `${label}: fallback (${reason}); ${detail ? `${detail}; ` : ""}${risk ? `quality-cost risk=${risk}; ` : ""}${decision.reason}` };
   }
 }
