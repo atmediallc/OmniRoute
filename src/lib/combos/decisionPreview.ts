@@ -145,7 +145,7 @@ export async function buildDecisionPreview(
   if (simulation) {
     simulation.fallbackOrder = [...new Set(candidates.filter((candidate) => !restricted.has(candidate.model)).map((candidate) => candidate.modelStr))];
   }
-  const menu = buildDecisionMenu(candidates);
+  const menu = buildDecisionMenu(candidates, input.decision?.maxCandidates);
   const generated = describeDecisionMenu(menu, candidates, undefined);
   const prompt = input.prompt?.trim();
   const base = { menu, generated, ...(simulation ? { simulation } : {}) };

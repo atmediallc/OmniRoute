@@ -322,3 +322,12 @@ test("truncated human instructions have distinct full-state digests, never tool 
 test("a genuine textless messages boundary never resurrects an input task", () => {
   assert.equal(extractDecisionUserTurn({ messages: [{ role: "user", content: [] }], input: "old task" }), null);
 });
+
+
+test("decision candidate limit counts unique models, not accounts, and preserves order", () => {
+  const candidates = [{ model: "a" }, { model: "a" }, { model: "b" }, { model: "c" }];
+  assert.deepEqual(buildDecisionMenu(candidates, 2), ["a", "b"]);
+  assert.deepEqual(buildDecisionMenu(candidates, 3), ["a", "b", "c"]);
+  assert.deepEqual(buildDecisionMenu(candidates, 50), ["a", "b", "c"]);
+  assert.deepEqual(buildDecisionMenu(candidates), ["a", "b", "c"]);
+});

@@ -119,3 +119,14 @@ test("optional agentic settings round-trip and reject invalid values", () => {
     assert.equal(decisionRoutingConfigSchema.safeParse({ decider: "systemone", ...extra }).success, false);
   }
 });
+
+
+test("decision candidate limit is optional and bounded from 2 to 50", () => {
+  const decision = { decider: "systemone", maxCandidates: 6 };
+  assert.deepEqual(createComboSchema.parse({ ...base, config: { decision } }).config?.decision, decision);
+  for (const maxCandidates of [0, 1, 2.5, 51, "6", null]) {
+    assert.equal(decisionRoutingConfigSchema.safeParse({ decider: "systemone", maxCandidates }).success, false);
+  }
+  assert.equal(decisionRoutingConfigSchema.safeParse({ decider: "systemone", maxCandidates: 2 }).success, true);
+  assert.equal(decisionRoutingConfigSchema.safeParse({ decider: "systemone", maxCandidates: 50 }).success, true);
+});

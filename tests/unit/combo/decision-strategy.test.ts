@@ -644,3 +644,22 @@ test("a late older classification cannot overwrite a newer generation", async ()
   assert.equal(result.model, "cheap");
   assert.match(result.reason, /task decision reused/);
 });
+
+
+test("decision menu cap excludes extra model IDs from Jev but not ordinary Rules fallback", async () => {
+  const expanded = [...pool, { ...pool[0], model: "extra", connectionId: "extra-1" }];
+  const spy = spyDecider(picked("extra"));
+  const strategy = new DecisionStrategyImpl({
+    fallback: rules,
+    isEnabled: () => true,
+    createDecider: spy.createDecider,
+  });
+  const result = await strategy.selectAsync(
+    expanded,
+    context({ decider: "systemone", maxCandidates: 2 })
+  );
+  assert.deepEqual(Object.keys(spy.requests[0].options), ["cheap", "capable"]);
+  assert.match(result.reason, /fallback \(out_of_menu\)/);
+  assert.equal(result.acceptedDecisionModel, undefined);
+  assert.equal(result.model, "extra");
+});

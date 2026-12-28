@@ -41,6 +41,8 @@ export const decisionRoutingConfigSchema = z
       .max(MAX_DECISION_TIMEOUT_MS)
       .optional(),
     minConfidence: z.coerce.number().min(0).max(1).optional(),
+    /** Limits unique model IDs sent to the decider, not accounts or execution fallbacks. */
+    maxCandidates: z.number().int().min(2).max(MAX_DECISION_MENU_ITEMS).optional(),
     semanticFailover: z.boolean().optional(),
     preserveDecisionOrder: z.boolean().optional(),
     taskCacheMinutes: z.number().int().min(0).max(60).optional(),

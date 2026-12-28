@@ -25,6 +25,7 @@ export interface DecisionDraft {
   wire?: DecisionWireOption;
   timeoutMs?: number;
   minConfidence?: number;
+  maxCandidates?: number;
   semanticFailover?: boolean;
   preserveDecisionOrder?: boolean;
   taskCacheMinutes?: number;
@@ -72,6 +73,7 @@ export function readDecisionDraft(config: unknown): DecisionDraft {
     wire,
     timeoutMs: finite(raw.timeoutMs),
     minConfidence: finite(raw.minConfidence),
+    maxCandidates: finite(raw.maxCandidates),
     semanticFailover: typeof raw.semanticFailover === "boolean" ? raw.semanticFailover : undefined,
     preserveDecisionOrder:
       typeof raw.preserveDecisionOrder === "boolean" ? raw.preserveDecisionOrder : undefined,
@@ -109,6 +111,9 @@ export function patchDecisionDraft(
   }
   if (typeof next.minConfidence === "number" && Number.isFinite(next.minConfidence)) {
     cleaned.minConfidence = next.minConfidence;
+  }
+  if (typeof next.maxCandidates === "number" && Number.isInteger(next.maxCandidates)) {
+    cleaned.maxCandidates = next.maxCandidates;
   }
   for (const key of ["semanticFailover", "preserveDecisionOrder", "contextAware"] as const) {
     if (typeof next[key] === "boolean") cleaned[key] = next[key];
