@@ -3,7 +3,7 @@
  * no account identity or request content sent in the hints, no budget overrides.
  * Observed operational quality is never promoted to semantic task success.
  */
-import { scorePool, normalizeScoringWeights, type ProviderCandidate, type ScoringFactors } from "../autoCombo/scoring.ts";
+import { scorePool, calculateScore, normalizeScoringWeights, type ProviderCandidate, type ScoringFactors } from "../autoCombo/scoring.ts";
 import { estimateCatalogRequestCost } from "../combo/candidateCost.ts";
 import { getTaskFitness } from "../autoCombo/taskFitness.ts";
 import type { RoutingContext } from "../autoCombo/routerStrategy.ts";
@@ -62,6 +62,35 @@ export function estimateObservedCost(
   return finitePositive(usd) ? { usd, samples: costs.length } : undefined;
 }
 
+/** Comparable account history estimates output length; no tool content is read. */
+function estimateRequestCost(
+  candidate: ProviderCandidate,
+  tokens: number | undefined,
+  events: readonly RoutingEvent[],
+  now: number,
+  observedCost: ObservedCost | undefined
+): AdaptiveSignals["estimatedCost"] {
+  if (!finitePositive(tokens)) return undefined;
+  const outputHistory = candidate.connectionId ? events
+    .filter(event =>
+      event.provider === candidate.provider && event.model === candidate.model &&
+      event.connectionId === candidate.connectionId && event.ts <= now &&
+      event.ts >= now - 30 * 60_000 && event.outcome === "success" &&
+      event.finishReason !== "length" && event.retries === 0 && !event.fallbackUsed &&
+      finitePositive(event.outputTokens) && finitePositive(event.inputTokens) &&
+      event.inputTokens >= tokens / 2 && event.inputTokens <= tokens * 2
+    )
+    .slice(0, 30).map(event => event.outputTokens!).sort((a, b) => a - b) : [];
+  const outputEstimate = outputHistory.length >= 5
+    ? outputHistory[Math.floor(outputHistory.length / 2)]
+    : Math.min(4096, Math.max(256, Math.ceil(tokens * 0.05)));
+  const catalogCost = estimateCatalogRequestCost(candidate.tokenPricing, tokens, outputEstimate);
+  if (observedCost && ((candidate.cacheAffinity ?? 0) >= 0.5 || catalogCost === undefined)) {
+    return { usd: observedCost.usd, source: "observed" };
+  }
+  return catalogCost === undefined ? undefined : { usd: catalogCost, source: "catalog" };
+}
+
 export interface AdaptiveSignals {
   candidate: ProviderCandidate;
   semantic?: number;
@@ -92,10 +121,7 @@ export function buildAdaptiveSignals(
     const confidence = hasSemantic ? quality.semanticConfidence! : undefined;
     const observedCost = estimateObservedCost(candidate, context.estimatedInputTokens, events, now);
     const tokens = context.estimatedInputTokens;
-    const outputHistory = events.filter(event => event.provider===candidate.provider && event.model===candidate.model && event.connectionId===candidate.connectionId && event.ts<=now && event.ts>=now-30*60_000 && event.outcome==="success" && event.finishReason!=="length" && finitePositive(event.outputTokens) && finitePositive(event.inputTokens) && finitePositive(tokens) && event.inputTokens>=tokens/2 && event.inputTokens<=tokens*2).slice(0,30).map(event=>event.outputTokens!).sort((a,b)=>a-b);
-    const outputEstimate = outputHistory.length>=5 ? outputHistory[Math.floor(outputHistory.length/2)] : Math.min(4096,Math.max(256,Math.ceil((tokens??0)*0.05)));
-    const catalogCost = estimateCatalogRequestCost(candidate.tokenPricing,tokens??0,outputEstimate);
-    const estimatedCost = observedCost && (candidate.cacheAffinity??0)>=0.5 ? {usd:observedCost.usd,source:"observed" as const} : catalogCost!==undefined ? {usd:catalogCost,source:"catalog" as const} : observedCost && catalogCost===undefined && candidate.pricingSource!=="unknown" ? {usd:observedCost.usd,source:"observed" as const} : undefined;
+    const estimatedCost = estimateRequestCost(candidate, tokens, events, now, observedCost);
     return {
       candidate,
       semantic,
@@ -108,7 +134,7 @@ export function buildAdaptiveSignals(
   // Known estimates share USD/request units; unknown estimates receive only a
   // neutral local score, never a fabricated quote. Budget gates stay unchanged.
   const known = values.flatMap(value=>value.estimatedCost ? [value.estimatedCost.usd] : []).sort((a,b)=>a-b);
-  const neutral = known.length ? known[Math.floor(known.length/2)] : undefined;
+  const neutral = known.length ? known[Math.floor(known.length / 2)] : undefined;
   const useEstimates = neutral !== undefined && finitePositive(context.estimatedInputTokens);
   const projected = values.map((value) => ({
     ...value.candidate,
@@ -118,10 +144,17 @@ export function buildAdaptiveSignals(
   const weights = normalizeScoringWeights(context.weights);
   const scored = scorePool(projected, context.taskType, weights, getTaskFitness, context.manifestHint);
   const scores = new Map(scored.map((entry) => [JSON.stringify([entry.provider, entry.model, entry.connectionId]), entry]));
-  return values.map((value) => ({
-    ...value, score: scores.get(JSON.stringify([value.candidate.provider, value.candidate.model, value.candidate.connectionId]))?.score ?? 0,
-    factors: scores.get(JSON.stringify([value.candidate.provider, value.candidate.model, value.candidate.connectionId]))?.factors,
-  })).sort((a, b) => b.score - a.score);
+  return values.map(value => {
+    const { provider, model, connectionId, pricingSource } = value.candidate;
+    const entry = scores.get(JSON.stringify([provider, model, connectionId]));
+    if (!entry) return { ...value, score: 0 };
+    // The original cost factor is scaled by pool maximum, not median rank.
+    // Explicitly make unknown estimates neutral rather than treating imputed
+    // median costs as measured or assuming a missing price is free.
+    const unknown = useEstimates ? !value.estimatedCost : pricingSource === "unknown";
+    const factors = unknown ? { ...entry.factors, costInv: 0.5 } : entry.factors;
+    return { ...value, factors, score: calculateScore(factors, weights) };
+  }).sort((a, b) => b.score - a.score);
 }
 
 const rounded = (value: number) => Number(value.toFixed(3));

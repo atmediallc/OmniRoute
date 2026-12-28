@@ -33,36 +33,65 @@ export interface CostKey {
 export const costKey = (provider: string, model: string): string => `${provider}/${model}`;
 
 function rate(value: unknown): number | undefined {
-  if (value === null || value === undefined || value === "" || typeof value === "boolean") return undefined;
+  if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return undefined;
   const n = Number(value);
   return Number.isFinite(n) && n >= 0 ? n : undefined;
 }
 function parsePricing(pricing: Awaited<ReturnType<PricingLookup>>): TokenPricing | undefined {
   const input = rate(pricing?.input);
   if (input === undefined) return undefined;
-  return { input, output: rate(pricing?.output), cached: rate(pricing?.cached), reasoning: rate(pricing?.reasoning) };
+  return {
+    input,
+    output: rate(pricing?.output),
+    cached: rate(pricing?.cached),
+    reasoning: rate(pricing?.reasoning),
+  };
 }
 function blend(pricing: TokenPricing): number {
-  return pricing.output === undefined ? pricing.input : pricing.input * (1 - OUTPUT_TOKEN_RATIO) + pricing.output * OUTPUT_TOKEN_RATIO;
+  return pricing.output === undefined
+    ? pricing.input
+    : pricing.input * (1 - OUTPUT_TOKEN_RATIO) + pricing.output * OUTPUT_TOKEN_RATIO;
 }
-export async function lookupCandidatePricing(provider: string, model: string, getPricing: PricingLookup): Promise<TokenPricing | undefined> {
+export async function lookupCandidatePricing(
+  provider: string,
+  model: string,
+  getPricing: PricingLookup
+): Promise<TokenPricing | undefined> {
   try {
     const exact = parsePricing(await getPricing(provider, model));
     if (exact) return exact;
     const bare = model.includes("/") ? model.split("/").pop() || model : model;
     return bare !== model ? parsePricing(await getPricing(provider, bare)) : undefined;
-  } catch { return undefined; }
+  } catch {
+    return undefined;
+  }
 }
-export async function lookupBlendedCandidateCost(provider: string, model: string, getPricing: PricingLookup): Promise<number | null> {
+export async function lookupBlendedCandidateCost(
+  provider: string,
+  model: string,
+  getPricing: PricingLookup
+): Promise<number | null> {
   const pricing = await lookupCandidatePricing(provider, model, getPricing);
   return pricing ? blend(pricing) : null;
 }
 
 /** Estimate an uncached request without inventing a cache hit or output rate. */
-export function estimateCatalogRequestCost(pricing: TokenPricing | undefined, inputTokens: number, outputTokens: number): number | undefined {
-  if (!pricing || pricing.output === undefined || !Number.isFinite(inputTokens) || inputTokens <= 0 || !Number.isFinite(outputTokens) || outputTokens < 0) return undefined;
+export function estimateCatalogRequestCost(
+  pricing: TokenPricing | undefined,
+  inputTokens: number,
+  outputTokens: number
+): number | undefined {
+  if (
+    !pricing || pricing.output === undefined ||
+    !Number.isFinite(inputTokens) || inputTokens <= 0 ||
+    !Number.isFinite(outputTokens) || outputTokens < 0
+  ) return undefined;
+  const input = rate(pricing.input);
+  const output = rate(pricing.output);
+  if (input === undefined || output === undefined) return undefined;
   // Conservative treatment of unknown reasoning breakdown.
-  return (inputTokens * pricing.input + outputTokens * Math.max(pricing.output, pricing.reasoning ?? pricing.output)) / 1_000_000;
+  const usd = (inputTokens * input + outputTokens * Math.max(output, rate(pricing.reasoning) ?? output)) / 1_000_000;
+  return Number.isFinite(usd) ? usd : undefined;
 }
 
 function median(values: number[]): number {

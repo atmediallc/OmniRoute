@@ -260,8 +260,8 @@ export async function buildDecisionPreview(
     };
   }
   const rejected = decisionRejectionReason(result, decisionOptions, config.minConfidence, config);
-  const selected = effectiveChoice(result);
-  if (simulation && !rejected) {
+  const selected = rejected && result.composite?.mode === "multi" ? undefined : effectiveChoice(result);
+  if (simulation && !rejected && selected) {
     const probabilities = config.semanticFailover ? validatedDecisionProbabilities(result, decisionOptions) : undefined;
     const ranked = orderByStrategyRanking(candidates, probabilities ? buildSemanticRanking(candidates, probabilities) : undefined);
     // Preserve the accepted model as the head. Other protected IDs never enter the tail.
@@ -275,7 +275,7 @@ export async function buildDecisionPreview(
     test: {
       status: rejected === "low_confidence" ? "fallback" : rejected ? "failed" : "selected",
       ...(rejected ? { reason: rejected } : {}),
-      choice: selected,
+      ...(selected ? { choice: selected } : {}),
       rawChoice: result.choice,
       composite: result.composite,
       assessment: result.assessment,

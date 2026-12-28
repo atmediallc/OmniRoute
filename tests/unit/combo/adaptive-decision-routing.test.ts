@@ -43,3 +43,10 @@ test("external hints expose no connection identities and honor operator weights"
   assert.match(hint, /semantic quality unknown/);
   assert.doesNotMatch(hint, /private-account|architect/);
 });
+
+test("fallback helper independently excludes decision-only models and prefers acceptable semantic evidence", () => {
+  const protectedConfig = { ...config, decisionOnlyModels: ["architect"] };
+  const poor = signals.map(s => s.candidate.model === "advanced" ? { ...s, semantic: 0.1, semanticConfidence: 0.9 } : s);
+  assert.equal(adaptiveFallbackPool(poor, protectedConfig, "elevated", "architecture")[0].model, "cheap");
+  assert.equal(adaptiveFallbackPool(poor.filter(s => s.candidate.model === "architect"), protectedConfig, "elevated").length, 0);
+});

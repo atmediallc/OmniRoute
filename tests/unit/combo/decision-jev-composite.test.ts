@@ -108,10 +108,26 @@ test("shortlist respects eligible role diversity and excludes open circuits", ()
 });
 
 test("unknown catalog prices are not reported as free or known", async () => {
-  const profiles = new Map();
+  const profiles = new Map<string, import("../../../open-sse/services/combo/candidateCost.ts").TokenPricing>();
   const costs = await resolvePoolCosts([{provider:"p",model:"cheap"},{provider:"p",model:"unknown"}], async (_p,m) => m==="cheap"?{input:1,output:4,cached:0.2}:null, profiles);
-  assert.equal(profiles.has("unknown"), false);
-  assert.equal(costs.get("unknown"), costs.get("cheap"));
-  assert.equal(estimateCatalogRequestCost(profiles.get("unknown"),1000,100), undefined);
-  assert.equal(estimateCatalogRequestCost(profiles.get("cheap"),1000,100), 0.0014);
+  assert.equal(profiles.has("p/unknown"), false);
+  assert.equal(profiles.has("p/cheap"), true);
+  assert.equal(costs.get("p/unknown"), costs.get("p/cheap"));
+  assert.equal(estimateCatalogRequestCost(profiles.get("p/unknown"),1000,100), undefined);
+  assert.equal(estimateCatalogRequestCost(profiles.get("p/cheap"), 1000, 100), 0.0014);
+});
+
+test("negative verified quality cannot be overwritten by optimistic model adequacy", () => {
+  const result = composeJevDecision(answer(), menu, config, [
+    { ...signals[0], semantic: 0.1, semanticConfidence: 0.9 }, signals[1],
+  ], weights("costInv"), "routine");
+  assert.ok(result.ok);
+  if (result.ok) assert.equal(result.composite?.selected, "strong");
+});
+test("invalid numeric price shapes are not treated as zero", async () => {
+  for (const input of [[], {}, " ", true, null]) {
+    const profiles = new Map();
+    await resolvePoolCosts([{ provider: "p", model: "m" }], async () => ({ input, output: 1 }), profiles);
+    assert.equal(profiles.size, 0);
+  }
 });
