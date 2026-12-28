@@ -209,7 +209,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
     // not by speculative losers, a preview or a decider response. Keep the semantic
     // choice unchanged and bound recovery to this exact authenticated task/menu.
     const recordTaskRecovery: RoutingDecision["recordTaskRecovery"] =
-      taskKey && entry && !recovering
+      taskKey && entry && entry.chosen === chosen && !recovering
         ? (winner, failures) => {
             if (
               failures < TASK_RECOVERY_FAILURE_THRESHOLD ||
