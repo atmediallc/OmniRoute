@@ -1,1 +1,0 @@
-- **fix(build):** Compile the standalone compression worker's ESM graph with the CommonJS `module` global defined away, mirroring the existing Bun-compatible reset-password bundle. Add a Bun subprocess integration check against the real colocated compression artifact.

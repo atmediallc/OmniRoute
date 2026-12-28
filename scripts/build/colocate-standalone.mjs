@@ -211,13 +211,6 @@ function main() {
         "--platform=node",
         "--packages=external",
         "--format=esm",
-        // The compression graph imports SQLite driver detection which references
-        // the CommonJS module global. Bun treats that mixed ESM/CJS bundle as
-        // CommonJS and rejects imports. It is absent in this ESM worker, just
-        // as in assembleStandalone's reset-password bundle.
-        ...(relativePath === "open-sse/services/compression/compressionWorker.js"
-          ? ["--define:module=undefined"]
-          : []),
         `--outfile=${dest}`,
       ],
       { stdio: "inherit" }

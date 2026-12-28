@@ -26,6 +26,11 @@ import type {
 
 export type ExecuteTargetResult = { ok: boolean; response?: Response } | null;
 
+export type TaskRecoveryFeedback = (
+  winner: ResolvedComboTarget,
+  failures: readonly ComboErrorEntry[]
+) => void;
+
 export type AttemptLoopState = {
   orderedTargets: ResolvedComboTarget[];
   /** Occupied queue-declaring accounts skipped this pass, by execution key, with their cap. */
@@ -89,6 +94,7 @@ export type AttemptLoopState = {
 
 export type AttemptLoopDeps = {
   strategy: string;
+  taskRecoveryFeedback?: TaskRecoveryFeedback;
   combo: ComboLike;
   config: Record<string, unknown> & {
     zeroLatencyOptimizationsEnabled?: boolean;

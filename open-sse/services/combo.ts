@@ -1403,6 +1403,7 @@ async function handleComboChatInner({
 
     const deps: AttemptLoopDeps = {
       strategy,
+      taskRecoveryFeedback: targetResolution.taskRecoveryFeedback,
       combo,
       config: config as AttemptLoopDeps["config"],
       log,

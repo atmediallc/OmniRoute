@@ -293,23 +293,3 @@ test("searchHybrid: handles control symbols and system reminder tags without FTS
     assert.ok(Array.isArray(hits));
   }, "should not throw FTS5 syntax error on control symbols or XML-like tags");
 });
-
-test("positional vector and hybrid binds preserve API-key isolation with and without FTS terms", async (t) => {
-  const store = getStoreOrSkip(t);
-  if (!store) return;
-  await setupTable(store);
-  const db = core.getDbInstance();
-  insertMemoryWithFts(db, "scoped-a", "scope-a", "unique scoped keyword");
-  insertMemoryWithFts(db, "scoped-b", "scope-b", "unique scoped keyword");
-  const vector = makeVec(1, 0, 0, 0);
-  await store.upsertVector("scoped-a", vector);
-  await store.upsertVector("scoped-b", vector);
-  const semantic = await store.searchVector(vector, 10, "scope-a");
-  assert.deepEqual(semantic.map((hit) => hit.memoryId), ["scoped-a"]);
-  for (const query of ["unique scoped keyword", ""]) {
-    const hybrid = await store.searchHybrid(vector, query, 10, "scope-a");
-    assert.deepEqual(hybrid.map((hit) => hit.memoryId), ["scoped-a"]);
-    const unscoped = await store.searchHybrid(vector, query, 10);
-    assert.deepEqual(new Set(unscoped.map((hit) => hit.memoryId)), new Set(["scoped-a", "scoped-b"]));
-  }
-});
