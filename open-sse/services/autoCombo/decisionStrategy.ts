@@ -145,7 +145,10 @@ export class DecisionStrategyImpl implements RouterStrategy {
       chosen = cached.chosen;
     } else {
       // Never resurrect a previously accepted decision after reclassification fails.
-      if (taskKey) this.taskDecisions.delete(taskKey);
+      if (taskKey) {
+        const previous = this.taskDecisions.get(taskKey);
+        if (previous) this.taskDecisions.set(taskKey, { ...previous, expiresAt: 0 });
+      }
       const result = await this.createDecider(
         config,
         decision

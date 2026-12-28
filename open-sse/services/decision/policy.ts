@@ -30,12 +30,17 @@ export function validatedDecisionProbabilities(
   const entries = Object.entries(answer.probabilities ?? {});
   if (
     entries.length !== Object.keys(options).length ||
-    entries.some(([model, p]) =>
-      !Object.prototype.hasOwnProperty.call(options, model) ||
-      !Number.isFinite(p) || p < 0 || p > 1
+    entries.some(
+      ([model, p]) =>
+        !Object.prototype.hasOwnProperty.call(options, model) ||
+        !Number.isFinite(p) ||
+        p < 0 ||
+        p > 1
     ) ||
     Math.abs(entries.reduce((sum, [, p]) => sum + p, 0) - 1) > 0.02
-  ) return undefined;
+  ) {
+    return undefined;
+  }
   return Object.fromEntries(entries);
 }
 
@@ -47,7 +52,9 @@ export function buildSemanticRanking(
   if (Object.values(probabilities).filter((value) => value > 0).length < 2) return [];
   const unique = new Map<string, { provider: string; model: string }>();
   for (const { provider, model } of candidates) {
-    if ((probabilities[model] ?? 0) > 0) unique.set(JSON.stringify([provider, model]), { provider, model });
+    if ((probabilities[model] ?? 0) > 0) {
+      unique.set(JSON.stringify([provider, model]), { provider, model });
+    }
   }
   return [...unique.values()].sort((a, b) => probabilities[b.model] - probabilities[a.model]);
 }
