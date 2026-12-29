@@ -31,6 +31,7 @@ import {
   describeDecisionMenu,
 } from "@omniroute/open-sse/services/decision/menu.ts";
 import { classifyTaskPhase } from "@omniroute/open-sse/services/decision/taskPhase.ts";
+import { getDecisionOnlyModels } from "@omniroute/open-sse/services/decision/modelPolicy.ts";
 import {
   buildSemanticRanking,
   phaseDecisionInstructions,
@@ -141,12 +142,14 @@ export async function buildDecisionPreview(
   const state = extractDecisionUserText({ input: input.prompt ?? "" }) ?? "";
   const phase = config?.phaseAware && state ? classifyTaskPhase(state) : undefined;
   const weights = normalizeScoringWeights(resolveModePackWeights(input.modePack, input.weights));
-  const restricted = new Set(input.decision?.decisionOnlyModels ?? []);
+  const restricted = getDecisionOnlyModels(config ? { valid: true, config } : undefined);
   const simulation: DecisionSimulation | undefined = scenario
     ? {
         candidates: allCandidates.map((candidate) => {
           const contextLimit =
             (deps.contextLimit ?? getModelContextLimitForModelString)(candidate.modelStr) ?? null;
+          // Match the runtime's budget estimate, including neutral imputation.
+          // pricingSource separately marks unknown catalog prices for display.
           const estimatedCost = estimateCandidateCost(candidate, scenario.estimatedInputTokens);
           const excluded: DecisionSimulation["candidates"][number]["excluded"] = [];
           if (
@@ -158,7 +161,6 @@ export async function buildDecisionPreview(
           if (contextLimit !== null && contextLimit < scenario.estimatedInputTokens)
             excluded.push("context");
           if (
-            candidate.pricingSource === "catalog" &&
             scenario.budgetCap !== undefined &&
             estimatedCost > scenario.budgetCap
           )

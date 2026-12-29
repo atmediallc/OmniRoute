@@ -7,7 +7,11 @@ export function getDecisionOnlyModels(
   config: DecisionConfigResolution | undefined
 ): ReadonlySet<string> {
   if (!config?.valid) return new Set();
-  return new Set((config.config.decisionOnlyModels ?? []).map((id) => parseModel(id).model || id));
+  // Model IDs themselves may contain slashes (including custom model IDs).
+  // Preserve the exact configured ID as well as its provider-qualified form.
+  return new Set(
+    (config.config.decisionOnlyModels ?? []).flatMap((id) => [id, parseModel(id).model || id])
+  );
 }
 
 /** A protected model can enter the dispatch pool only through an accepted decision. */

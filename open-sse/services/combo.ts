@@ -929,10 +929,15 @@ async function handleComboChatInner({
     (autoConfig?.routingStrategy === "decision" &&
       autoConfig.decisionConfig?.valid &&
       autoConfig.decisionConfig.config.preserveDecisionOrder === true);
-  const config = accountPreferenceAttemptConfig(
+  // Native Choice owns model selection. Speculative racing and predicted
+  // latency skips are soft optimizations, not actual execution failures.
+  const attemptConfig = accountPreferenceAttemptConfig(
     disableFallbackCompression ? { ...setupConfig, fallbackCompressionMode: "off" } : setupConfig,
     hasAccountPreferences
   );
+  const config = nativeDecision
+    ? { ...attemptConfig, hedging: false, predictiveTtftMs: 0 }
+    : attemptConfig;
 
   // #10681: opaque per-invocation decision trace (safe routing metadata only).
   const traceInvocationId = invocationId ?? createInvocationId();

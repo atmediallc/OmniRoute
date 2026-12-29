@@ -265,3 +265,32 @@ test("Jev priority preview accepts high confidence even if optional assessment i
   assert.equal(result.test?.choice, "gpt-4o");
   assert.equal(result.simulation?.fallbackOrder[0], "openai/gpt-4o");
 });
+
+test("preview excludes provider-qualified decision-only IDs from ordinary fallback", async () => {
+  const result = await buildDecisionPreview(
+    {
+      models,
+      decision: { decider: "systemone", decisionOnlyModels: ["openai/gpt-4o"] },
+      scenario: { estimatedInputTokens: 1000, requiresTools: false },
+    },
+    { getPricing: pricing, isEnabled: () => true, contextLimit: () => 100000 }
+  );
+  assert.equal(result.simulation?.candidates.find(c => c.model === "gpt-4o")?.decisionOnly, true);
+  assert.deepEqual(result.simulation?.fallbackOrder, ["openai/gpt-4o-mini"]);
+});
+
+test("preview applies the runtime budget estimate to unknown catalog prices", async () => {
+  const result = await buildDecisionPreview(
+    {
+      models,
+      decision: { decider: "systemone" },
+      scenario: { estimatedInputTokens: 10000, requiresTools: false, budgetCap: 0.005 },
+    },
+    { getPricing: async () => null, isEnabled: () => true, contextLimit: () => 100000 }
+  );
+  assert.deepEqual(result.menu, []);
+  assert.deepEqual(result.simulation?.fallbackOrder, []);
+  assert.ok(result.simulation?.candidates.every(c =>
+    c.pricingSource === "unknown" && c.excluded.includes("budget")
+  ));
+});

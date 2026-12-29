@@ -84,7 +84,7 @@ async function runCombo(
   name: string,
   calls: string[],
   comboConfig: Record<string, unknown>,
-  extras: { context_cache_protection?: boolean; sessionId?: string } = {}
+  extras: { context_cache_protection?: boolean; sessionId?: string; delayMs?: number } = {}
 ) {
   return handleComboChat({
     body: { messages: [{ role: "user", content: "Update tests" }] },
@@ -101,6 +101,7 @@ async function runCombo(
     },
     handleSingleModel: async (_body: unknown, model: string) => {
       calls.push(model);
+      if (extras.delayMs) await new Promise(resolve => setTimeout(resolve, extras.delayMs));
       return okResponse();
     },
     isModelAvailable: async () => true,
@@ -148,6 +149,23 @@ test("chaos multi-model dispatch cannot bypass enabled System One decision routi
   const response = await runCombo("jev-chaos-bypass", calls, {
     chaos: { enabled: true, panelSize: 2 },
   });
+  assert.equal(response.ok, true);
+  assert.deepEqual(calls, ["Jev", "openai/gpt-4o-mini"]);
+});
+
+test("enabled native decision does not race another model against a slow successful Choice", async (t) => {
+  const calls: string[] = [];
+  await withDecisionStrategy(t, calls);
+  const response = await runCombo(
+    "jev-no-hedge",
+    calls,
+    {
+      zeroLatencyOptimizationsEnabled: true,
+      hedging: true,
+      hedgeDelayMs: 1,
+    },
+    { delayMs: 40 }
+  );
   assert.equal(response.ok, true);
   assert.deepEqual(calls, ["Jev", "openai/gpt-4o-mini"]);
 });

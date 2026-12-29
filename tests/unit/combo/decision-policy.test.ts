@@ -17,7 +17,7 @@ test("decision-only ids normalize provider/model spellings to the candidate mode
     config: { decider: "systemone", decisionOnlyModels: ["provider/premium", "gpt-4o"] },
   });
   assert.equal(models.has("premium"), true);
-  assert.equal(models.has("provider/premium"), false);
+  assert.equal(models.has("provider/premium"), true);
   assert.equal(models.has("gpt-4o"), true);
 });
 
@@ -121,4 +121,13 @@ test("decision target restoration never resurrects filtered or lower-tier candid
     prioritizeDecisionTarget(targets.slice(0, 2), (t) => t.primary && t.model === "capable"),
     targets.slice(0, 2)
   );
+});
+
+test("decision-only preserves exact namespaced model IDs", () => {
+  const id = "custom-namespace/premium-model";
+  const models = getDecisionOnlyModels({
+    valid: true,
+    config: { decider: "systemone", decisionOnlyModels: [id] },
+  });
+  assert.ok(models.has(id));
 });
