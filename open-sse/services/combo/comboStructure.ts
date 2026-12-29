@@ -536,7 +536,9 @@ export function hasEstimableContent(value: unknown): boolean {
 
 function estimateRequestInputTokens(body: Record<string, unknown>): number {
   const estimatePayload: Record<string, unknown> = {};
-  for (const key of ["messages", "input", "tools", "functions", "response_format"]) {
+  for (const key of [
+    "messages", "input", "system", "instructions", "developer", "tools", "functions", "response_format", "text",
+  ]) {
     if (hasEstimableContent(body[key])) estimatePayload[key] = body[key];
   }
   return Object.keys(estimatePayload).length > 0 ? estimateTokens(estimatePayload) : 0;
@@ -552,7 +554,8 @@ export function deriveRequestCompatibilityRequirements(
   const estimatedInputTokens = estimateRequestInputTokens(body);
   const requestedOutputTokens = Math.max(
     getPositiveTokenCount(body.max_tokens),
-    getPositiveTokenCount(body.max_completion_tokens)
+    getPositiveTokenCount(body.max_completion_tokens),
+    getPositiveTokenCount(body.max_output_tokens)
   );
   return {
     requiresTools: requestRequiresTools(body),

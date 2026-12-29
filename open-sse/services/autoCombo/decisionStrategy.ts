@@ -146,7 +146,8 @@ export class DecisionStrategyImpl implements RouterStrategy {
         phase?.phase,
         options,
         weights,
-        turn.continuation
+        turn.continuation,
+        phase?.lastKnownPhase
       );
       const execute = async (signal: AbortSignal | null | undefined) => {
         if (signal?.aborted) return decisionFailure("refused");

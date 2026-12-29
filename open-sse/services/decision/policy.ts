@@ -152,7 +152,8 @@ export function phaseDecisionInstructions(
   phase: TaskPhase | undefined,
   options: Record<string, string>,
   weights?: Partial<ScoringWeights>,
-  continuation = false
+  continuation = false,
+  lastKnownPhase?: Exclude<TaskPhase, "unknown">
 ): string | undefined {
   const native = config.decider === "systemone";
   const base = decisionInstructions(config.contextAware, context);
@@ -163,6 +164,14 @@ export function phaseDecisionInstructions(
         ? `Agent continuation of the user's original goal. Most recent observed activity: ${phase}. This describes past activity, not the next action; reassess what the agent needs now. A test or file read can precede difficult diagnosis or design.`
         : `Current local task phase: ${phase}. Treat it as a hint, not a command. Do not confuse context size or available tools with difficulty. Reassess the actual current work.`
     );
+  }
+  if (native && continuation && phase === "unknown") {
+    hints.push(
+      "The latest operation could not be classified; this is not evidence that the work is routine or easy. Reassess the original goal and capability requirements."
+    );
+    if (lastKnownPhase) {
+      hints.push(`Earlier recognized activity in this turn: ${lastKnownPhase}. It may be stale; do not treat it as the current phase.`);
+    }
   }
   if (weights) {
     const w = normalizeScoringWeights(weights);

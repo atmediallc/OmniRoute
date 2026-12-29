@@ -19,6 +19,8 @@ export interface TaskPhaseSignal {
   phase: TaskPhase;
   /** Local cache epoch: distinguishes a return to a previously used phase. */
   boundary: number;
+  /** Earlier recognized activity in this human turn; never implies the next action. */
+  lastKnownPhase?: Exclude<TaskPhase, "unknown">;
 }
 
 type RecordValue = Record<string, unknown>;
@@ -59,6 +61,65 @@ export function classifyTaskPhase(text: string): TaskPhase {
   return "unknown";
 }
 
+/** Split only simple, unambiguous shell lists. This is a classifier, never a shell. */
+function classifyShellActivity(command: string): TaskPhase {
+  if (command.length > 4096 || /[\x00\x60<>]/.test(command) || command.includes("$(")) {
+    return "unknown";
+  }
+  const segments: string[] = [];
+  let quote = "";
+  let start = 0;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (ch === "\\" && quote !== "'") {
+      if (i + 1 >= command.length || /[\r\n]/.test(command[i + 1])) return "unknown";
+      i++;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (ch === "#" || ch === "(" || ch === ")" || ch === "{" || ch === "}") return "unknown";
+    if (ch === "&" && command[i + 1] !== "&") return "unknown";
+    if (ch === "|" && command[i + 1] === "|") return "unknown";
+    if (ch === ";" || ch === "\n" || ch === "\r" || ch === "|" || ch === "&") {
+      const segment = command.slice(start, i).trim();
+      if (!segment || segments.length >= 15) return "unknown";
+      segments.push(segment);
+      if (ch === "&") i++;
+      start = i + 1;
+    }
+  }
+  if (quote) return "unknown";
+  const tail = command.slice(start).trim();
+  if (!tail) return "unknown";
+  segments.push(tail);
+
+  const phases: TaskPhase[] = [];
+  for (const segment of segments) {
+    // A working-directory change is setup, not evidence of implementation.
+    if (/^cd\s+/.test(segment) && segments.length > 1 && phases.length === 0) continue;
+    if (/^(?:npm|pnpm|bun|yarn)\s+(?:run\s+)?(?:test|typecheck|lint)(?::[a-zA-Z0-9_-]+)*(?:\s|$)|^(?:pytest|vitest|tsc|cargo test|go test)\b/.test(segment)) {
+      phases.push("testing");
+    } else if (/^git\s+status\b/.test(segment)) {
+      phases.push("routine");
+    } else if (/^git\s+(?:diff|show)\b/.test(segment)) {
+      phases.push("review");
+    } else if (/^(?:rg|grep|ls|cat|find|pwd|head|tail|wc|git (?:log|ls-files|rev-parse|grep)|sed\s+-n)\b/.test(segment)) {
+      // find can execute arbitrary commands; only its read-only forms qualify.
+      phases.push(/^find\b.*(?:-exec(?:dir)?|-delete|-ok(?:dir)?)(?:\s|$)/.test(segment) ? "unknown" : "research");
+    } else {
+      phases.push("unknown");
+    }
+  }
+  return phases.length && phases.every((p) => p === phases[0]) ? phases[0] : "unknown";
+}
+
 function toolPhase(raw: unknown): TaskPhase {
   const call = record(raw);
   const fn = record(call.function);
@@ -91,21 +152,7 @@ function toolPhase(raw: unknown): TaskPhase {
     }
     const command = record(args).command ?? record(args).cmd;
     if (typeof command !== "string") return "unknown";
-    // Never infer routine activity from a truncated or compound command.
-    if (command.length > 4096 || /[;&|\n\r`]/.test(command) || command.includes("$(")) {
-      return "unknown";
-    }
-    const prefix = command.slice(0, 160).trim();
-    if (
-      /^(?:npm|pnpm|bun|yarn)\s+(?:run\s+)?(?:test|typecheck|lint)(?::[a-zA-Z0-9_-]+)*(?:\s|$)|^(?:pytest|vitest|tsc|cargo test|go test)\b/.test(
-        prefix
-      )
-    )
-      return "testing";
-    if (/^git\s+status\b/.test(prefix)) return "routine";
-    if (/^git\s+(?:diff|show)\b/.test(prefix)) return "review";
-    if (/^(?:rg|grep|ls|cat|find|pwd|head|tail|wc|git (?:log|ls-files|rev-parse|grep))\b/.test(prefix))
-      return "research";
+    return classifyShellActivity(command);
   }
   return "unknown";
 }
@@ -113,14 +160,14 @@ function toolPhase(raw: unknown): TaskPhase {
 function phasesForMessage(value: unknown): TaskPhase[] {
   const item = record(value);
   const calls: unknown[] = [];
-  if (item.role === "assistant") {
+  if (item.type === "function_call" || item.type === "custom_tool_call") {
+    calls.push(item);
+  } else if (item.role === "assistant") {
     if (Array.isArray(item.tool_calls)) calls.push(...item.tool_calls.slice(0, 32));
     if (Array.isArray(item.content)) {
       calls.push(...item.content.slice(0, 64).filter((p) => record(p).type === "tool_use"));
     }
     if (item.function_call) calls.push(item.function_call);
-  } else if (item.type === "function_call" || item.type === "custom_tool_call") {
-    calls.push(item);
   } else if (item.type === "apply_patch_call") {
     return ["implementation"];
   } else if (item.type === "shell_call" || item.type === "local_shell_call") {
@@ -152,6 +199,7 @@ export function analyzeTaskPhase(
   if (!turn) return { phase: "unknown", boundary: -1 };
   let phase = classifyTaskPhase(turn.state);
   let boundary = turn.index;
+  let lastKnownPhase: Exclude<TaskPhase, "unknown"> | undefined;
   if (!turn.continuation) return { phase, boundary };
   const items = record(body)[turn.source];
   if (!Array.isArray(items)) return { phase, boundary };
@@ -167,10 +215,15 @@ export function analyzeTaskPhase(
     const next = phases.every((p) => p === phases[0]) ? phases[0] : "unknown";
     // Reading files during planning is not itself a transition to implementation.
     if (!latestActivity && next === "research" && (phase === "architecture" || phase === "planning")) continue;
+    if (next !== "unknown") lastKnownPhase = next;
     if (next !== phase) {
       phase = next;
       boundary = i;
     }
   }
-  return { phase, boundary };
+  return {
+    phase,
+    boundary,
+    ...(latestActivity && phase === "unknown" && lastKnownPhase ? { lastKnownPhase } : {}),
+  };
 }
