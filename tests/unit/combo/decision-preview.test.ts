@@ -275,7 +275,7 @@ test("preview excludes provider-qualified decision-only IDs from ordinary fallba
     },
     { getPricing: pricing, isEnabled: () => true, contextLimit: () => 100000 }
   );
-  assert.equal(result.simulation?.candidates.find(c => c.model === "gpt-4o")?.decisionOnly, true);
+  assert.equal(result.simulation?.candidates.find((c) => c.model === "gpt-4o")?.decisionOnly, true);
   assert.deepEqual(result.simulation?.fallbackOrder, ["openai/gpt-4o-mini"]);
 });
 
@@ -290,7 +290,9 @@ test("preview applies the runtime budget estimate to unknown catalog prices", as
   );
   assert.deepEqual(result.menu, []);
   assert.deepEqual(result.simulation?.fallbackOrder, []);
-  assert.ok(result.simulation?.candidates.every(c =>
-    c.pricingSource === "unknown" && c.excluded.includes("budget")
-  ));
+  assert.ok(
+    result.simulation?.candidates.every(
+      (c) => c.pricingSource === "unknown" && c.excluded.includes("budget")
+    )
+  );
 });

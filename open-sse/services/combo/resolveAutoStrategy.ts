@@ -25,7 +25,7 @@ import type { RoutingHint } from "../manifestAdapter";
 import { parseModel } from "../model.ts";
 import { supportsToolCalling } from "../modelCapabilities.ts";
 import type { ResilienceSettings } from "../../../src/lib/resilience/settings";
-import { parseAutoConfig } from "./autoConfig.ts";
+import { parseAutoConfig, usesNativeDecision } from "./autoConfig.ts";
 import { isComboEmptyPoolNoEligibleTargetsEnabled } from "./protectedPriorityStopStatus.ts";
 import { dedupeTargetsByExecutionKey } from "./comboData.ts";
 import { costKey } from "./candidateCost.ts";
@@ -664,8 +664,13 @@ export async function resolveAutoStrategyOrder(
   const healthyCandidates = routableCandidates.filter(
     (candidate) => !penalisedKeys.has(candidate.executionKey)
   );
+  const primaryCandidates = healthyCandidates.length > 0 ? healthyCandidates : routableCandidates;
+  // Apply the existing Auto pool/recovery policy before Jev sees the menu.
+  // The declared fallback tail is unchanged if the preferred pool is exhausted.
   const selectionCandidates = firstAccountPreferenceTier(
-    healthyCandidates.length > 0 ? healthyCandidates : routableCandidates,
+    usesNativeDecision(autoConfig)
+      ? getSoftBudgetCandidates(primaryCandidates, candidatePool)
+      : primaryCandidates,
     accountPreferences
   );
   const heldCandidate = await findHeldCandidate(deps, eligibleTargets, selectionCandidates);

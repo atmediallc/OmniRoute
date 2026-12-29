@@ -578,3 +578,48 @@ test("scoreAutoTargets: the always-on complexity hint (#13386) moves tierAffinit
     setTierConfig(null);
   }
 });
+
+test("native decision receives the configured provider pool before ordinary recovery", async () => {
+  const previousStrategy = getStrategy("decision");
+  const flags = globalThis as Record<symbol, unknown>;
+  const flagKey = Symbol.for("omniroute.featureFlagResolver");
+  const previousFlags = flags[flagKey];
+  let offeredProviders: string[] = [];
+  flags[flagKey] = (name: string) =>
+    name === "COMBO_DECISION_ROUTER_ENABLED" ||
+    (typeof previousFlags === "function" && previousFlags(name));
+  registerStrategy("decision", {
+    name: "decision",
+    description: "record the native selection pool",
+    select: (pool) => {
+      offeredProviders = pool.map((candidate) => candidate.provider);
+      const chosen = pool[0];
+      return {
+        provider: chosen.provider,
+        model: chosen.model,
+        connectionId: chosen.connectionId,
+        strategy: "decision",
+        reason: "test choice",
+        candidatesConsidered: pool.length,
+        preserveDecisionOrder: true,
+        acceptedDecisionModel: chosen.model,
+      };
+    },
+  });
+  try {
+    const deps = baseDeps((async () => decisionCandidates()) as never);
+    deps.combo.config = {
+      routerStrategy: "decision",
+      decision: { decider: "systemone" },
+      candidatePool: ["openai"],
+      explorationRate: 0,
+    };
+    const result = await resolveAutoStrategyOrder(deps);
+    assert.ok("orderedTargets" in result);
+    assert.deepEqual(offeredProviders, ["openai"]);
+  } finally {
+    registerStrategy("decision", previousStrategy);
+    if (previousFlags === undefined) delete flags[flagKey];
+    else flags[flagKey] = previousFlags;
+  }
+});

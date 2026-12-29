@@ -101,7 +101,7 @@ async function runCombo(
     },
     handleSingleModel: async (_body: unknown, model: string) => {
       calls.push(model);
-      if (extras.delayMs) await new Promise(resolve => setTimeout(resolve, extras.delayMs));
+      if (extras.delayMs) await new Promise((resolve) => setTimeout(resolve, extras.delayMs));
       return okResponse();
     },
     isModelAvailable: async () => true,
