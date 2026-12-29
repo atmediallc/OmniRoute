@@ -228,3 +228,52 @@ test("native rate-limit cooldown respects bounded Retry-After without retaining 
   await decide(request);
   assert.equal(calls, 2);
 });
+
+test("native flight deadline backs off a stalled upstream, not a cancelled caller", async () => {
+  const { DecisionSingleFlight } = await import("../../../open-sse/services/decision/singleFlight.ts");
+  let time = 0;
+  let calls = 0;
+  const decide = createSystemOneDecider({
+    timeoutMs: 1000,
+    now: () => time,
+    resolveApiKey: async () => "deadline-key",
+    evaluate: async ({ signal }) => {
+      calls++;
+      if (calls === 1) {
+        await new Promise<void>((resolve) => signal?.addEventListener("abort", () => resolve(), { once: true }));
+      }
+      return { ok: false, reason: "invalid_response", status: null, detail: "private" };
+    },
+  });
+  const flights = new DecisionSingleFlight();
+  const first = await flights.run(Symbol(), undefined, 20, (signal) => decide({ ...request, signal }));
+  assert.deepEqual(first.result, { ok: false, reason: "timeout" });
+  assert.deepEqual(await decide(request), { ok: false, reason: "cooldown" });
+  assert.equal(calls, 1);
+  time = 30_000;
+  await decide(request);
+  assert.equal(calls, 2);
+
+  const controller = new AbortController();
+  let started!: () => void;
+  const entered = new Promise<void>((resolve) => { started = resolve; });
+  let cancelledCalls = 0;
+  const cancellable = createSystemOneDecider({
+    timeoutMs: 1000,
+    resolveApiKey: async () => "caller-key",
+    evaluate: async ({ signal }) => {
+      cancelledCalls++;
+      if (cancelledCalls === 1) {
+        started();
+        await new Promise<void>((resolve) => signal?.addEventListener("abort", () => resolve(), { once: true }));
+      }
+      return { ok: false, reason: "invalid_response", status: null, detail: "private" };
+    },
+  });
+  const pending = flights.run(Symbol(), controller.signal, 1000, (signal) => cancellable({ ...request, signal }));
+  await entered;
+  controller.abort();
+  assert.deepEqual((await pending).result, { ok: false, reason: "refused" });
+  await cancellable(request);
+  assert.equal(cancelledCalls, 2);
+});

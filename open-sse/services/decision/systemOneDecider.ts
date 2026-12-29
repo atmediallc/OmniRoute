@@ -11,7 +11,12 @@ import {
 } from "../typesafe/systemOne.ts";
 import { randomBytes } from "node:crypto";
 import { opaqueTokenFingerprint } from "../../utils/opaqueTokenFingerprint.ts";
-import { createDecisionCooldown, DECISION_FAILURE_COOLDOWN_MS, type DecisionCooldown } from "./config.ts";
+import {
+  createDecisionCooldown,
+  DECISION_DEADLINE_EXPIRED,
+  DECISION_FAILURE_COOLDOWN_MS,
+  type DecisionCooldown,
+} from "./config.ts";
 import { validatedDecisionProbabilities } from "./policy.ts";
 import { resolveDecisionApiKey } from "./credentials.ts";
 import {
@@ -42,7 +47,8 @@ const ACCOUNT_COOLDOWN_MS = 300_000;
 export function createSystemOneDecider(options: SystemOneDeciderOptions): Decider {
   const evaluate = options.evaluate ?? evaluateSystemOneChoice;
   const now = options.now ?? Date.now;
-  const cooldown = options.cooldown ?? (options.evaluate ? createDecisionCooldown(now) : nativeCooldown);
+  const cooldown =
+    options.cooldown ?? (options.evaluate ? createDecisionCooldown(now) : nativeCooldown);
   const resolveApiKey =
     options.resolveApiKey ??
     (() =>
@@ -61,15 +67,32 @@ export function createSystemOneDecider(options: SystemOneDeciderOptions): Decide
     const key = opaqueTokenFingerprint(apiKey, { key: cooldownSecret });
     if (cooldown.remainingMs(key) > 0) return decisionFailure("cooldown");
     const startedAt = now();
-    const result = await evaluate({
-      apiKey,
-      state: request.state,
-      criteria: request.options,
-      instructions: request.instructions,
-      model: options.model,
-      timeoutMs: options.timeoutMs,
-      signal: request.signal,
-    });
+    // The enclosing flight starts its deadline before credential lookup.
+    // If it expires during evaluation, back off even when the transport
+    // has not settled. A caller cancellation is not a provider failure.
+    const onAbort = () => {
+      if (request.signal?.reason === DECISION_DEADLINE_EXPIRED) cooldown.trip(key);
+    };
+    request.signal?.addEventListener("abort", onAbort, { once: true });
+    let result: SystemOneChoiceResult;
+    try {
+      result = await evaluate({
+        apiKey,
+        state: request.state,
+        criteria: request.options,
+        instructions: request.instructions,
+        model: options.model,
+        timeoutMs: options.timeoutMs,
+        signal: request.signal,
+      });
+    } catch {
+      if (request.signal?.aborted) return decisionFailure("refused");
+      cooldown.trip(key);
+      return decisionFailure("network_error");
+    } finally {
+      request.signal?.removeEventListener("abort", onAbort);
+    }
+    if (request.signal?.aborted) return decisionFailure("refused");
     if (result.ok) {
       const distribution = validatedDecisionProbabilities(
         {
@@ -117,9 +140,12 @@ export function createSystemOneDecider(options: SystemOneDeciderOptions): Decide
           cooldown.trip(key, ACCOUNT_COOLDOWN_MS);
         } else if (status === 429 || (status !== null && status >= 500 && status <= 599)) {
           const delay = failure.retryAfterMs;
-          cooldown.trip(key, Number.isFinite(delay) && delay! >= 0
-            ? Math.min(ACCOUNT_COOLDOWN_MS, Math.max(DECISION_FAILURE_COOLDOWN_MS, delay!))
-            : DECISION_FAILURE_COOLDOWN_MS);
+          cooldown.trip(
+            key,
+            typeof delay === "number" && Number.isFinite(delay) && delay >= 0
+              ? Math.min(ACCOUNT_COOLDOWN_MS, Math.max(DECISION_FAILURE_COOLDOWN_MS, delay))
+              : DECISION_FAILURE_COOLDOWN_MS
+          );
         }
       }
       return decisionFailure("http_error", { status });

@@ -1,4 +1,5 @@
 import { decisionFailure, type DecisionChoiceResult } from "./types.ts";
+import { DECISION_DEADLINE_EXPIRED } from "./config.ts";
 
 type Flight = {
   controller: AbortController;
@@ -40,7 +41,7 @@ export class DecisionSingleFlight {
       const deadline = new Promise<DecisionChoiceResult>((resolve) => {
         timer = setTimeout(() => {
           resolve(decisionFailure("timeout"));
-          controller.abort();
+          controller.abort(DECISION_DEADLINE_EXPIRED);
         }, timeoutMs);
       });
       const created: Flight = {

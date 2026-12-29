@@ -11,6 +11,9 @@ export const MIN_DECISION_TIMEOUT_MS = 100;
 /** After a failed call, the endpoint is not called again for this long. */
 export const DECISION_FAILURE_COOLDOWN_MS = 30_000;
 
+/** Internal abort reason: distinguish an expired decision deadline from caller cancellation. */
+export const DECISION_DEADLINE_EXPIRED = Symbol("decision_deadline_expired");
+
 /** Timeout in ms: the default for anything unusable, clamped to [100, 5000]. */
 export function clampDecisionTimeout(value: unknown): number {
   const n = typeof value === "number" ? value : Number.NaN;
@@ -74,7 +77,10 @@ export function createDecisionCooldown(now: () => number = Date.now): DecisionCo
     },
     trip(key, durationMs = DECISION_FAILURE_COOLDOWN_MS) {
       const current = now();
-      const end = Math.max(until.get(key) ?? 0, current + durationMs);
+      const delay = Number.isFinite(durationMs) && durationMs > 0
+        ? durationMs
+        : DECISION_FAILURE_COOLDOWN_MS;
+      const end = Math.max(until.get(key) ?? 0, current + delay);
       until.delete(key);
       until.set(key, end);
       // Bound process-local state, including credentials that are rotated.
