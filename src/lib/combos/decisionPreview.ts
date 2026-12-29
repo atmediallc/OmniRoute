@@ -21,6 +21,8 @@ import {
   type TokenPricing,
 } from "@omniroute/open-sse/services/combo/candidateCost.ts";
 import { DECISION_ROUTER_FLAG } from "@omniroute/open-sse/services/autoCombo/decisionStrategy.ts";
+import { DecisionSingleFlight } from "@omniroute/open-sse/services/decision/singleFlight.ts";
+import { clampDecisionTimeout } from "@omniroute/open-sse/services/decision/config.ts";
 import {
   createDeciderForConfig,
   type DecisionRoutingContext,
@@ -115,6 +117,9 @@ export interface DecisionPreviewDeps {
   supportsTools?: typeof supportsToolCalling;
   supportsEmulatedTools?: typeof providerSupportsEmulatedToolCalling;
 }
+
+// Preview has its own capacity, so dashboard tests cannot consume live routing slots.
+const nativePreviewFlights = new DecisionSingleFlight();
 
 export async function buildDecisionPreview(
   input: DecisionPreviewInput,
@@ -211,10 +216,11 @@ export async function buildDecisionPreview(
     ) as DecisionPreviewResult;
 
   const createDecider = deps.createDecider ?? createDeciderForConfig;
-  const decide = createDecider(config, {
-    config: { valid: true, config },
-    apiKeyAllowedConnections: null,
-  });
+  const decide = (request: Parameters<Decider>[0]) =>
+    createDecider(config, {
+      config: { valid: true, config },
+      apiKeyAllowedConnections: null,
+    })(request);
   const decisionOptions = describeDecisionMenu(
     menu,
     candidates,
@@ -231,11 +237,16 @@ export async function buildDecisionPreview(
     decisionOptions,
     weights
   );
-  const result = await decide({
-    state,
-    options: decisionOptions,
-    instructions,
-  });
+  const request = { state, options: decisionOptions, instructions };
+  const result =
+    config.decider === "systemone"
+      ? (await nativePreviewFlights.run(
+          Symbol(),
+          undefined,
+          clampDecisionTimeout(config.timeoutMs),
+          (signal) => decide({ ...request, signal })
+        )).result
+      : await decide(request);
   if (!result.ok) {
     // `strict: false` does not narrow the `ok` union, so name the failure variant.
     const failure = result as DecisionChoiceFailure;

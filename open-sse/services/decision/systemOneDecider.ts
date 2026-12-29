@@ -42,7 +42,10 @@ export function createSystemOneDecider(options: SystemOneDeciderOptions): Decide
       }));
 
   return async (request): Promise<DecisionChoiceResult> => {
+    if (request.signal?.aborted) return decisionFailure("refused");
     const apiKey = await resolveApiKey();
+    // A delayed credential lookup must not start a paid call after cancellation.
+    if (request.signal?.aborted) return decisionFailure("refused");
     if (!apiKey) return decisionFailure("missing_credential");
     const startedAt = now();
     const result = await evaluate({

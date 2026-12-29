@@ -41,7 +41,7 @@ import {
 import { analyzeTaskPhase, type TaskPhaseSignal } from "../decision/taskPhase.ts";
 import { decisionDepth } from "../decision/scope.ts";
 import { getDecisionOnlyModels, ordinaryDecisionCandidates } from "../decision/modelPolicy.ts";
-import type { Decider, DecisionChoiceSuccess } from "../decision/types.ts";
+import { decisionFailure, type Decider, type DecisionChoiceSuccess } from "../decision/types.ts";
 import type { ProviderCandidate } from "./scoring.ts";
 import { normalizeScoringWeights } from "./scoring.ts";
 import type { RouterStrategy, RoutingContext, RoutingDecision } from "./routerStrategy.ts";
@@ -83,7 +83,7 @@ type Prepared =
 
 /** Score rounded to four decimals for the log. */
 function formatScore(value: number): string {
-  return String(Number(value.toFixed(4)));
+  return Number.isFinite(value) ? String(Number(value.toFixed(4))) : "invalid";
 }
 
 export class DecisionStrategyImpl implements RouterStrategy {
@@ -149,6 +149,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
         turn.continuation
       );
       const execute = async (signal: AbortSignal | null | undefined) => {
+        if (signal?.aborted) return decisionFailure("refused");
         // The producer owns the generation and cache write, not each waiter.
         // This prevents older results or cancelled callers from overwriting
         // a later classification of the same task.
@@ -184,12 +185,16 @@ export class DecisionStrategyImpl implements RouterStrategy {
       };
       // Never share a request-bound in-process dispatcher. Include the
       // actual transmitted hints in the flight key, not the long-lived cache.
+      // Native Jev uses an independent flight: bound the whole operation
+      // (including credential lookup), without caching or joining requests.
       const flightKey =
-        taskKey && config.decider !== "combo-model"
-          ? opaqueTokenFingerprint(JSON.stringify([taskKey, instructions]), {
-              key: this.taskKeySecret,
-            })
-          : null;
+        kind === "systemone"
+          ? Symbol()
+          : taskKey && config.decider !== "combo-model"
+            ? opaqueTokenFingerprint(JSON.stringify([taskKey, instructions]), {
+                key: this.taskKeySecret,
+              })
+            : null;
       const started = Date.now();
       const flight = flightKey
         ? await this.flights.run(

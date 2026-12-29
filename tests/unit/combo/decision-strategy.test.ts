@@ -1106,3 +1106,18 @@ test("six-model native menu conveys roles, descriptions and cost preferences wit
     assert.doesNotMatch(result.reason, /fallback|task decision reused/);
   }
 });
+
+test("native deadline and thrown decider errors use only ordinary fallback candidates", async () => {
+  const config = { decider: "systemone", timeoutMs: 100, decisionOnlyModels: ["capable"] };
+  for (const [createDecider, reason] of [
+    [() => () => new Promise<Awaited<ReturnType<Decider>>>(() => {}), "timeout"],
+    [() => async () => { throw new Error("PRIVATE DB ERROR"); }, "network_error"],
+  ] as const) {
+    const strategy = new DecisionStrategyImpl({ fallback: rules, isEnabled: () => true, createDecider });
+    const result = await strategy.selectAsync(pool, context(config));
+    assert.equal(result.model, "cheap");
+    assert.equal(result.acceptedDecisionModel, undefined);
+    assert.ok(result.reason.includes(`fallback (${reason})`));
+    assert.doesNotMatch(result.reason, /PRIVATE DB ERROR/);
+  }
+});
