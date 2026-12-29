@@ -56,7 +56,7 @@ test("with a prompt: selected answer, failure reason, and the live-only combo-mo
         ok: true,
         choice: "gpt-4o",
         confidence: 0.7,
-        probabilities: { "gpt-4o": 0.7 },
+        probabilities: { "gpt-4o": 0.7, "gpt-4o-mini": 0.3 },
         backendModel: "jev-1",
         latencyMs: 12,
       }).createDecider,
@@ -93,7 +93,7 @@ test("with a prompt: selected answer, failure reason, and the live-only combo-mo
 
 test("preview labels below-threshold answers as fallback, not accepted selection", async () => {
   const result = await buildDecisionPreview(
-    { models, decision: { decider: "systemone", minConfidence: 0.65 }, prompt: "hello" },
+    { models, decision: { decider: "http", baseUrl: "https://d.invalid", minConfidence: 0.65 }, prompt: "hello" },
     {
       getPricing: pricing,
       isEnabled: () => true,
@@ -220,15 +220,16 @@ test("preview shares active weights and phase without local risk scoring", async
           ok: true,
           choice: "gpt-4o",
           confidence: 0.4,
-          probabilities: { "gpt-4o": 0.4, "gpt-4o-mini": 0.6 },
+          probabilities: { "gpt-4o": 0.6, "gpt-4o-mini": 0.4 },
           latencyMs: 1,
         };
       },
     }
   );
-  assert.equal(result.test?.status, "fallback");
+  assert.equal(result.test?.status, "selected");
+  assert.equal(result.test?.choice, "gpt-4o");
   assert.equal(result.simulation?.taskPhase, "architecture");
-  assert.deepEqual(result.simulation?.fallbackOrder, ["openai/gpt-4o-mini", "openai/gpt-4o"]);
+  assert.deepEqual(result.simulation?.fallbackOrder, ["openai/gpt-4o", "openai/gpt-4o-mini"]);
   assert.match(instructions, /quality 0\.35/);
   assert.match(instructions, /Current local task phase: architecture/);
   assert.doesNotMatch(instructions, /Task risk:|Quality\/cost policy/);
@@ -297,6 +298,37 @@ test("preview applies the runtime budget estimate to unknown catalog prices", as
   );
 });
 
+test("preview asks Jev for a sole protected target rather than simulating an ordinary fallback", async () => {
+  const s = spy({ ok: true, choice: "gpt-4o", confidence: 1,
+    probabilities: { "gpt-4o": 1 }, latencyMs: 1 });
+  const result = await buildDecisionPreview({
+    models: ["openai/gpt-4o"], decision: { decider: "systemone", decisionOnlyModels: ["gpt-4o"] },
+    prompt: "Review architecture", scenario: { estimatedInputTokens: 1000, requiresTools: false },
+  }, { getPricing: pricing, isEnabled: () => true, contextLimit: () => 100000, createDecider: s.createDecider });
+  assert.equal(s.created(), 1);
+  assert.equal(result.test?.choice, "gpt-4o");
+  assert.deepEqual(result.simulation?.fallbackOrder, ["openai/gpt-4o"]);
+});
+
+test("native preview bounds a stalled decision and sanitizes thrown errors", async () => {
+  const input = {
+    models,
+    decision: { decider: "systemone" as const, timeoutMs: 100 },
+    prompt: "Review the architecture",
+  };
+  const deps = { getPricing: pricing, isEnabled: () => true };
+  const timed = await buildDecisionPreview(input, {
+    ...deps,
+    createDecider: () => () => new Promise<Awaited<ReturnType<Decider>>>(() => {}),
+  });
+  assert.deepEqual(timed.test, { status: "failed", reason: "timeout" });
+  const failed = await buildDecisionPreview(input, {
+    ...deps,
+    createDecider: () => { throw new Error("PRIVATE CREDENTIAL ERROR"); },
+  });
+  assert.deepEqual(failed.test, { status: "failed", reason: "network_error" });
+});
+
 test("a single distinct option skips the decider even when the prompt is present", async () => {
   const s = spy({ ok: false, reason: "timeout" });
   const result = await buildDecisionPreview(
@@ -336,12 +368,12 @@ test("preview passes the override to the decider but retains the generated descr
         () =>
         async ({ state, options }) => {
           assert.equal(state, "hello");
-          assert.equal(options["gpt-4o"], "Detailed answers");
+          assert.match(options["gpt-4o"], /^Detailed answers; estimated cost \$10 per 1M tokens/);
           return {
             ok: true,
             choice: "gpt-4o",
             confidence: 1,
-            probabilities: { "gpt-4o": 1 },
+            probabilities: { "gpt-4o": 1, "gpt-4o-mini": 0 },
             latencyMs: 0,
           };
         },
@@ -352,7 +384,8 @@ test("preview passes the override to the decider but retains the generated descr
     status: "selected",
     choice: "gpt-4o",
     confidence: 1,
-    probabilities: { "gpt-4o": 1 },
+    probabilities: { "gpt-4o": 1, "gpt-4o-mini": 0 },
+    usage: undefined,
     latencyMs: 0,
   });
 });

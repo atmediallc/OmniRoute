@@ -27,6 +27,7 @@ import {
   buildDecisionMenu,
   describeDecisionMenu,
   extractDecisionUserTurn,
+  extractImageOnlyDecisionTurn,
   type DecisionUserTurn,
 } from "../decision/menu.ts";
 import type { DecisionRoutingConfig } from "../decision/schema.ts";
@@ -35,11 +36,12 @@ import {
   validatedDecisionProbabilities,
   buildSemanticRanking,
   phaseDecisionInstructions,
+  effectiveDecisionConfig,
 } from "../decision/policy.ts";
 import { analyzeTaskPhase, type TaskPhaseSignal } from "../decision/taskPhase.ts";
 import { decisionDepth } from "../decision/scope.ts";
 import { getDecisionOnlyModels, ordinaryDecisionCandidates } from "../decision/modelPolicy.ts";
-import type { Decider, DecisionChoiceSuccess } from "../decision/types.ts";
+import { decisionFailure, type Decider, type DecisionChoiceSuccess } from "../decision/types.ts";
 import type { ProviderCandidate } from "./scoring.ts";
 import { normalizeScoringWeights } from "./scoring.ts";
 import type { RouterStrategy, RoutingContext, RoutingDecision } from "./routerStrategy.ts";
@@ -81,7 +83,7 @@ type Prepared =
 
 /** Score rounded to four decimals for the log. */
 function formatScore(value: number): string {
-  return String(Number(value.toFixed(4)));
+  return Number.isFinite(value) ? String(Number(value.toFixed(4))) : "invalid";
 }
 
 export class DecisionStrategyImpl implements RouterStrategy {
@@ -143,9 +145,11 @@ export class DecisionStrategyImpl implements RouterStrategy {
         context,
         phase?.phase,
         options,
-        weights
+        weights,
+        turn.continuation
       );
       const execute = async (signal: AbortSignal | null | undefined) => {
+        if (signal?.aborted) return decisionFailure("refused");
         // The producer owns the generation and cache write, not each waiter.
         // This prevents older results or cancelled callers from overwriting
         // a later classification of the same task.
@@ -181,12 +185,16 @@ export class DecisionStrategyImpl implements RouterStrategy {
       };
       // Never share a request-bound in-process dispatcher. Include the
       // actual transmitted hints in the flight key, not the long-lived cache.
+      // Native Jev uses an independent flight: bound the whole operation
+      // (including credential lookup), without caching or joining requests.
       const flightKey =
-        taskKey && config.decider !== "combo-model"
-          ? opaqueTokenFingerprint(JSON.stringify([taskKey, instructions]), {
-              key: this.taskKeySecret,
-            })
-          : null;
+        kind === "systemone"
+          ? Symbol()
+          : taskKey && config.decider !== "combo-model"
+            ? opaqueTokenFingerprint(JSON.stringify([taskKey, instructions]), {
+                key: this.taskKeySecret,
+              })
+            : null;
       const started = Date.now();
       const flight = flightKey
         ? await this.flights.run(
@@ -207,9 +215,12 @@ export class DecisionStrategyImpl implements RouterStrategy {
       }
       const rejected = decisionRejectionReason(result, options, config.minConfidence, config);
       if (rejected) {
-        const detail = result.ok
-          ? `confidence=${formatScore((result as DecisionChoiceSuccess).confidence)}; minimum=${config.minConfidence}`
-          : undefined;
+        const answer = result.ok ? (result as DecisionChoiceSuccess) : undefined;
+        const detail = answer
+          ? `choice=${Object.hasOwn(options, answer.choice) ? JSON.stringify(answer.choice) : "outside_menu"}; confidence=${formatScore(answer.confidence)}; minimum=${config.minConfidence ?? "none"}; probabilities=${JSON.stringify(validatedDecisionProbabilities(answer, options) ?? {})}`
+          : !result.ok && Number.isInteger(result.status) && result.status! >= 100 && result.status! <= 599
+            ? `httpStatus=${result.status}`
+            : undefined;
         if (result.ok && rejected === "low_confidence") {
           recordDecisionMetric(metricName, {
             kind: "rejectedChoice",
@@ -326,17 +337,25 @@ export class DecisionStrategyImpl implements RouterStrategy {
     const decision = context.decision;
     const resolved = decision?.config;
     if (!decision || !resolved?.valid) return { skip: "not_configured" };
-    const { config } = resolved;
-    const turn = extractDecisionUserTurn(decision.body ?? { messages: context.messages }, (text) =>
+    const config = effectiveDecisionConfig(resolved.config);
+    const body = decision.body ?? { messages: context.messages };
+    const turn = extractDecisionUserTurn(body, (text) =>
       opaqueTokenFingerprint(text, { key: this.taskKeySecret })
-    );
+    ) ?? (config.decider === "systemone" ? extractImageOnlyDecisionTurn(body) : null);
     if (!turn) return { skip: "no_user_text", kind: config.decider };
-    const effectiveConfig = config;
-    const phase = effectiveConfig.phaseAware
-      ? analyzeTaskPhase(decision.body ?? { messages: context.messages }, turn)
+    const phase = config.phaseAware
+      ? analyzeTaskPhase(body, turn, config.decider === "systemone")
       : undefined;
     const menu = buildDecisionMenu(candidates, config.maxCandidates);
-    if (menu.length < 2) return { skip: "single_option", kind: config.decider };
+    // A sole ordinary target needs no decision. A protected target still
+    // requires explicit authorization; never turn it into an ordinary fallback.
+    const requiresAuthorization =
+      config.decider === "systemone" &&
+      menu.length === 1 &&
+      getDecisionOnlyModels(resolved).has(menu[0]);
+    if (menu.length < 2 && !requiresAuthorization) {
+      return { skip: "single_option", kind: config.decider };
+    }
     const options = describeDecisionMenu(
       menu,
       candidates,
@@ -344,7 +363,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
       config.includeModelCosts
     );
     return {
-      config: effectiveConfig,
+      config,
       decision,
       options,
       turn,

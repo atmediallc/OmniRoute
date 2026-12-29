@@ -63,14 +63,16 @@ function toolPhase(raw: unknown): TaskPhase {
   const call = record(raw);
   const fn = record(call.function);
   const name =
-    typeof (fn.name ?? call.name) === "string" ? String(fn.name ?? call.name).toLowerCase() : "";
+    typeof (fn.name ?? call.name) === "string"
+      ? String(fn.name ?? call.name).toLowerCase().split(".").pop() ?? ""
+      : "";
   if (/^(read|glob|grep|read_file|list_files|search_files|websearch|webfetch)$/.test(name))
     return "research";
-  if (/^(edit|write|multiedit|apply_patch|write_file|edit_file|replace_in_file)$/.test(name))
+  if (/^(edit|write|multiedit|apply_patch|write_file|edit_file|replace_in_file|str_replace)$/.test(name))
     return "implementation";
   if (/^(test|run_tests|run_test)$/.test(name)) return "testing";
-  if (/^(plan|enterplanmode|exitplanmode)$/.test(name)) return "planning";
-  if (/^(bash|shell|exec_command|run_shell|terminal)$/.test(name)) {
+  if (/^(plan|update_plan|enterplanmode|exitplanmode)$/.test(name)) return "planning";
+  if (/^(bash|shell|shell_command|exec_command|run_shell|terminal)$/.test(name)) {
     // Inspect only a bounded local prefix; do not log or return it.
     let args = call.input ?? call.arguments ?? fn.arguments;
     if (typeof args === "string" && args.length <= 4096) {
@@ -82,8 +84,11 @@ function toolPhase(raw: unknown): TaskPhase {
     }
     const command = record(args).command ?? record(args).cmd;
     if (typeof command !== "string") return "unknown";
+    // Never infer routine activity from a truncated or compound command.
+    if (command.length > 4096 || /[;&|\n\r`]/.test(command) || command.includes("$(")) {
+      return "unknown";
+    }
     const prefix = command.slice(0, 160).trim();
-    if (/[;&|\n]/.test(prefix)) return "unknown";
     if (
       /^(?:npm|pnpm|bun|yarn)\s+(?:run\s+)?(?:test|typecheck|lint)(?:\s|$)|^(?:pytest|vitest|tsc|cargo test|go test)\b/.test(
         prefix
@@ -108,13 +113,33 @@ function phasesForMessage(value: unknown): TaskPhase[] {
     if (item.function_call) calls.push(item.function_call);
   } else if (item.type === "function_call" || item.type === "custom_tool_call") {
     calls.push(item);
+  } else if (item.type === "apply_patch_call") {
+    return ["implementation"];
+  } else if (item.type === "shell_call" || item.type === "local_shell_call") {
+    // Native Responses shell arguments have a different envelope. Inspect a
+    // single command locally; mixed commands are deliberately unknown.
+    const action = record(item.action);
+    const commands = action.commands;
+    if (Array.isArray(commands) && commands.length === 1 && typeof commands[0] === "string")
+      return [toolPhase({ name: "shell", input: { command: commands[0] } })];
+    if (
+      Array.isArray(action.command) &&
+      action.command.length > 0 &&
+      action.command.length <= 64 &&
+      action.command.every((part) => typeof part === "string" && part.length <= 160)
+    )
+      return [toolPhase({ name: "shell", input: { command: action.command.join(" ") } })];
+    return ["unknown"];
+  } else if (item.type === "computer_call") {
+    return ["unknown"];
   }
   return calls.map(toolPhase);
 }
 
 export function analyzeTaskPhase(
   body: unknown,
-  turn = extractDecisionUserTurn(body)
+  turn = extractDecisionUserTurn(body),
+  latestActivity = false
 ): TaskPhaseSignal {
   if (!turn) return { phase: "unknown", boundary: -1 };
   let phase = classifyTaskPhase(turn.state);
@@ -133,7 +158,7 @@ export function analyzeTaskPhase(
     if (!phases.length) continue;
     const next = phases.every((p) => p === phases[0]) ? phases[0] : "unknown";
     // Reading files during planning is not itself a transition to implementation.
-    if (next === "research" && (phase === "architecture" || phase === "planning")) continue;
+    if (!latestActivity && next === "research" && (phase === "architecture" || phase === "planning")) continue;
     if (next !== phase) {
       phase = next;
       boundary = i;
