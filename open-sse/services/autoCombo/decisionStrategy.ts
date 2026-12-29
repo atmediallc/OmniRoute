@@ -27,6 +27,7 @@ import {
   buildDecisionMenu,
   describeDecisionMenu,
   extractDecisionUserTurn,
+  extractImageOnlyDecisionTurn,
   type DecisionUserTurn,
 } from "../decision/menu.ts";
 import type { DecisionRoutingConfig } from "../decision/schema.ts";
@@ -330,9 +331,10 @@ export class DecisionStrategyImpl implements RouterStrategy {
     const resolved = decision?.config;
     if (!decision || !resolved?.valid) return { skip: "not_configured" };
     const config = effectiveDecisionConfig(resolved.config);
-    const turn = extractDecisionUserTurn(decision.body ?? { messages: context.messages }, (text) =>
+    const body = decision.body ?? { messages: context.messages };
+    const turn = extractDecisionUserTurn(body, (text) =>
       opaqueTokenFingerprint(text, { key: this.taskKeySecret })
-    );
+    ) ?? (config.decider === "systemone" ? extractImageOnlyDecisionTurn(body) : null);
     if (!turn) return { skip: "no_user_text", kind: config.decider };
     const phase = config.phaseAware
       ? analyzeTaskPhase(decision.body ?? { messages: context.messages }, turn, config.decider === "systemone")

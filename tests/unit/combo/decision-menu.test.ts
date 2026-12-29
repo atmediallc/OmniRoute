@@ -19,6 +19,7 @@ import {
   describeDecisionMenu,
   extractDecisionUserText,
   extractDecisionUserTurn,
+  extractImageOnlyDecisionTurn,
 } from "../../../open-sse/services/decision/menu.ts";
 
 test("decider kinds and failure reasons are the documented closed sets", () => {
@@ -342,4 +343,25 @@ test("explicit catalog cost hints show known prices even without a comparative r
   assert.equal(result.known, "Economy; estimated cost $2 per 1M tokens");
   assert.equal(result.unknown, "Specialist; catalog price unknown");
   assert.deepEqual(describeDecisionMenu(["known", "unknown"], candidates, descriptions), descriptions);
+});
+
+test("native image-only routing uses a bounded modality label, not old goals or media bytes", () => {
+  for (const [source, type] of [["messages", "image"], ["messages", "image_url"], ["input", "input_image"]] as const) {
+    const body = { [source]: [
+      { role: "user", content: "old architecture task" },
+      { role: "user", content: [{ type, image_url: "PRIVATE_URL", source: { data: "PRIVATE_BYTES" } }] },
+    ] };
+    assert.equal(extractDecisionUserTurn(body), null);
+    const turn = extractImageOnlyDecisionTurn(body);
+    assert.equal(turn?.source, source);
+    assert.equal(turn?.continuation, false);
+    assert.match(turn?.state ?? "", /visual understanding/);
+    assert.doesNotMatch(JSON.stringify(turn), /PRIVATE|old architecture/);
+  }
+  assert.equal(extractImageOnlyDecisionTurn({ messages: [{ role: "user", content: [
+    { type: "tool_result", content: "PRIVATE" }, { type: "image" },
+  ] }] }), null);
+  assert.equal(extractImageOnlyDecisionTurn({ messages: [
+    { role: "user", content: [{ type: "image" }] }, { role: "assistant", content: "done" },
+  ] }), null);
 });

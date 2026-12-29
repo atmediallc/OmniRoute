@@ -117,7 +117,7 @@ export function buildSemanticRanking(
 /** No request content, system prompt, tool results or account identity is included. */
 export function decisionInstructions(
   enabled: boolean | undefined,
-  context: Partial<Pick<RoutingContext, "taskType" | "estimatedInputTokens" | "requestHasTools">>
+  context: Partial<Pick<RoutingContext, "taskType" | "estimatedInputTokens" | "requestHasTools" | "requestHasVision">>
 ): string | undefined {
   if (!enabled) return undefined;
   const hints: string[] = [];
@@ -128,6 +128,7 @@ export function decisionInstructions(
   if (typeof context.requestHasTools === "boolean") {
     hints.push(`Tool calling required: ${context.requestHasTools ? "yes" : "no"}.`);
   }
+  if (context.requestHasVision === true) hints.push("Visual input present: yes.");
   if (context.taskType === "coding" || context.taskType === "analysis") {
     hints.push(`Task classification hint: ${context.taskType}.`);
   }

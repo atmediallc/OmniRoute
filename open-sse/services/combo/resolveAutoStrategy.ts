@@ -750,6 +750,7 @@ export async function resolveAutoStrategyOrder(
           {
             taskType,
             requestHasTools,
+            ...(nativeDecision ? { requestHasVision: mediaRequirements.requiresVision } : {}),
             lastKnownGoodProvider,
             // #11181: the Routing tab persists an LKGP on/off toggle and
             // LKGPStrategy guards on `context.lkgpEnabled === false`, but the

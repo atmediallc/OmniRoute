@@ -157,3 +157,13 @@ test("native Responses tool variants contribute only bounded activity labels", (
   assert.equal(phaseOf({ type: "shell_call", action: { commands: ["bun test private.ts"] } }, "shell_call_output"), "testing");
   assert.equal(phaseOf({ type: "shell_call", action: { commands: ["bun test", "git push"] } }, "shell_call_output"), "unknown");
 });
+
+test("native guidance exposes visual requirements independently of text classification", () => {
+  const instructions = phaseDecisionInstructions(
+    { decider: "systemone", contextAware: true },
+    { requestHasVision: true, requestHasTools: true }, "unknown",
+    { general: "General coding", visual: "UI and visual understanding" }
+  );
+  assert.match(instructions ?? "", /Visual input present: yes/);
+  assert.match(instructions ?? "", /Tool calling required: yes/);
+});

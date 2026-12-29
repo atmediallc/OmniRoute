@@ -21,3 +21,5 @@ Opt in under Smart Routing / Decision model. Jev (TypeSafe System One or another
 Example for a six-model programming combo: describe each model, assign Economy and Strategic roles where useful, Jev automatically receives phase and known price hints, and reserve specialist models with Decision only only when you keep at least one ordinary eligible fallback. Review actual decisions and fallback reasons, not forced traffic percentages.
 
 The native API contract is documented at https://docs.typesafe.ai/api/system-one and https://docs.typesafe.ai/primitives/score. Provider invoices, subscription opportunity cost, request-time cache hit counts and end-to-end task-level cost per verified success still require client/billing/evaluator evidence. Full Node/Bun CI and live calibration are required before production use.
+
+Native Jev also receives a visual-input flag when present. A current image-only human turn can use a fixed modality description without sending the image, URL, or previous unrelated task. Tool-output-only messages do not become image-only human turns.

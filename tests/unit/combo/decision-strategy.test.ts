@@ -1032,3 +1032,20 @@ test("a sole protected native target still requires Jev authorization", async ()
   });
   await assert.rejects(unavailable.selectAsync(pool.slice(1), context(config)), /No ordinary fallback candidates/);
 });
+
+test("native Jev receives a safe visual state for an explicit image-only request", async () => {
+  const spy = spyDecider(picked("capable"));
+  const strategy = new DecisionStrategyImpl({ fallback: rules, isEnabled: () => true, createDecider: spy.createDecider });
+  const body = { messages: [
+    { role: "user", content: "old architecture goal" },
+    { role: "user", content: [{ type: "image_url", image_url: { url: "PRIVATE_IMAGE" } }] },
+  ] };
+  const result = await strategy.selectAsync(pool, {
+    ...context({ decider: "systemone" }, body), requestHasVision: true,
+  });
+  assert.equal(result.acceptedDecisionModel, "capable");
+  assert.equal(spy.requests.length, 1);
+  assert.match(spy.requests[0].state, /visual understanding/);
+  assert.match(spy.requests[0].instructions ?? "", /Visual input present: yes/);
+  assert.doesNotMatch(JSON.stringify(spy.requests), /PRIVATE_IMAGE|old architecture goal/);
+});
