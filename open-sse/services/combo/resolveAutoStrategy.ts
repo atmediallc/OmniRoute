@@ -474,7 +474,7 @@ export async function resolveAutoStrategyOrder(
     }
     eligibleTargets = filterTargetsByRequestCompatibility(eligibleTargets, body, log, combo.name, {
       ...resolveOutputLimitPolicy(config, settings, deps.sourceFormat, "strict"),
-    });
+    }, mediaRequirements);
     if (eligibleTargets.length === 0) {
       return {
         earlyResponse: errorResponse(
@@ -498,7 +498,7 @@ export async function resolveAutoStrategyOrder(
       failOpen: compatFilterFailOpen,
       ...resolveOutputLimitPolicy(config, settings, deps.sourceFormat),
       preserveStrategyOrder: true,
-    });
+    }, mediaRequirements);
     if (eligibleTargets.length === 0) {
       const exhaustion = describeCapabilityFilterExhaustion(before, body, combo.name);
       if (exhaustion) {

@@ -3,7 +3,7 @@
  */
 
 import { getDbInstance } from "../db/core";
-import { upsertSemanticMemoryPoint, deleteSemanticMemoryPoint, type QdrantConfig } from "./qdrant";
+import { upsertSemanticMemoryPoint, deleteSemanticMemoryPoint, getQdrantConfig, sameQdrantIndex, type QdrantConfig } from "./qdrant";
 import { withMemoryIndexLock } from "./indexOperations";
 import { Memory, MemoryType } from "./types";
 import { logger } from "../../../open-sse/utils/logger.ts";
@@ -188,6 +188,9 @@ export function readMemoryForIndex(id: string): Memory | null {
 
 /** Caller owns the per-memory index lock. */
 export async function syncMemoryToQdrant(memory: Memory, cfg?: QdrantConfig): Promise<boolean> {
+  const config = cfg ?? await getQdrantConfig();
+  if (!config.enabled) return true;
+  if (!config.host) return false;
   const result = await upsertSemanticMemoryPoint({
     id: memory.id,
     apiKeyId: memory.apiKeyId,
@@ -197,8 +200,8 @@ export async function syncMemoryToQdrant(memory: Memory, cfg?: QdrantConfig): Pr
     metadata: memory.metadata,
     createdAt: memory.createdAt.toISOString(),
     expiresAt: memory.expiresAt?.toISOString() ?? null,
-  }, cfg);
-  if (result.ok || result.error === "not_configured") return true;
+  }, config);
+  if (result.ok) return sameQdrantIndex(config, await getQdrantConfig());
   log.warn("qdrant.upsert.fail", { id: memory.id, error: sanitizeErrorMessage(result.error ?? "unknown") });
   return false;
 }
@@ -438,12 +441,12 @@ export async function updateMemory(
  * D15 (bug #3): MUST call both vec.deleteVector AND deleteSemanticMemoryPoint
  * before the SQLite DELETE to keep all stores in sync.
  */
-export async function deleteMemory(id: string): Promise<boolean> {
+export async function deleteMemory(id: string, options: { index?: boolean } = {}): Promise<boolean> {
   if (!id || typeof id !== "string") return false;
 
   return withMemoryIndexLock(id, async () => {
     // 1. Delete from sqlite-vec (best-effort — does not fail if vec not loaded)
-    const vec = getVectorStore();
+    const vec = options.index !== false ? getVectorStore() : null;
     if (vec) {
       await vec.deleteVector(id).catch((e: unknown) =>
         log.warn("memory.vec.delete.fail", {
@@ -454,12 +457,18 @@ export async function deleteMemory(id: string): Promise<boolean> {
     }
 
     // 2. Delete from Qdrant (best-effort — already existed before plan 21)
-    await deleteSemanticMemoryPoint(id).catch((e: unknown) =>
-      log.warn("memory.qdrant.delete.fail", {
-        id,
-        error: sanitizeErrorMessage(e instanceof Error ? e.message : String(e)),
-      })
-    );
+    if (options.index !== false) {
+      try {
+        const deleted = await deleteSemanticMemoryPoint(id);
+        if (!deleted.ok && deleted.error !== "not_configured") {
+          log.warn("memory.qdrant.delete.fail", { id, error: sanitizeErrorMessage(deleted.error ?? "unknown") });
+        }
+      } catch (err: unknown) {
+        log.warn("memory.qdrant.delete.fail", {
+          id, error: sanitizeErrorMessage(err instanceof Error ? err.message : String(err)),
+        });
+      }
+    }
 
     // 3. Delete from SQLite
     const db = getDbInstance();

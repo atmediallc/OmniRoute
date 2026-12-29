@@ -51,7 +51,7 @@ export async function verifyExtractionPipeline(
   } finally {
     if (createdMemory) {
       try {
-        await deleteMemory(createdMemory.id);
+        await deleteMemory(createdMemory.id, { index: false });
       } catch {
         // Cleanup best-effort — don't mask original error
       }

@@ -153,6 +153,14 @@ export function normalizeQdrantConfig(settings: Record<string, unknown>): Qdrant
   };
 }
 
+/** Compare index destinations without logging or exposing connection credentials. */
+export function sameQdrantIndex(a: QdrantConfig, b: QdrantConfig): boolean {
+  return a.enabled === b.enabled &&
+    a.host === b.host && a.port === b.port &&
+    a.collection === b.collection && a.embeddingModel === b.embeddingModel &&
+    a.apiKey === b.apiKey;
+}
+
 export async function getQdrantConfig(): Promise<QdrantConfig> {
   const settings = (await getSettings()) as Record<string, unknown>;
   return normalizeQdrantConfig(settings);
@@ -202,13 +210,13 @@ export async function getQdrantCollectionMetadata(options?: {
   return readCollection(cfg);
 }
 
-export async function checkQdrantHealth(options?: { allowDisabled?: boolean }): Promise<{
+export async function checkQdrantHealth(options?: { allowDisabled?: boolean; config?: QdrantConfig }): Promise<{
   ok: boolean;
   latencyMs: number;
   error?: string;
   collection?: QdrantCollectionMetadata;
 }> {
-  const cfg = await getQdrantConfig();
+  const cfg = options?.config ?? await getQdrantConfig();
   const start = Date.now();
   if ((!cfg.enabled && !options?.allowDisabled) || !cfg.host) {
     return { ok: false, latencyMs: 0, error: "not_configured" };
@@ -228,10 +236,11 @@ export async function checkQdrantHealth(options?: { allowDisabled?: boolean }): 
       try {
         assertCollectionWidth(collection, expected);
       } catch (error) {
-        return { ok: false, latencyMs, collection, error: String((error as Error).message) };
+        return { ok: false, latencyMs: Date.now() - start, collection,
+          error: error instanceof Error ? error.message : String(error) };
       }
     }
-    return { ok: true, latencyMs, collection };
+    return { ok: true, latencyMs: Date.now() - start, collection };
   } catch (err) {
     return {
       ok: false,
@@ -552,10 +561,22 @@ export async function verifyQdrantPipeline(cfg: QdrantConfig): Promise<void> {
       }] }),
     });
     if (!write.ok) throw new Error(`Qdrant verification write HTTP ${write.status}`);
-    const read = await qdrantFetch(cfg, `${collection}/points/${id}`, { method: "GET" });
-    if (!read.ok) throw new Error(`Qdrant verification read HTTP ${read.status}`);
-    const data = await read.json() as { result?: { id?: unknown; payload?: { kind?: unknown } } };
-    if (data.result?.id !== id || data.result.payload?.kind !== "omniroute_health_probe") {
+    const read = await qdrantFetch(cfg, `${collection}/points/search`, {
+      method: "POST",
+      body: JSON.stringify({
+        vector: name ? { name, vector } : vector,
+        limit: 1,
+        filter: { must: [{ has_id: [id] }, { key: "kind", match: { value: "omniroute_health_probe" } }] },
+        with_payload: true,
+      }),
+    });
+    if (!read.ok) throw new Error(`Qdrant verification search HTTP ${read.status}`);
+    const data = await read.json() as {
+      result?: Array<{ id?: unknown; payload?: { kind?: unknown } }>;
+    };
+    if (!Array.isArray(data.result) || !data.result.some(
+      (point) => point.id === id && point.payload?.kind === "omniroute_health_probe"
+    )) {
       throw new Error("Qdrant verification point was not recovered");
     }
   } catch (err) {

@@ -12,7 +12,7 @@ import { resolveEmbeddingSource, embed, withMeasuredDimensions } from "./embeddi
 import type { EmbeddingResolution } from "./embedding/types";
 import { getVectorStore } from "./vectorStore";
 import { getMemorySettings } from "./settings";
-import { checkQdrantHealth, getQdrantConfig, type QdrantConfig } from "./qdrant";
+import { checkQdrantHealth, getQdrantConfig, sameQdrantIndex, type QdrantConfig } from "./qdrant";
 import { readMemoryForIndex, syncMemoryToQdrant } from "./store";
 import { withMemoryIndexLock } from "./indexOperations";
 import { logger } from "../../../open-sse/utils/logger.ts";
@@ -104,6 +104,7 @@ async function reindexOneItem(
         await vec.upsertVector(item.id, embeddingResult.vector);
       }
       if (qdrant.enabled && !(await syncMemoryToQdrant(memory, qdrant))) return "error";
+      if (!sameQdrantIndex(qdrant, await getQdrantConfig())) return "error";
       markMemoryNeedsReindex(item.id, false);
       return "processed";
     } catch (err: unknown) {
@@ -115,7 +116,7 @@ async function reindexOneItem(
 
 /**
  * Process up to `limit` memories that are marked needs_reindex=1.
- * Generates embedding + upserts into sqlite-vec for each.
+ * Generates embeddings for available local and configured Qdrant indexes.
  * Errors on individual items are caught and counted — they do NOT abort the batch.
  *
  * @returns { processed: number; errors: number }
@@ -132,7 +133,7 @@ export async function runReindexBatch(limit = 100): Promise<{ processed: number;
 
   const qdrant = await getQdrantConfig();
   if (qdrant.enabled) {
-    const health = await checkQdrantHealth();
+    const health = await checkQdrantHealth({ config: qdrant });
     if (!health.ok) {
       log.warn("memory.reindex.qdrant.unavailable", { error: sanitizeErrorMessage(health.error ?? "unknown") });
       return { processed: 0, errors: queue.length };

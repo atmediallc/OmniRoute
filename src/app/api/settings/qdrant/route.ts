@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isAuthenticated } from "@/shared/utils/apiAuth";
 import { QdrantSettingsUpdateSchema } from "@/shared/schemas/qdrant";
-import { getQdrantConfig, normalizeQdrantConfig } from "@/lib/memory/qdrant";
+import { getQdrantConfig, normalizeQdrantConfig, sameQdrantIndex } from "@/lib/memory/qdrant";
+import { markAllMemoriesNeedReindex } from "@/lib/db/memoryVec";
 import { updateSettings, getSettings } from "@/lib/db/settings";
 import { invalidateMemorySettingsCache } from "@/lib/memory/settings";
 import { sanitizeErrorMessage } from "@omniroute/open-sse/utils/error.ts";
@@ -75,7 +76,13 @@ export async function PUT(request: NextRequest) {
       updates.qdrantApiKey = body.apiKey === "" ? null : body.apiKey;
     }
 
+    const previous = await getQdrantConfig();
     const newSettings = (await updateSettings(updates)) as Record<string, unknown>;
+    const next = normalizeQdrantConfig(newSettings);
+    if (next.enabled && !sameQdrantIndex(previous, next)) {
+      // Preserve existing collections; the explicit reindex action fills the new index.
+      markAllMemoriesNeedReindex();
+    }
     // #5597 follow-up: bust the module-level memory-settings cache so the retrieval
     // layer (getMemorySettings) picks up the new vectorStore/qdrant config without a
     // process restart — mirrors src/app/api/settings/memory/route.ts.
