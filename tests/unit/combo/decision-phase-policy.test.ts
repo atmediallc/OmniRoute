@@ -215,3 +215,41 @@ test("simple named test scripts and repository reads classify without exposing c
     assert.equal(result.phase, phase, command);
   }
 });
+
+
+test("native shell activity recognizes bounded homogeneous lists without treating mixed work as routine", () => {
+  for (const [command, expected] of [
+    ["cd /repo && bun run test:unit", "testing"],
+    ["rg 'a|b' src | head -n 10", "research"],
+    ["git ls-files && git rev-parse HEAD", "research"],
+    ["cd /repo && git diff", "review"],
+    ["bun test && git push", "unknown"],
+    ["git status || git push", "unknown"],
+    ["find . -exec git push {} ;", "unknown"],
+    ["rg foo > output", "unknown"],
+  ] as const) {
+    assert.equal(analyzeTaskPhase({ messages: [
+      { role: "user", content: "Implement the migration" },
+      ...call("Bash", { command }),
+    ] }, undefined, true).phase, expected, command);
+  }
+});
+
+test("native unknown activity retains only earlier recognized activity as a separate hint", () => {
+  const body = { messages: [
+    { role: "user", content: "Design architecture" },
+    ...call("Edit", { path: "PRIVATE" }),
+    ...call("Agent", { prompt: "PRIVATE" }),
+  ] };
+  const signal = analyzeTaskPhase(body, undefined, true);
+  assert.equal(signal.phase, "unknown");
+  assert.equal(signal.lastKnownPhase, "implementation");
+  const instructions = phaseDecisionInstructions(
+    { decider: "systemone", phaseAware: true }, {}, signal.phase, {}, undefined, true,
+    signal.lastKnownPhase
+  );
+  assert.match(instructions ?? "", /Earlier recognized activity in this turn: implementation/);
+  assert.match(instructions ?? "", /not evidence that the work is routine/);
+  assert.doesNotMatch(instructions ?? "", /PRIVATE/);
+  assert.equal(analyzeTaskPhase({ messages: [...body.messages, { role: "user", content: "New task" }] }, undefined, true).lastKnownPhase, undefined);
+});
