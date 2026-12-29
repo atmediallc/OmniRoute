@@ -53,3 +53,39 @@ test("last waiter aborts its producer; later calls can start a new flight", asyn
   const later = await flights.run("same", undefined, 100, async () => decisionFailure("timeout"));
   assert.equal(later.joined, false);
 });
+
+test("unique request symbols enforce deadlines without coalescing native decisions", async () => {
+  const flights = new DecisionSingleFlight();
+  let calls = 0;
+  const execute = async () => {
+    calls++;
+    return decisionFailure("timeout");
+  };
+  const results = await Promise.all([
+    flights.run(Symbol(), undefined, 1000, execute),
+    flights.run(Symbol(), undefined, 1000, execute),
+  ]);
+  assert.equal(calls, 2);
+  assert.ok(results.every((entry) => !entry.joined));
+  assert.deepEqual(
+    (await flights.run(Symbol(), undefined, 10, () => new Promise(() => {}))).result,
+    decisionFailure("timeout")
+  );
+});
+
+test("pre-aborted native request never starts its producer; thrown producer is contained", async () => {
+  const flights = new DecisionSingleFlight();
+  const controller = new AbortController();
+  controller.abort();
+  let calls = 0;
+  const aborted = await flights.run(Symbol(), controller.signal, 100, async () => {
+    calls++;
+    return decisionFailure("timeout");
+  });
+  assert.equal(calls, 0);
+  assert.deepEqual(aborted.result, decisionFailure("refused"));
+  const failed = await flights.run(Symbol(), undefined, 100, async () => {
+    throw new Error("PRIVATE CREDENTIAL ERROR");
+  });
+  assert.deepEqual(failed.result, decisionFailure("network_error"));
+});

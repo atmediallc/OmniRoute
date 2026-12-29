@@ -1,4 +1,5 @@
 import { decisionFailure, type DecisionChoiceResult } from "./types.ts";
+import { DECISION_DEADLINE_EXPIRED } from "./config.ts";
 
 type Flight = {
   controller: AbortController;
@@ -10,9 +11,11 @@ type Flight = {
  * Process-local, bounded coalescing of identical external decision calls.
  * A caller abort only detaches that caller. The upstream call is cancelled
  * when the last waiter leaves. No completed result is retained here.
+ * A unique symbol gives an independent request the same deadline and cancellation
+ * guarantees without sharing any decision.
  */
 export class DecisionSingleFlight {
-  private readonly active = new Map<string, Flight>();
+  private readonly active = new Map<string | symbol, Flight>();
 
   private readonly capacity: number;
 
@@ -21,7 +24,7 @@ export class DecisionSingleFlight {
   }
 
   async run(
-    key: string,
+    key: string | symbol,
     signal: AbortSignal | null | undefined,
     timeoutMs: number,
     execute: (signal: AbortSignal) => Promise<DecisionChoiceResult>
@@ -38,7 +41,7 @@ export class DecisionSingleFlight {
       const deadline = new Promise<DecisionChoiceResult>((resolve) => {
         timer = setTimeout(() => {
           resolve(decisionFailure("timeout"));
-          controller.abort();
+          controller.abort(DECISION_DEADLINE_EXPIRED);
         }, timeoutMs);
       });
       const created: Flight = {
@@ -47,7 +50,9 @@ export class DecisionSingleFlight {
         promise: Promise.race([
           deadline,
           Promise.resolve()
-            .then(() => execute(controller.signal))
+            .then(() =>
+              controller.signal.aborted ? decisionFailure("refused") : execute(controller.signal)
+            )
             .catch(() => decisionFailure("network_error")),
         ]).finally(() => {
           clearTimeout(timer);

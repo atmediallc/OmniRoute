@@ -72,9 +72,9 @@ describe("DecisionModelSection", () => {
     expect(previewCalls).toHaveLength(0);
   });
 
-  it("persists opt-in decision policy from the dashboard", () => {
+  it("other deciders retain their advanced decision policies", () => {
     const onConfig = vi.fn();
-    render(<Harness initial={{ routerStrategy: "decision" }} onConfig={onConfig} />);
+    render(<Harness initial={{ routerStrategy: "decision", decision: { decider: "http" } }} onConfig={onConfig} />);
     fireEvent.click(screen.getByText("Advanced settings"));
     fireEvent.click(screen.getByLabelText("Preserve decision order"));
     fireEvent.click(screen.getByLabelText("Rank fallbacks by decision probabilities"));
@@ -422,5 +422,22 @@ describe("DecisionModelSection", () => {
     await screen.findByLabelText("cheap", {}, { timeout: 8000 });
     expect(screen.queryByLabelText("Decision method")).toBeNull();
     expect(onConfig).not.toHaveBeenCalled();
+  });
+  it("native Jev hides obsolete policy knobs while keeping essential settings", () => {
+    render(<Harness initial={{
+      routerStrategy: "decision",
+      decision: { decider: "systemone", minConfidence: 0.5, taskCacheMinutes: 15 },
+    }} onConfig={() => {}} />);
+    fireEvent.click(screen.getByText("Advanced settings"));
+    for (const label of [
+      "Minimum confidence", "Adaptive confidence floor (optional)",
+      "Adaptive top-two probability margin (optional)", "Task decision cache (minutes)",
+      "Preserve decision order", "Rank fallbacks by decision probabilities",
+      "Include context size and tool requirements", "Include catalog costs with custom descriptions",
+      "Reevaluate on agentic task phase changes",
+    ]) expect(screen.queryByLabelText(label)).toBeNull();
+    expect(screen.getByLabelText("Decision model")).toBeTruthy();
+    expect(screen.getByLabelText("Timeout (ms)")).toBeTruthy();
+    expect(screen.getByLabelText("Decision candidate limit (models)")).toBeTruthy();
   });
 });

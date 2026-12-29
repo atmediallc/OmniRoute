@@ -6,6 +6,7 @@ import {
   decisionRejectionReason,
   validatedDecisionProbabilities,
   prioritizeDecisionTarget,
+  effectiveDecisionConfig,
 } from "../../../open-sse/services/decision/policy.ts";
 import { getModePack } from "../../../open-sse/services/autoCombo/modePacks.ts";
 import { analyzeTaskPhase } from "../../../open-sse/services/decision/taskPhase.ts";
@@ -130,4 +131,44 @@ test("decision-only preserves exact namespaced model IDs", () => {
     config: { decider: "systemone", decisionOnlyModels: [id] },
   });
   assert.ok(models.has(id));
+});
+
+test("native settings ignore legacy tuning without mutating saved config", () => {
+  const saved = {
+    decider: "systemone" as const, minConfidence: 0.5,
+    confidenceFloor: 0.3, confidenceMargin: 0.15, taskCacheMinutes: 15,
+    phaseAware: false, contextAware: false, includeModelCosts: false,
+  };
+  const config = effectiveDecisionConfig(saved);
+  assert.equal(config.minConfidence, undefined);
+  assert.equal(config.taskCacheMinutes, 0);
+  assert.equal(config.phaseAware, true);
+  assert.equal(config.contextAware, true);
+  assert.equal(config.includeModelCosts, true);
+  assert.equal(saved.taskCacheMinutes, 15);
+  const http = { ...saved, decider: "http" as const };
+  assert.equal(effectiveDecisionConfig(http), http);
+  const weak = { ...answer, confidence: 0.33 };
+  assert.equal(decisionRejectionReason(weak, options, saved.minConfidence, config), null);
+  assert.equal(decisionRejectionReason({ ...weak, choice: "cheap" }, options, undefined, config), "invalid_response");
+  assert.equal(decisionRejectionReason({ ...weak, probabilities: { capable: 1 } }, options, undefined, config), "invalid_response");
+  assert.equal(decisionRejectionReason({ ...weak, confidence: NaN }, options, undefined, config), "invalid_response");
+});
+
+test("native validation rejects array distributions and non-string choices", () => {
+  const config = { decider: "systemone" as const };
+  const numericMenu = { "0": "first", "1": "second" };
+  const malformed = {
+    ...answer, choice: "0",
+    probabilities: [0.8, 0.2] as unknown as Record<string, number>,
+  };
+  assert.equal(decisionRejectionReason(malformed, numericMenu, undefined, config), "invalid_response");
+  assert.equal(decisionRejectionReason({ ...answer, choice: 0 as unknown as string }, numericMenu, undefined, config), "invalid_response");
+  assert.deepEqual(buildSemanticRanking([
+    { provider: "p", model: "constructor" },
+    { provider: "p", model: "cheap" },
+    { provider: "p", model: "capable" },
+  ], { cheap: 0.4, capable: 0.6 }), [
+    { provider: "p", model: "capable" }, { provider: "p", model: "cheap" },
+  ]);
 });

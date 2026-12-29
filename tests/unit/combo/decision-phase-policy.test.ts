@@ -97,7 +97,7 @@ test("phase hints only contain enumerated signals and eligible operator model ID
   assert.match(instructions!, /phase: testing/);
   assert.match(instructions!, /cheap/);
   assert.doesNotMatch(instructions!, /excluded/);
-  assert.equal(phaseDecisionInstructions({ decider: "systemone" }, {}, undefined, {}), undefined);
+  assert.match(phaseDecisionInstructions({ decider: "systemone" }, {}, undefined, {}) ?? "", /Select the best eligible model/);
 });
 
 test("dashboard draft and runtime schema round-trip the opt-in policy", () => {
@@ -115,4 +115,66 @@ test("dashboard draft and runtime schema round-trip the opt-in policy", () => {
   assert.equal(parsed?.valid, true);
   if (parsed?.valid) assert.deepEqual(parsed.config, decision);
   assert.equal(resolveDecisionRoutingConfig({ ...decision, confidenceMargin: -1 })?.valid, false);
+});
+
+test("namespaced agent shell tools identify current testing without sending command contents", () => {
+  const body = {
+    input: [
+      { type: "message", role: "user", content: "Design architecture" },
+      { type: "function_call", name: "functions.exec_command", arguments: JSON.stringify({ cmd: "bun test private-test.ts" }) },
+      { type: "function_call_output", output: "private result" },
+    ],
+  };
+  const phase = analyzeTaskPhase(body);
+  assert.equal(phase.phase, "testing");
+  assert.doesNotMatch(JSON.stringify(phase), /private/);
+});
+
+test("native continuation distinguishes original architecture from recent activity", () => {
+  const body = { messages: [
+    { role: "user", content: "Design architecture, then implement" },
+    ...call("Read"),
+  ] };
+  assert.equal(analyzeTaskPhase(body).phase, "architecture");
+  const activity = analyzeTaskPhase(body, undefined, true);
+  assert.equal(activity.phase, "research");
+  const instruction = phaseDecisionInstructions(
+    { decider: "systemone", phaseAware: true, economyModel: "cheap", strategicModel: "strong" },
+    {}, activity.phase, { cheap: "routine", strong: "architecture" }, undefined, true
+  );
+  assert.match(instruction ?? "", /Agent continuation/);
+  assert.match(instruction ?? "", /Most recent observed activity: research/);
+  assert.match(instruction ?? "", /not the next action/);
+  assert.doesNotMatch(instruction ?? "", /PRIVATE OUTPUT/);
+});
+
+test("native Responses tool variants contribute only bounded activity labels", () => {
+  const phaseOf = (item: Record<string, unknown>, outputType: string) => analyzeTaskPhase({
+    input: [{ type: "message", role: "user", content: "Design architecture" },
+      item, { type: outputType, output: "PRIVATE OUTPUT" }],
+  }, undefined, true).phase;
+  assert.equal(phaseOf({ type: "apply_patch_call", operation: { diff: "PRIVATE PATCH" } }, "apply_patch_call_output"), "implementation");
+  assert.equal(phaseOf({ type: "shell_call", action: { commands: ["bun test private.ts"] } }, "shell_call_output"), "testing");
+  assert.equal(phaseOf({ type: "shell_call", action: { commands: ["bun test", "git push"] } }, "shell_call_output"), "unknown");
+});
+
+test("native guidance exposes visual requirements independently of text classification", () => {
+  const instructions = phaseDecisionInstructions(
+    { decider: "systemone", contextAware: true },
+    { requestHasVision: true, requestHasTools: true }, "unknown",
+    { general: "General coding", visual: "UI and visual understanding" }
+  );
+  assert.match(instructions ?? "", /Visual input present: yes/);
+  assert.match(instructions ?? "", /Tool calling required: yes/);
+});
+
+test("compound or oversized shell commands never become routine activity hints", () => {
+  for (const command of [
+    "git status " + " ".repeat(200) + "&& git push",
+    "git status $(git push)",
+    "git status " + "x".repeat(5000),
+  ]) {
+    const body = { messages: [{ role: "user", content: "Review architecture" }, ...call("Bash", { command })] };
+    assert.equal(analyzeTaskPhase(body, undefined, true).phase, "unknown");
+  }
 });
