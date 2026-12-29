@@ -230,7 +230,7 @@ export function describeDecisionMenu(
         return [
           id,
           includeModelCosts
-            ? `${description}; estimated cost ${Number(cost.toPrecision(3))} per 1M tokens`
+            ? `${description}; estimated cost $${Number(cost.toPrecision(3))} per 1M tokens`
             : description,
         ];
       }
