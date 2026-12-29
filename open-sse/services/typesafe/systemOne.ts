@@ -53,6 +53,7 @@ export type SystemOneChoiceUnavailable = {
   ok: false;
   reason: SystemOneUnavailableReason;
   status: number | null;
+  retryAfterMs?: number;
   /** Sanitized, safe to log or put in a decision-trace detail field. */
   detail: string;
 };
@@ -275,7 +276,10 @@ export async function evaluateSystemOneChoice(
   // Status only. Upstream bodies can echo the state or the key.
   if (failure.reason === "http_error") {
     const status = failure.status ?? null;
-    return unavailable("http_error", `System One returned HTTP ${status}`, status);
+    return {
+      ...unavailable("http_error", `System One returned HTTP ${status}`, status),
+      ...(failure.retryAfterMs !== undefined ? { retryAfterMs: failure.retryAfterMs } : {}),
+    };
   }
   if (failure.reason === "timeout") {
     return unavailable("timeout", `System One timed out after ${timeoutMs}ms`);

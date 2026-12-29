@@ -142,3 +142,18 @@ test("egress goes through safeOutboundFetch with the provider guard, no bare fet
   assert.doesNotMatch(source, /\?\?\s*fetch\b/);
   assert.doesNotMatch(source, /globalThis\.fetch/);
 });
+
+test("Retry-After is bounded and only numeric delay is returned for eligible statuses", async () => {
+  for (const [status, header, expected] of [
+    [429, "90", 90_000], [503, "999999", 300_000],
+    [429, "PRIVATE", undefined], [401, "90", undefined],
+  ] as const) {
+    const result = await postDecisionJson({
+      url: "https://decider.invalid/x", headers: {}, body: {}, timeoutMs: 500,
+      transport: async () => new Response("PRIVATE", { status, headers: { "Retry-After": header } }),
+    });
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.equal(result.retryAfterMs, expected);
+    assert.doesNotMatch(JSON.stringify(result), /PRIVATE/);
+  }
+});

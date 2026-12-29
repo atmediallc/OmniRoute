@@ -9,6 +9,9 @@ import {
   type EvaluateSystemOneChoiceOptions,
   type SystemOneChoiceUnavailable,
 } from "../typesafe/systemOne.ts";
+import { randomBytes } from "node:crypto";
+import { opaqueTokenFingerprint } from "../../utils/opaqueTokenFingerprint.ts";
+import { createDecisionCooldown, DECISION_FAILURE_COOLDOWN_MS, type DecisionCooldown } from "./config.ts";
 import { validatedDecisionProbabilities } from "./policy.ts";
 import { resolveDecisionApiKey } from "./credentials.ts";
 import {
@@ -27,11 +30,19 @@ export interface SystemOneDeciderOptions {
   resolveApiKey?: () => Promise<string | null>;
   evaluate?: (options: EvaluateSystemOneChoiceOptions) => Promise<SystemOneChoiceResult>;
   now?: () => number;
+  cooldown?: DecisionCooldown;
 }
+
+// Separate from generic HTTP endpoints. Keyed by the resolved credential so
+// a different account or a rotated key is not blocked by another account.
+const nativeCooldown = createDecisionCooldown();
+const cooldownSecret = randomBytes(32);
+const ACCOUNT_COOLDOWN_MS = 300_000;
 
 export function createSystemOneDecider(options: SystemOneDeciderOptions): Decider {
   const evaluate = options.evaluate ?? evaluateSystemOneChoice;
   const now = options.now ?? Date.now;
+  const cooldown = options.cooldown ?? (options.evaluate ? createDecisionCooldown(now) : nativeCooldown);
   const resolveApiKey =
     options.resolveApiKey ??
     (() =>
@@ -47,6 +58,8 @@ export function createSystemOneDecider(options: SystemOneDeciderOptions): Decide
     // A delayed credential lookup must not start a paid call after cancellation.
     if (request.signal?.aborted) return decisionFailure("refused");
     if (!apiKey) return decisionFailure("missing_credential");
+    const key = opaqueTokenFingerprint(apiKey, { key: cooldownSecret });
+    if (cooldown.remainingMs(key) > 0) return decisionFailure("cooldown");
     const startedAt = now();
     const result = await evaluate({
       apiKey,
@@ -98,7 +111,21 @@ export function createSystemOneDecider(options: SystemOneDeciderOptions): Decide
     if (failure.reason === "missing_api_key") return decisionFailure("missing_credential");
     if (failure.reason === "empty_criteria") return decisionFailure("not_configured");
     if (failure.reason === "http_error") {
-      return decisionFailure("http_error", { status: failure.status });
+      const status = failure.status;
+      if (!request.signal?.aborted) {
+        if (status === 401 || status === 402 || status === 403) {
+          cooldown.trip(key, ACCOUNT_COOLDOWN_MS);
+        } else if (status === 429 || (status !== null && status >= 500 && status <= 599)) {
+          const delay = failure.retryAfterMs;
+          cooldown.trip(key, Number.isFinite(delay) && delay! >= 0
+            ? Math.min(ACCOUNT_COOLDOWN_MS, Math.max(DECISION_FAILURE_COOLDOWN_MS, delay!))
+            : DECISION_FAILURE_COOLDOWN_MS);
+        }
+      }
+      return decisionFailure("http_error", { status });
+    }
+    if (!request.signal?.aborted && (failure.reason === "timeout" || failure.reason === "network_error")) {
+      cooldown.trip(key);
     }
     return decisionFailure(failure.reason);
   };

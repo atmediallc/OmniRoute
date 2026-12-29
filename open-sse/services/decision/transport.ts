@@ -95,6 +95,7 @@ export type DecisionPostFailure = {
   ok: false;
   reason: DecisionFailureReason;
   status?: number;
+  retryAfterMs?: number;
   latencyMs: number;
 };
 
@@ -126,6 +127,14 @@ async function cancelBody(response: Response): Promise<void> {
   } catch {
     // The status is all the caller needs; a body that cannot be cancelled is dropped.
   }
+}
+
+/** Only a bounded numeric delay leaves the transport, never header text. */
+function retryAfterMs(value: string | null, now: number): number | undefined {
+  if (!value) return undefined;
+  const text = value.trim();
+  const ms = /^\d+$/.test(text) ? Number(text) * 1000 : Date.parse(text) - now;
+  return Number.isFinite(ms) && ms >= 0 ? Math.min(ms, 300_000) : undefined;
 }
 
 /** One decision round trip. Never throws. */
@@ -171,8 +180,15 @@ export async function postDecisionJson(options: DecisionPostOptions): Promise<De
       redirect: "error",
     });
     if (!response.ok) {
+      const delay =
+        response.status === 429 || response.status === 503
+          ? retryAfterMs(response.headers.get("Retry-After"), now())
+          : undefined;
       await cancelBody(response);
-      throw Object.assign(new DecisionTransportError("http_error"), { status: response.status });
+      throw Object.assign(new DecisionTransportError("http_error"), {
+        status: response.status,
+        ...(delay !== undefined ? { retryAfterMs: delay } : {}),
+      });
     }
     try {
       return await readBoundedJson(response);
@@ -185,11 +201,13 @@ export async function postDecisionJson(options: DecisionPostOptions): Promise<De
     const data = await Promise.race([operation(), stopped]);
     return { ok: true, data, latencyMs: elapsed() };
   } catch (error) {
-    const status = (error as { status?: unknown }).status;
+    const failure = error instanceof DecisionTransportError ? error as DecisionTransportError & { status?: number; retryAfterMs?: number } : undefined;
+    const status = failure?.status;
     return {
       ok: false,
       reason: reasonFor(error, controller),
       ...(typeof status === "number" ? { status } : {}),
+      ...(failure?.retryAfterMs !== undefined ? { retryAfterMs: failure.retryAfterMs } : {}),
       latencyMs: elapsed(),
     };
   } finally {

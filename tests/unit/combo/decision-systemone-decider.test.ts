@@ -183,3 +183,48 @@ test("systemone decider: cancellation during credential lookup prevents a paid c
   assert.deepEqual(await pending, { ok: false, reason: "refused" });
   assert.equal(evaluated, 0);
 });
+
+test("native cooldown is scoped to the actual credential and expires on a deterministic clock", async () => {
+  const { createDecisionCooldown } = await import("../../../open-sse/services/decision/config.ts");
+  let time = 1000;
+  const cooldown = createDecisionCooldown(() => time);
+  let key = "account-a";
+  let calls = 0;
+  const decide = createSystemOneDecider({
+    timeoutMs: 1000, now: () => time, cooldown, resolveApiKey: async () => key,
+    evaluate: async () => {
+      calls++;
+      return { ok: false, reason: "http_error", status: 401, detail: "PRIVATE" };
+    },
+  });
+  assert.deepEqual(await decide(request), { ok: false, reason: "http_error", status: 401 });
+  assert.deepEqual(await decide(request), { ok: false, reason: "cooldown" });
+  key = "account-b";
+  await decide(request);
+  assert.equal(calls, 2);
+  key = "account-a";
+  time += 299_999;
+  assert.equal((await decide(request)).ok, false);
+  assert.equal(calls, 2);
+  time++;
+  await decide(request);
+  assert.equal(calls, 3);
+});
+
+test("native rate-limit cooldown respects bounded Retry-After without retaining response content", async () => {
+  let time = 0;
+  let calls = 0;
+  const decide = createSystemOneDecider({
+    timeoutMs: 1000, now: () => time, resolveApiKey: async () => "rate-key",
+    evaluate: async () => {
+      calls++;
+      return { ok: false, reason: "http_error", status: 429, retryAfterMs: 90_000, detail: "PRIVATE" };
+    },
+  });
+  assert.deepEqual(await decide(request), { ok: false, reason: "http_error", status: 429 });
+  time = 89_999;
+  assert.deepEqual(await decide(request), { ok: false, reason: "cooldown" });
+  time = 90_000;
+  await decide(request);
+  assert.equal(calls, 2);
+});

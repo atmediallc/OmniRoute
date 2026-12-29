@@ -59,7 +59,7 @@ export function isSelfGatewayUrl(baseUrl: string): boolean {
 export interface DecisionCooldown {
   /** Remaining cooldown in ms for `key` (0 = callable). */
   remainingMs(key: string): number;
-  trip(key: string): void;
+  trip(key: string, durationMs?: number): void;
 }
 
 /** Per-endpoint cooldown table (#18555); `now` is a clock seam for tests. */
@@ -72,8 +72,18 @@ export function createDecisionCooldown(now: () => number = Date.now): DecisionCo
       if (left <= 0) until.delete(key);
       return Math.max(0, left);
     },
-    trip(key) {
-      until.set(key, now() + DECISION_FAILURE_COOLDOWN_MS);
+    trip(key, durationMs = DECISION_FAILURE_COOLDOWN_MS) {
+      const current = now();
+      const end = Math.max(until.get(key) ?? 0, current + durationMs);
+      until.delete(key);
+      until.set(key, end);
+      // Bound process-local state, including credentials that are rotated.
+      if (until.size > 1024) {
+        for (const [id, expiry] of until) {
+          if (expiry <= current) until.delete(id);
+        }
+        while (until.size > 1024) until.delete(until.keys().next().value!);
+      }
     },
   };
 }
