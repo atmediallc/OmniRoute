@@ -1176,3 +1176,38 @@ test("native Jev receives identical inputs for opaque, corroborated and absent a
     assert.equal(spy.requests.length, variants.length);
   }
 });
+
+test("native classifier fault cannot veto a valid protected Jev Choice or change the wire", async () => {
+  const spy = spyDecider(picked("capable", 0.33));
+  const strategy = new DecisionStrategyImpl({
+    fallback: rules,
+    isEnabled: () => true,
+    createDecider: spy.createDecider,
+  });
+  const config = { decider: "systemone", decisionOnlyModels: ["capable"] };
+  const normal = {
+    messages: [
+      { role: "user", content: "Implement the cache" },
+      { role: "assistant", content: [{ type: "tool_use", name: "opaque" }] },
+      { role: "user", content: [{ type: "tool_result", content: "PRIVATE_OUTPUT" }] },
+    ],
+  };
+  const first = await strategy.selectAsync(pool, context(config, normal));
+  Object.defineProperty(normal.messages[1], "content", {
+    get() { throw new Error("PRIVATE_CLASSIFIER_FAILURE"); },
+  });
+  const second = await strategy.selectAsync(pool, context(config, normal));
+  assert.equal(spy.requests.length, 2);
+  for (const result of [first, second]) {
+    assert.equal(result.model, "capable");
+    assert.equal(result.acceptedDecisionModel, "capable");
+    assert.equal(result.observedTaskPhase, "unknown");
+    assert.equal(result.preserveDecisionOrder, true);
+    assert.doesNotMatch(result.reason, /fallback|PRIVATE_/);
+  }
+  const wire = ({ state, options, instructions }: DecisionChoiceRequest) => ({
+    state, options, instructions,
+  });
+  assert.deepEqual(wire(spy.requests[0]), wire(spy.requests[1]));
+  assert.match(second.reason, /unknownReason=analysis_failed/);
+});

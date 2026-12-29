@@ -732,6 +732,7 @@ export async function resolveAutoStrategyOrder(
     let strategyRanking: StrategyRankingEntry[] | undefined;
     let recordTaskRecovery: RoutingDecision["recordTaskRecovery"];
     let acceptedDecisionModel: string | undefined;
+    let observedTaskPhase: RoutingDecision["observedTaskPhase"];
     const allowsTarget = (target: ResolvedComboTarget) =>
       isDecisionModelAllowed(
         parseModel(target.modelStr).model || target.modelStr,
@@ -793,6 +794,7 @@ export async function resolveAutoStrategyOrder(
         strategyRanking = decision.ranking;
         recordTaskRecovery = decision.recordTaskRecovery;
         acceptedDecisionModel = decision.acceptedDecisionModel;
+        observedTaskPhase = decision.observedTaskPhase;
         autoUsedExplicitRouter = true;
         decisionOwnsOrder = decision.preserveDecisionOrder === true;
         semanticRanking = routingStrategy === "decision" && !!decision.ranking?.length;
@@ -925,7 +927,13 @@ export async function resolveAutoStrategyOrder(
       (decisionConfig.config.decider === "systemone" || decisionConfig.config.phaseAware === true);
     if (routingStrategy === "decision" && (acceptedDecisionModel || observePhase)) {
       const semanticModel = acceptedDecisionModel;
-      const executedPhase = observePhase ? analyzeTaskPhase(body, undefined, nativeDecision).phase : undefined;
+      // Reuse the native request's classification; do not reclassify an
+      // accepted decision for telemetry. Legacy metrics retain their behavior.
+      const executedPhase = observePhase
+        ? nativeDecision
+          ? (observedTaskPhase ?? "unknown")
+          : analyzeTaskPhase(body).phase
+        : undefined;
       decisionExecutionFeedback = (winner) => {
         const model = parseModel(winner.modelStr).model || winner.modelStr;
         if (semanticModel)

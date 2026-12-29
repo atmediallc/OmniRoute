@@ -216,7 +216,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
         joined ? { kind: "coalesced" } : { kind: "fresh", latencyMs: Date.now() - started }
       );
       if (decision.signal?.aborted) {
-        return this.fallbackDecision(candidates, context, "refused", kind);
+        return this.fallbackDecision(candidates, context, "refused", kind, undefined, phase);
       }
       const rejected = decisionRejectionReason(result, options, config.minConfidence, config);
       if (rejected) {
@@ -232,7 +232,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
             model: (result as DecisionChoiceSuccess).choice,
           });
         }
-        return this.fallbackDecision(candidates, context, rejected, kind, detail);
+        return this.fallbackDecision(candidates, context, rejected, kind, detail, phase);
       }
       const answer = result as DecisionChoiceSuccess;
       chosen = this.resultChoices.get(answer) ?? this.toChosen(answer, config, options);
@@ -254,7 +254,8 @@ export class DecisionStrategyImpl implements RouterStrategy {
     const matching = recovering
       ? recoveryCandidates
       : candidates.filter((item) => item.model === chosen.choice);
-    if (!matching.length) return this.fallbackDecision(candidates, context, "out_of_menu", kind);
+    if (!matching.length)
+      return this.fallbackDecision(candidates, context, "out_of_menu", kind, undefined, phase);
     const picked = this.fallback.select(matching, context);
     recordDecisionMetric(metricName, {
       kind: "accepted",
@@ -309,6 +310,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
         config.preserveDecisionOrder === true ||
         decisionOnly.size > 0,
       acceptedDecisionModel: recovering ? undefined : chosen.choice,
+      ...(kind === "systemone" && phase && { observedTaskPhase: phase.phase }),
       ranking:
         config.semanticFailover && chosen.probabilities
           ? buildSemanticRanking(candidates, chosen.probabilities)
@@ -425,7 +427,8 @@ export class DecisionStrategyImpl implements RouterStrategy {
     context: RoutingContext,
     reason: string,
     kind?: string,
-    detail?: string
+    detail?: string,
+    phase?: TaskPhaseSignal
   ): RoutingDecision {
     recordDecisionMetric(context.decision?.comboName, { kind: "fallback", reason });
     const candidates = ordinaryDecisionCandidates(
@@ -440,6 +443,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
     const label = kind ? `decision(${kind})` : "decision";
     return {
       ...decision,
+      ...(kind === "systemone" && phase && { observedTaskPhase: phase.phase }),
       reason: `${label}: fallback (${reason}); ${detail ? `${detail}; ` : ""}${decision.reason}`,
     };
   }

@@ -197,3 +197,21 @@ test("legacy mode still preserves planning through reads and transitions on edit
   assert.equal(analyzeTaskPhase(body([call("Read"), call("Edit")])).phase, "unknown");
   assert.equal(analyzeTaskPhase(body([call("Edit")])).activity, undefined);
 });
+
+test("native classifier failure is a local unknown diagnostic and never throws", () => {
+  const request = body([call("Read")]);
+  const message = request.messages[1];
+  Object.defineProperty(message, "content", {
+    get() { throw new Error("PRIVATE_CLASSIFIER_FAILURE"); },
+  });
+  const signal = native(request);
+  assert.equal(signal.activePhase, "unknown");
+  assert.equal(signal.unknownReason, "analysis_failed");
+  assert.equal(signal.source, "insufficient");
+  assert.doesNotMatch(JSON.stringify(signal), /PRIVATE_CLASSIFIER_FAILURE/);
+  // The optional diagnostic path also tolerates an extraction fault.
+  const badEnvelope = Object.defineProperty({}, "messages", {
+    get() { throw new Error("PRIVATE_ENVELOPE_FAILURE"); },
+  });
+  assert.equal(native(badEnvelope).unknownReason, "analysis_failed");
+});

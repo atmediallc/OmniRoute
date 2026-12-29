@@ -6,6 +6,7 @@
 import { extractDecisionUserTurn } from "./menu.ts";
 import {
   resolveTaskActivity,
+  unavailableTaskActivity,
   type ActivityBatch,
   type ActivityObservation,
   type TaskActivitySignal,
@@ -357,11 +358,23 @@ function analyzeNativeTaskPhase(
 
 export function analyzeTaskPhase(
   body: unknown,
-  turn = extractDecisionUserTurn(body),
+  turn?: ReturnType<typeof extractDecisionUserTurn>,
   latestActivity = false
 ): TaskPhaseSignal {
+  if (latestActivity) {
+    // Native phase analysis is advisory only. A classification or extraction
+    // fault here must not bypass Jev or invalidate an accepted model.
+    try {
+      const nativeTurn = turn === undefined ? extractDecisionUserTurn(body) : turn;
+      return nativeTurn
+        ? analyzeNativeTaskPhase(body, nativeTurn)
+        : { phase: "unknown", boundary: -1 };
+    } catch {
+      return { phase: "unknown", boundary: -1, activity: unavailableTaskActivity() };
+    }
+  }
+  turn = turn === undefined ? extractDecisionUserTurn(body) : turn;
   if (!turn) return { phase: "unknown", boundary: -1 };
-  if (latestActivity) return analyzeNativeTaskPhase(body, turn);
   let phase = classifyTaskPhase(turn.state);
   let boundary = turn.index;
   if (!turn.continuation) return { phase, boundary };

@@ -27,6 +27,7 @@ import type { SpeedCandidate } from "./speedRanking.ts";
 import { NadirStrategyImpl, type NadirRoutingConfig } from "./nadirStrategy.ts";
 import { DecisionStrategyImpl } from "./decisionStrategy.ts";
 import type { DecisionRoutingContext } from "../decision/factory.ts";
+import type { TaskPhase } from "../decision/taskPhase.ts";
 import type { RoutingHint } from "../manifestAdapter.ts";
 
 export interface SlaRoutingPolicy {
@@ -69,6 +70,8 @@ export interface RoutingDecision {
   preserveDecisionOrder?: boolean;
   /** Exact model id authorized by an accepted decision, absent on Rules or recovery. */
   acceptedDecisionModel?: string;
+  /** Request-local diagnostics only; never used for target eligibility or ordering. */
+  observedTaskPhase?: TaskPhase;
   /** Request-local feedback; only actual successful combo failover may call this. */
   recordTaskRecovery?: (
     winner: { provider: string; model: string },

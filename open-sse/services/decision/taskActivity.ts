@@ -21,7 +21,8 @@ export type ActivityReason =
   | "administrative_activity"
   | "no_activity"
   | "unrecognized_goal"
-  | "history_truncated";
+  | "history_truncated"
+  | "analysis_failed";
 
 export interface ActivityObservation {
   kind: ActivityKind;
@@ -192,6 +193,21 @@ export function resolveTaskActivity(
     confidence: "low",
     source: "insufficient",
     unknownReason: latest.reason ?? "no_activity",
+  };
+}
+
+/** A classifier fault is an unavailable hint, never a model-selection failure. */
+export function unavailableTaskActivity(): TaskActivitySignal {
+  return {
+    goalPhase: "unknown",
+    activePhase: "unknown",
+    latestActivity: "none",
+    confidence: "low",
+    source: "insufficient",
+    unknownReason: "analysis_failed",
+    counts: {},
+    unknownReasons: {},
+    historyTruncated: false,
   };
 }
 
