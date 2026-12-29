@@ -157,3 +157,42 @@ test("Retry-After is bounded and only numeric delay is returned for eligible sta
     assert.doesNotMatch(JSON.stringify(result), /PRIVATE/);
   }
 });
+
+test("known HTTP status is preserved even when response cancellation never settles", async () => {
+  const result = await postDecisionJson({
+    url: "https://decider.invalid/x",
+    headers: {},
+    body: {},
+    timeoutMs: 100,
+    transport: async () => new Response(new ReadableStream({
+      cancel: () => new Promise(() => {}),
+    }), { status: 429, headers: { "Retry-After": "60" } }),
+  });
+  assert.equal(result.ok, false);
+  if (!result.ok) {
+    assert.equal(result.reason, "http_error");
+    assert.equal(result.status, 429);
+    assert.equal(result.retryAfterMs, 60_000);
+  }
+});
+
+test("Retry-After accepts standard HTTP dates but rejects ambiguous numeric strings", async () => {
+  const now = Date.UTC(2026, 11, 29, 12);
+  for (const [header, expected] of [
+    [new Date(now + 45_000).toUTCString(), 45_000],
+    ["1.5", undefined],
+    ["-1", undefined],
+    [new Date(now - 1000).toUTCString(), undefined],
+  ] as const) {
+    const result = await postDecisionJson({
+      url: "https://decider.invalid/x",
+      headers: {},
+      body: {},
+      timeoutMs: 100,
+      now: () => now,
+      transport: async () => new Response(null, { status: 429, headers: { "Retry-After": header } }),
+    });
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.equal(result.retryAfterMs, expected);
+  }
+});
