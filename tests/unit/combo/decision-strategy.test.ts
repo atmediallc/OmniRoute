@@ -1014,3 +1014,21 @@ test("native Jev reevaluates every continuation despite old cache and confidence
   assert.match(requests[0].options.cheap, /estimated cost/);
   assert.doesNotMatch(JSON.stringify(requests), /SECRET/);
 });
+
+test("a sole protected native target still requires Jev authorization", async () => {
+  const spy = spyDecider({ ok: true, choice: "capable", confidence: 1,
+    probabilities: { capable: 1 }, latencyMs: 1 });
+  const strategy = new DecisionStrategyImpl({
+    fallback: rules, isEnabled: () => true, createDecider: spy.createDecider,
+  });
+  const config = { decider: "systemone", decisionOnlyModels: ["capable"] };
+  const result = await strategy.selectAsync(pool.slice(1), context(config));
+  assert.equal(result.acceptedDecisionModel, "capable");
+  assert.equal(spy.requests.length, 1);
+  assert.deepEqual(Object.keys(spy.requests[0].options), ["capable"]);
+  const unavailable = new DecisionStrategyImpl({
+    fallback: rules, isEnabled: () => true,
+    createDecider: spyDecider({ ok: false, reason: "timeout" }).createDecider,
+  });
+  await assert.rejects(unavailable.selectAsync(pool.slice(1), context(config)), /No ordinary fallback candidates/);
+});

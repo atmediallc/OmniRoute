@@ -338,7 +338,12 @@ export class DecisionStrategyImpl implements RouterStrategy {
       ? analyzeTaskPhase(decision.body ?? { messages: context.messages }, turn, config.decider === "systemone")
       : undefined;
     const menu = buildDecisionMenu(candidates, config.maxCandidates);
-    if (menu.length < 2) return { skip: "single_option", kind: config.decider };
+    // A sole ordinary target needs no decision. A protected target still
+    // requires explicit authorization; never turn it into an ordinary fallback.
+    if (menu.length < 2 && !(config.decider === "systemone" &&
+        menu.length === 1 && getDecisionOnlyModels(resolved).has(menu[0]))) {
+      return { skip: "single_option", kind: config.decider };
+    }
     const options = describeDecisionMenu(
       menu,
       candidates,

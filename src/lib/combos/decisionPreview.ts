@@ -205,7 +205,7 @@ export async function buildDecisionPreview(
   if (!config) return skipped("not_configured") as DecisionPreviewResult;
   if (config.decider === "combo-model")
     return skipped("live_request_only") as DecisionPreviewResult;
-  if (menu.length < 2)
+  if (menu.length < 2 && !(config.decider === "systemone" && menu.length === 1 && restricted.has(menu[0])))
     return skipped(
       menu.length ? "single_option" : "no_eligible_candidates"
     ) as DecisionPreviewResult;

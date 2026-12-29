@@ -352,7 +352,10 @@ export async function resolveAutoStrategyOrder(
   let decisionExecutionFeedback: ((winner: ResolvedComboTarget) => void) | undefined;
 
   const nativeDecision = usesNativeDecision(parseAutoConfig(combo, orderedTargets));
-  const requestHasTools = Array.isArray(body?.tools) && body.tools.length > 0;
+  const mediaRequirements = deriveRequestCompatibilityRequirements(body);
+  const requestHasTools = nativeDecision
+    ? mediaRequirements.requiresTools
+    : Array.isArray(body?.tools) && body.tools.length > 0;
   let eligibleTargets = [...orderedTargets];
   const compatFilterFailOpen =
     config?.compatFilterFailOpen === true ||
@@ -414,9 +417,9 @@ export async function resolveAutoStrategyOrder(
   // Estimate input tokens once; exclude candidates whose known context limit is too small.
   // Uses the same 4-chars-per-token heuristic as contextManager.ts::compressContext().
   // Null/unknown limits are treated as "include" to avoid incorrectly dropping valid targets.
-  const estimatedInputTokens = estimateCandidateInputTokens(
-    nativeDecision ? body.messages ?? body.input : body.messages
-  );
+  const estimatedInputTokens = nativeDecision
+    ? mediaRequirements.estimatedInputTokens
+    : estimateCandidateInputTokens(body.messages);
   if (estimatedInputTokens > 0) {
     const filteredByContext = eligibleTargets.filter((target) => {
       const limit = getModelContextLimitForModelString(target.modelStr);
@@ -459,7 +462,6 @@ export async function resolveAutoStrategyOrder(
   // Full-catalog expansion can add targets after the initial compatibility pass.
   // Recheck before scoring so unsupported transports cannot consume the retry
   // budget, and retain this pool even when candidate telemetry is unavailable.
-  const mediaRequirements = deriveRequestCompatibilityRequirements(body);
   if (hasMediaRequirements(mediaRequirements)) {
     if (
       mediaRequirements.requiresVision &&

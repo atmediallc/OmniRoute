@@ -297,3 +297,15 @@ test("preview applies the runtime budget estimate to unknown catalog prices", as
     )
   );
 });
+
+test("preview asks Jev for a sole protected target rather than simulating an ordinary fallback", async () => {
+  const s = spy({ ok: true, choice: "gpt-4o", confidence: 1,
+    probabilities: { "gpt-4o": 1 }, latencyMs: 1 });
+  const result = await buildDecisionPreview({
+    models: ["openai/gpt-4o"], decision: { decider: "systemone", decisionOnlyModels: ["gpt-4o"] },
+    prompt: "Review architecture", scenario: { estimatedInputTokens: 1000, requiresTools: false },
+  }, { getPricing: pricing, isEnabled: () => true, contextLimit: () => 100000, createDecider: s.createDecider });
+  assert.equal(s.created(), 1);
+  assert.equal(result.test?.choice, "gpt-4o");
+  assert.deepEqual(result.simulation?.fallbackOrder, ["openai/gpt-4o"]);
+});

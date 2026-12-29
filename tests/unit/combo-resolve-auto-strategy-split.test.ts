@@ -585,14 +585,16 @@ test("native decision receives the configured provider pool before ordinary reco
   const flagKey = Symbol.for("omniroute.featureFlagResolver");
   const previousFlags = flags[flagKey];
   let offeredProviders: string[] = [];
+  let offeredInputTokens: number | undefined;
   flags[flagKey] = (name: string) =>
     name === "COMBO_DECISION_ROUTER_ENABLED" ||
     (typeof previousFlags === "function" && previousFlags(name));
   registerStrategy("decision", {
     name: "decision",
     description: "record the native selection pool",
-    select: (pool) => {
+    select: (pool, context) => {
       offeredProviders = pool.map((candidate) => candidate.provider);
+      offeredInputTokens = context.estimatedInputTokens;
       const chosen = pool[0];
       return {
         provider: chosen.provider,
@@ -614,9 +616,11 @@ test("native decision receives the configured provider pool before ordinary reco
       candidatePool: ["openai"],
       explorationRate: 0,
     };
+    deps.body = { input: "Review architecture " + "x".repeat(4000) };
     const result = await resolveAutoStrategyOrder(deps);
     assert.ok("orderedTargets" in result);
     assert.deepEqual(offeredProviders, ["openai"]);
+    assert.ok((offeredInputTokens ?? 0) > 100);
   } finally {
     registerStrategy("decision", previousStrategy);
     if (previousFlags === undefined) delete flags[flagKey];
