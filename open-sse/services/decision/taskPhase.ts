@@ -72,7 +72,7 @@ function toolPhase(raw: unknown): TaskPhase {
     return "implementation";
   if (/^(test|run_tests|run_test)$/.test(name)) return "testing";
   if (/^(plan|update_plan|enterplanmode|exitplanmode)$/.test(name)) return "planning";
-  if (/^(bash|shell|exec_command|run_shell|terminal)$/.test(name)) {
+  if (/^(bash|shell|shell_command|exec_command|run_shell|terminal)$/.test(name)) {
     // Inspect only a bounded local prefix; do not log or return it.
     let args = call.input ?? call.arguments ?? fn.arguments;
     if (typeof args === "string" && args.length <= 4096) {

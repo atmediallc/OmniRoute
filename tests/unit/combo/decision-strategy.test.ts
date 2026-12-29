@@ -199,7 +199,7 @@ test("missing or invalid config (a plain-text apiKey included) is not_configured
 
 test("decider failures, low confidence and out-of-menu answers fall back with the reason", async () => {
   const cases: Array<[Awaited<ReturnType<Decider>>, RegExp, Record<string, unknown>]> = [
-    [{ ok: false, reason: "timeout" }, /decision\(systemone\): fallback \(timeout\)/, {}],
+    [{ ok: false, reason: "timeout" }, /decision\(http\): fallback \(timeout\)/, {}],
     [{ ok: false, reason: "http_error", status: 503 }, /fallback \(http_error\)/, {}],
     [picked("gpt-unlisted"), /fallback \(out_of_menu\)/, {}],
     [picked("capable", 0.4), /fallback \(low_confidence\)/, { minConfidence: 0.6 }],
@@ -406,7 +406,7 @@ test("operator descriptions reach the decider; the user text is the only request
       }
     )
   );
-  assert.equal(spy.requests[0].options.cheap, "Fast drafts");
+  assert.match(spy.requests[0].options.cheap, /^Fast drafts; estimated cost/);
   assert.equal(spy.requests[0].state, "plan a trip");
   assert.doesNotMatch(JSON.stringify(spy.requests[0]), /SECRET/);
 });

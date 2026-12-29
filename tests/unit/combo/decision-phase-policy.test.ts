@@ -97,7 +97,7 @@ test("phase hints only contain enumerated signals and eligible operator model ID
   assert.match(instructions!, /phase: testing/);
   assert.match(instructions!, /cheap/);
   assert.doesNotMatch(instructions!, /excluded/);
-  assert.equal(phaseDecisionInstructions({ decider: "systemone" }, {}, undefined, {}), undefined);
+  assert.match(phaseDecisionInstructions({ decider: "systemone" }, {}, undefined, {}) ?? "", /Select the best eligible model/);
 });
 
 test("dashboard draft and runtime schema round-trip the opt-in policy", () => {
@@ -115,4 +115,17 @@ test("dashboard draft and runtime schema round-trip the opt-in policy", () => {
   assert.equal(parsed?.valid, true);
   if (parsed?.valid) assert.deepEqual(parsed.config, decision);
   assert.equal(resolveDecisionRoutingConfig({ ...decision, confidenceMargin: -1 })?.valid, false);
+});
+
+test("namespaced agent shell tools identify current testing without sending command contents", () => {
+  const body = {
+    input: [
+      { type: "message", role: "user", content: "Design architecture" },
+      { type: "function_call", name: "functions.exec_command", arguments: JSON.stringify({ cmd: "bun test private-test.ts" }) },
+      { type: "function_call_output", output: "private result" },
+    ],
+  };
+  const phase = analyzeTaskPhase(body);
+  assert.equal(phase.phase, "testing");
+  assert.doesNotMatch(JSON.stringify(phase), /private/);
 });

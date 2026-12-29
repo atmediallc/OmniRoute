@@ -208,8 +208,9 @@ export class DecisionStrategyImpl implements RouterStrategy {
       }
       const rejected = decisionRejectionReason(result, options, config.minConfidence, config);
       if (rejected) {
-        const detail = result.ok
-          ? `choice=${JSON.stringify((result as DecisionChoiceSuccess).choice)}; confidence=${formatScore((result as DecisionChoiceSuccess).confidence)}; minimum=${config.minConfidence ?? "none"}; probabilities=${JSON.stringify(validatedDecisionProbabilities(result as DecisionChoiceSuccess, options) ?? {})}`
+        const answer = result.ok ? (result as DecisionChoiceSuccess) : undefined;
+        const detail = answer
+          ? `choice=${Object.hasOwn(options, answer.choice) ? JSON.stringify(answer.choice) : "outside_menu"}; confidence=${formatScore(answer.confidence)}; minimum=${config.minConfidence ?? "none"}; probabilities=${JSON.stringify(validatedDecisionProbabilities(answer, options) ?? {})}`
           : undefined;
         if (result.ok && rejected === "low_confidence") {
           recordDecisionMetric(metricName, {
