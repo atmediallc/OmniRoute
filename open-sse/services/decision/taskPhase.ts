@@ -110,13 +110,29 @@ function phasesForMessage(value: unknown): TaskPhase[] {
     if (item.function_call) calls.push(item.function_call);
   } else if (item.type === "function_call" || item.type === "custom_tool_call") {
     calls.push(item);
+  } else if (item.type === "apply_patch_call") {
+    return ["implementation"];
+  } else if (item.type === "shell_call" || item.type === "local_shell_call") {
+    // Native Responses shell arguments have a different envelope. Inspect a
+    // single command locally; mixed commands are deliberately unknown.
+    const action = record(item.action);
+    const commands = action.commands;
+    if (Array.isArray(commands) && commands.length === 1 && typeof commands[0] === "string")
+      return [toolPhase({ name: "shell", input: { command: commands[0] } })];
+    if (Array.isArray(action.command) && action.command.length > 0 &&
+        action.command.every((part) => typeof part === "string"))
+      return [toolPhase({ name: "shell", input: { command: action.command.join(" ") } })];
+    return ["unknown"];
+  } else if (item.type === "computer_call") {
+    return ["unknown"];
   }
   return calls.map(toolPhase);
 }
 
 export function analyzeTaskPhase(
   body: unknown,
-  turn = extractDecisionUserTurn(body)
+  turn = extractDecisionUserTurn(body),
+  latestActivity = false
 ): TaskPhaseSignal {
   if (!turn) return { phase: "unknown", boundary: -1 };
   let phase = classifyTaskPhase(turn.state);
@@ -135,7 +151,7 @@ export function analyzeTaskPhase(
     if (!phases.length) continue;
     const next = phases.every((p) => p === phases[0]) ? phases[0] : "unknown";
     // Reading files during planning is not itself a transition to implementation.
-    if (next === "research" && (phase === "architecture" || phase === "planning")) continue;
+    if (!latestActivity && next === "research" && (phase === "architecture" || phase === "planning")) continue;
     if (next !== phase) {
       phase = next;
       boundary = i;

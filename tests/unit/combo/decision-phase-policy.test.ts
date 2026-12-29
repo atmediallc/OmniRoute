@@ -129,3 +129,31 @@ test("namespaced agent shell tools identify current testing without sending comm
   assert.equal(phase.phase, "testing");
   assert.doesNotMatch(JSON.stringify(phase), /private/);
 });
+
+test("native continuation distinguishes original architecture from recent activity", () => {
+  const body = { messages: [
+    { role: "user", content: "Design architecture, then implement" },
+    ...call("Read"),
+  ] };
+  assert.equal(analyzeTaskPhase(body).phase, "architecture");
+  const activity = analyzeTaskPhase(body, undefined, true);
+  assert.equal(activity.phase, "research");
+  const instruction = phaseDecisionInstructions(
+    { decider: "systemone", phaseAware: true, economyModel: "cheap", strategicModel: "strong" },
+    {}, activity.phase, { cheap: "routine", strong: "architecture" }, undefined, true
+  );
+  assert.match(instruction ?? "", /Agent continuation/);
+  assert.match(instruction ?? "", /Most recent observed activity: research/);
+  assert.match(instruction ?? "", /not the next action/);
+  assert.doesNotMatch(instruction ?? "", /PRIVATE OUTPUT/);
+});
+
+test("native Responses tool variants contribute only bounded activity labels", () => {
+  const phaseOf = (item: Record<string, unknown>, outputType: string) => analyzeTaskPhase({
+    input: [{ type: "message", role: "user", content: "Design architecture" },
+      item, { type: outputType, output: "PRIVATE OUTPUT" }],
+  }, undefined, true).phase;
+  assert.equal(phaseOf({ type: "apply_patch_call", operation: { diff: "PRIVATE PATCH" } }, "apply_patch_call_output"), "implementation");
+  assert.equal(phaseOf({ type: "shell_call", action: { commands: ["bun test private.ts"] } }, "shell_call_output"), "testing");
+  assert.equal(phaseOf({ type: "shell_call", action: { commands: ["bun test", "git push"] } }, "shell_call_output"), "unknown");
+});

@@ -144,7 +144,8 @@ export class DecisionStrategyImpl implements RouterStrategy {
         context,
         phase?.phase,
         options,
-        weights
+        weights,
+        turn.continuation
       );
       const execute = async (signal: AbortSignal | null | undefined) => {
         // The producer owns the generation and cache write, not each waiter.
@@ -334,7 +335,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
     );
     if (!turn) return { skip: "no_user_text", kind: config.decider };
     const phase = config.phaseAware
-      ? analyzeTaskPhase(decision.body ?? { messages: context.messages }, turn)
+      ? analyzeTaskPhase(decision.body ?? { messages: context.messages }, turn, config.decider === "systemone")
       : undefined;
     const menu = buildDecisionMenu(candidates, config.maxCandidates);
     if (menu.length < 2) return { skip: "single_option", kind: config.decider };

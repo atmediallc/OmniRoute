@@ -1010,7 +1010,7 @@ test("native Jev reevaluates every continuation despite old cache and confidence
     assert.doesNotMatch(result.reason, /fallback|task decision reused/);
   }
   assert.equal(requests.length, 3);
-  assert.match(requests[1].instructions ?? "", /Current local task phase: unknown/);
+  assert.match(requests[1].instructions ?? "", /Most recent observed activity: unknown/);
   assert.match(requests[0].options.cheap, /estimated cost/);
   assert.doesNotMatch(JSON.stringify(requests), /SECRET/);
 });

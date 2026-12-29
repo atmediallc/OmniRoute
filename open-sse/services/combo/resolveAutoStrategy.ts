@@ -43,8 +43,10 @@ import {
   providerSupportsEmulatedToolCalling,
   filterTargetsByRequestCompatibility,
   deriveRequestCompatibilityRequirements,
+  describeCapabilityFilterExhaustion,
 } from "./comboStructure.ts";
 import { resolveOutputLimitPolicy } from "./outputLimitPolicy.ts";
+import { applyContextRequirements, type ContextRequirements } from "./contextRequirements.ts";
 import { hasMediaRequirements, supportsNativeVision } from "./mediaCompatibility.ts";
 import { isVisionCategoryAutoRoute } from "../autoCombo/builtinCatalog.ts";
 import {
@@ -349,6 +351,7 @@ export async function resolveAutoStrategyOrder(
   let taskRecoveryFeedback: TaskRecoveryFeedback | undefined;
   let decisionExecutionFeedback: ((winner: ResolvedComboTarget) => void) | undefined;
 
+  const nativeDecision = usesNativeDecision(parseAutoConfig(combo, orderedTargets));
   const requestHasTools = Array.isArray(body?.tools) && body.tools.length > 0;
   let eligibleTargets = [...orderedTargets];
   const compatFilterFailOpen =
@@ -411,7 +414,9 @@ export async function resolveAutoStrategyOrder(
   // Estimate input tokens once; exclude candidates whose known context limit is too small.
   // Uses the same 4-chars-per-token heuristic as contextManager.ts::compressContext().
   // Null/unknown limits are treated as "include" to avoid incorrectly dropping valid targets.
-  const estimatedInputTokens = estimateCandidateInputTokens(body.messages);
+  const estimatedInputTokens = estimateCandidateInputTokens(
+    nativeDecision ? body.messages ?? body.input : body.messages
+  );
   if (estimatedInputTokens > 0) {
     const filteredByContext = eligibleTargets.filter((target) => {
       const limit = getModelContextLimitForModelString(target.modelStr);
@@ -479,6 +484,45 @@ export async function resolveAutoStrategyOrder(
           }
         ),
       };
+    }
+    orderedTargets = eligibleTargets;
+  }
+
+  if (nativeDecision && eligibleTargets.length > 0) {
+    // Offer Jev only targets that survive the existing capability and
+    // configured context filters. Keep the downstream dispatch recheck.
+    const before = eligibleTargets;
+    eligibleTargets = filterTargetsByRequestCompatibility(before, body, log, combo.name, {
+      failOpen: compatFilterFailOpen,
+      ...resolveOutputLimitPolicy(config, settings, deps.sourceFormat),
+      preserveStrategyOrder: true,
+    });
+    if (eligibleTargets.length === 0) {
+      const exhaustion = describeCapabilityFilterExhaustion(before, body, combo.name);
+      if (exhaustion) {
+        return {
+          earlyResponse: errorResponseWithComboDiagnostics(400, exhaustion.message, {
+            poolSize: before.length,
+            attempted: 0,
+            excluded: exhaustion.excluded,
+            attemptOrder: [],
+            terminalReason: exhaustion.terminalReason,
+          }, { code: "capability_mismatch", type: "invalid_request_error" }),
+        };
+      }
+      return { earlyResponse: errorResponse(400, "No compatible targets remain for Jev", {
+        code: "capability_mismatch", type: "invalid_request_error",
+      }) };
+    }
+    const requirements = config.contextRequirements as ContextRequirements | undefined;
+    if (requirements) {
+      eligibleTargets = applyContextRequirements(
+        eligibleTargets, { ...requirements, preferLargeContext: false }, log
+      );
+      if (eligibleTargets.length === 0)
+        return { earlyResponse: errorResponse(404, "No targets meet the configured context requirements", {
+          code: "model_not_found", type: "invalid_request_error",
+        }) };
     }
     orderedTargets = eligibleTargets;
   }
@@ -878,7 +922,7 @@ export async function resolveAutoStrategyOrder(
       (decisionConfig.config.decider === "systemone" || decisionConfig.config.phaseAware === true);
     if (routingStrategy === "decision" && (acceptedDecisionModel || observePhase)) {
       const semanticModel = acceptedDecisionModel;
-      const executedPhase = observePhase ? analyzeTaskPhase(body).phase : undefined;
+      const executedPhase = observePhase ? analyzeTaskPhase(body, undefined, nativeDecision).phase : undefined;
       decisionExecutionFeedback = (winner) => {
         const model = parseModel(winner.modelStr).model || winner.modelStr;
         if (semanticModel)
