@@ -27,6 +27,7 @@ function positiveInteger(value: string | undefined, fallback: number): number {
 
 /** Relative path (from an install root) to the compression worker. */
 const WORKER_JS_REL = join("open-sse", "services", "compression", "compressionWorker.js");
+const WORKER_MJS_REL = join("open-sse", "services", "compression", "compressionWorker.mjs");
 const WORKER_TS_REL = join("open-sse", "services", "compression", "compressionWorker.ts");
 
 const MAX_WALK_UP = 8;
@@ -67,7 +68,7 @@ function runtimeAnchors(): string[] {
 /**
  * Resolve the worker entry file across dev and prod WITHOUT `import.meta.url`.
  *
- * Prod: the worker is likely a .js file under the install root
+ * Prod: the worker is a bundled .mjs (Bun image) or .js under the install root
  * Dev: the same relative path resolves to the `.ts` source under the project
  * root (cwd) and runs via the default Node.js loader.
  *
@@ -75,6 +76,11 @@ function runtimeAnchors(): string[] {
  */
 export function resolveWorkerFile(): string {
   const anchors = runtimeAnchors();
+
+  // The native Bun image gives the worker an explicit ESM extension so
+  // module interpretation does not depend on the enclosing CJS server.
+  const esmRoot = firstAncestorWith(anchors, WORKER_MJS_REL);
+  if (esmRoot) return join(esmRoot, WORKER_MJS_REL);
 
   // The tracked .js file is only a Turbopack build-time placeholder in the source tree.
   // A colocated bundle has its own ESM scope, written by colocate-standalone.mjs.
@@ -268,7 +274,7 @@ export class CompressionWorkerPool {
     slot.worker.on("error", (error) => {
       if (!this.workers.has(slot)) return;
       const structural = isStructuralSpawnFailure(error);
-      if (structural && this.workers.size === 1) {
+      if (structural && !this.broken) {
         // A missing module or invalid module format can arrive asynchronously
         // after Worker construction. Do not retain queued request bodies.
         this.broken = true;

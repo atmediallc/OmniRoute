@@ -168,6 +168,17 @@ RUN find /app \
       -exec rm -rf '{}' + \
   && test -z "$(find /app -type f -name 'better_sqlite3.node' -print -quit)"
 
+# The standalone server is CommonJS; the compression worker is ESM. Make
+# the Bun image's worker extension explicit and probe the assembled runtime,
+# after removing Node-only SQLite bindings. Do not publish a broken worker.
+RUN mv open-sse/services/compression/compressionWorker.js \
+       open-sse/services/compression/compressionWorker.mjs
+COPY --from=builder /app/scripts/build/smoke-compression-worker.mjs /tmp/smoke-compression-worker.mjs
+RUN --network=none smoke_dir="$(mktemp -d)" \
+  && DATA_DIR="$smoke_dir" bun /tmp/smoke-compression-worker.mjs \
+       /app/open-sse/services/compression/compressionWorker.mjs \
+  && rm -rf "$smoke_dir" /tmp/smoke-compression-worker.mjs
+
 RUN chown -R bun:bun /app /app/data
 
 USER bun
