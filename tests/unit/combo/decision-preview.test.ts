@@ -328,3 +328,64 @@ test("native preview bounds a stalled decision and sanitizes thrown errors", asy
   });
   assert.deepEqual(failed.test, { status: "failed", reason: "network_error" });
 });
+
+test("a single distinct option skips the decider even when the prompt is present", async () => {
+  const s = spy({ ok: false, reason: "timeout" });
+  const result = await buildDecisionPreview(
+    {
+      models: ["openai/gpt-4o", "openai/gpt-4o"],
+      decision: { decider: "systemone" },
+      prompt: "hello",
+    },
+    { getPricing: pricing, isEnabled: () => true, createDecider: s.createDecider }
+  );
+  assert.deepEqual(result.menu, ["gpt-4o"]);
+  assert.deepEqual(result.test, { status: "skipped", reason: "single_option" });
+  assert.equal(s.created(), 0);
+});
+
+test("preview reports a timeout without inventing an HTTP status", async () => {
+  const s = spy({ ok: false, reason: "timeout" });
+  const result = await buildDecisionPreview(
+    { models, decision: { decider: "systemone" }, prompt: "hello" },
+    { getPricing: pricing, isEnabled: () => true, createDecider: s.createDecider }
+  );
+  assert.equal(s.created(), 1);
+  assert.deepEqual(result.test, { status: "failed", reason: "timeout" });
+});
+
+test("preview passes the override to the decider but retains the generated description", async () => {
+  const result = await buildDecisionPreview(
+    {
+      models,
+      decision: { decider: "systemone", descriptions: { "gpt-4o": "Detailed answers" } },
+      prompt: "  hello  ",
+    },
+    {
+      getPricing: pricing,
+      isEnabled: () => true,
+      createDecider:
+        () =>
+        async ({ state, options }) => {
+          assert.equal(state, "hello");
+          assert.match(options["gpt-4o"], /^Detailed answers; estimated cost \$10 per 1M tokens/);
+          return {
+            ok: true,
+            choice: "gpt-4o",
+            confidence: 1,
+            probabilities: { "gpt-4o": 1, "gpt-4o-mini": 0 },
+            latencyMs: 0,
+          };
+        },
+    }
+  );
+  assert.match(result.generated["gpt-4o"], /cost rank 2 of 2/);
+  assert.deepEqual(result.test, {
+    status: "selected",
+    choice: "gpt-4o",
+    confidence: 1,
+    probabilities: { "gpt-4o": 1, "gpt-4o-mini": 0 },
+    usage: undefined,
+    latencyMs: 0,
+  });
+});
