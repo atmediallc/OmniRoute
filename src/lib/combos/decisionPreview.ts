@@ -28,11 +28,11 @@ import {
   type DecisionRoutingContext,
 } from "@omniroute/open-sse/services/decision/factory.ts";
 import {
-  extractDecisionUserText,
+  extractDecisionUserTurn,
   buildDecisionMenu,
   describeDecisionMenu,
 } from "@omniroute/open-sse/services/decision/menu.ts";
-import { classifyTaskPhase } from "@omniroute/open-sse/services/decision/taskPhase.ts";
+import { analyzeTaskPhase } from "@omniroute/open-sse/services/decision/taskPhase.ts";
 import { getDecisionOnlyModels } from "@omniroute/open-sse/services/decision/modelPolicy.ts";
 import {
   buildSemanticRanking,
@@ -145,8 +145,15 @@ export async function buildDecisionPreview(
   }));
   const scenario = input.scenario;
   const config = input.decision ? effectiveDecisionConfig(input.decision) : undefined;
-  const state = extractDecisionUserText({ input: input.prompt ?? "" }) ?? "";
-  const phase = config?.phaseAware && state ? classifyTaskPhase(state) : undefined;
+  const previewBody = { input: input.prompt ?? "" };
+  const turn = extractDecisionUserTurn(previewBody);
+  const state = turn?.state ?? "";
+  // The prompt-only preview has no agent continuation; use the same goal
+  // classifier as live routing rather than a divergent text-only heuristic.
+  const phaseSignal = config?.phaseAware && state
+    ? analyzeTaskPhase(previewBody, turn, config.decider === "systemone")
+    : undefined;
+  const phase = phaseSignal?.phase;
   const weights = normalizeScoringWeights(resolveModePackWeights(input.modePack, input.weights));
   const restricted = getDecisionOnlyModels(config ? { valid: true, config } : undefined);
   const simulation: DecisionSimulation | undefined = scenario
@@ -235,7 +242,10 @@ export async function buildDecisionPreview(
     },
     phase,
     decisionOptions,
-    weights
+    weights,
+    false,
+    phaseSignal?.lastKnownPhase,
+    phaseSignal?.activity
   );
   const request = { state, options: decisionOptions, instructions };
   const result =

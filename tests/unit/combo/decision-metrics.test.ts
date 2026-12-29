@@ -51,3 +51,34 @@ test("executed phases count actual successful callbacks separately from decision
   assert.equal(getDecisionMetrics("a")?.executedByPhase?.["testing · cheap"], 2);
   resetDecisionMetrics();
 });
+
+test("native activity and uncertainty counters remain distinct and snapshots are isolated", () => {
+  resetDecisionMetrics();
+  recordDecisionMetric("activity", {
+    kind: "phase",
+    phase: "research",
+    activity: {
+      goalPhase: "implementation",
+      activePhase: "research",
+      latestActivity: "unknown",
+      previousActivity: "research",
+      confidence: "medium",
+      source: "corroborated",
+      activityReason: "unsupported_tool",
+      counts: { research: 2, unknown: 1 },
+      unknownReasons: { unsupported_tool: 1 },
+      historyTruncated: false,
+    },
+  });
+  const view = getDecisionMetrics("activity");
+  assert.equal(view?.phases?.research, 1);
+  assert.equal(view?.latestActivities?.unknown, 1);
+  assert.equal(view?.phaseSources?.corroborated, 1);
+  assert.equal(view?.phaseConfidence?.medium, 1);
+  assert.equal(view?.activityReasons?.unsupported_tool, 1);
+  assert.equal(view?.recentUnknownActivityReasons?.unsupported_tool, 1);
+  assert.equal(view?.unknownPhaseReasons, undefined);
+  if (view?.latestActivities) view.latestActivities.unknown = 50;
+  assert.equal(getDecisionMetrics("activity")?.latestActivities?.unknown, 1);
+  resetDecisionMetrics();
+});

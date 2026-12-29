@@ -39,6 +39,7 @@ import {
   effectiveDecisionConfig,
 } from "../decision/policy.ts";
 import { analyzeTaskPhase, type TaskPhaseSignal } from "../decision/taskPhase.ts";
+import { formatTaskActivityDiagnostics } from "../decision/taskActivity.ts";
 import { decisionDepth } from "../decision/scope.ts";
 import { getDecisionOnlyModels, ordinaryDecisionCandidates } from "../decision/modelPolicy.ts";
 import { decisionFailure, type Decider, type DecisionChoiceSuccess } from "../decision/types.ts";
@@ -122,7 +123,9 @@ export class DecisionStrategyImpl implements RouterStrategy {
     const { config, decision, options, turn, menuSize, phase, weights } = prepared;
     const kind = config.decider;
     const metricName = decision.comboName;
-    if (phase) recordDecisionMetric(metricName, { kind: "phase", phase: phase.phase });
+    if (phase) {
+      recordDecisionMetric(metricName, { kind: "phase", phase: phase.phase, activity: phase.activity });
+    }
     const decisionOnly = getDecisionOnlyModels(decision.config);
     const ttlMs =
       config.taskCacheMinutes === undefined
@@ -147,7 +150,8 @@ export class DecisionStrategyImpl implements RouterStrategy {
         options,
         weights,
         turn.continuation,
-        phase?.lastKnownPhase
+        phase?.lastKnownPhase,
+        phase?.activity
       );
       const execute = async (signal: AbortSignal | null | undefined) => {
         if (signal?.aborted) return decisionFailure("refused");
@@ -291,6 +295,9 @@ export class DecisionStrategyImpl implements RouterStrategy {
             return true;
           }
         : undefined;
+    const activityDiagnostics = phase?.activity
+      ? "; " + formatTaskActivityDiagnostics(phase.activity)
+      : "";
     const model = chosen.backendModel
       ? `; decision model ${JSON.stringify(chosen.backendModel)}`
       : "";
@@ -310,7 +317,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
       candidatesConsidered: candidates.length,
       reason: `decision(${kind}): selected ${chosen.choice} from ${menuSize}; confidence ${formatScore(
         chosen.confidence
-      )}${model}${reused ? "; task decision reused" : joined ? "; task decision coalesced" : ""}${recovering ? `; task recovery affinity ${picked.provider}/${picked.model}` : ""}${phase ? `; phase=${phase.phase}${phase.lastKnownPhase ? `; previousActivity=${phase.lastKnownPhase}` : ""}; probabilities=${JSON.stringify(chosen.probabilities ?? {})}` : ""} (${picked.reason})`,
+      )}${model}${reused ? "; task decision reused" : joined ? "; task decision coalesced" : ""}${recovering ? `; task recovery affinity ${picked.provider}/${picked.model}` : ""}${phase ? `; phase=${phase.phase}${phase.lastKnownPhase ? `; previousActivity=${phase.lastKnownPhase}` : ""}${activityDiagnostics}; probabilities=${JSON.stringify(chosen.probabilities ?? {})}` : ""} (${picked.reason})`,
     };
   }
 

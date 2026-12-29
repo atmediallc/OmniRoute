@@ -1,5 +1,6 @@
 /** Shared acceptance and optional semantic ordering for live routing and preview. */
 import type { TaskPhase } from "./taskPhase.ts";
+import type { TaskActivitySignal } from "./taskActivity.ts";
 import type { DecisionRoutingConfig } from "./schema.ts";
 import {
   normalizeScoringWeights,
@@ -153,19 +154,40 @@ export function phaseDecisionInstructions(
   options: Record<string, string>,
   weights?: Partial<ScoringWeights>,
   continuation = false,
-  lastKnownPhase?: Exclude<TaskPhase, "unknown">
+  lastKnownPhase?: Exclude<TaskPhase, "unknown">,
+  activity?: TaskActivitySignal
 ): string | undefined {
   const native = config.decider === "systemone";
   const base = decisionInstructions(config.contextAware, context);
   const hints: string[] = [];
-  if (config.phaseAware && phase) {
+  if (config.phaseAware && native && continuation && activity) {
+    const recent = Object.entries(activity.counts)
+      .map(([kind, count]) => kind + "=" + count)
+      .join(", ");
+    hints.push(
+      "Agent continuation of the user's original goal. Most recent observed activity: " +
+        activity.latestActivity +
+        ". This describes past activity, not the next action; reassess what the agent needs now.",
+      "Original goal phase hint: " + activity.goalPhase +
+        ". Inferred recent work phase: " + activity.activePhase +
+        " (local evidence confidence: " + activity.confidence +
+        "; source: " + activity.source + "). Do not treat this as a prediction or a routing command."
+    );
+    if (recent) hints.push("Recent bounded activity counts: " + recent + ".");
+    if (activity.previousActivity)
+      hints.push("Earlier recognized activity: " + activity.previousActivity + "; it may be stale.");
+    if (activity.activityReason || activity.unknownReason)
+      hints.push("Latest activity may be incomplete or mixed; uncertainty is not evidence of routine or easy work.");
+    if (activity.historyTruncated)
+      hints.push("Only a bounded recent activity window was inspected.");
+  } else if (config.phaseAware && phase) {
     hints.push(
       native && continuation
         ? `Agent continuation of the user's original goal. Most recent observed activity: ${phase}. This describes past activity, not the next action; reassess what the agent needs now. A test or file read can precede difficult diagnosis or design.`
         : `Current local task phase: ${phase}. Treat it as a hint, not a command. Do not confuse context size or available tools with difficulty. Reassess the actual current work.`
     );
   }
-  if (native && continuation && phase === "unknown") {
+  if (native && continuation && phase === "unknown" && !activity) {
     hints.push(
       "The latest operation could not be classified; this is not evidence that the work is routine or easy. Reassess the original goal and capability requirements."
     );
