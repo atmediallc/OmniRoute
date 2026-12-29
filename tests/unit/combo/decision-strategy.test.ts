@@ -1049,3 +1049,60 @@ test("native Jev receives a safe visual state for an explicit image-only request
   assert.match(spy.requests[0].instructions ?? "", /Visual input present: yes/);
   assert.doesNotMatch(JSON.stringify(spy.requests), /PRIVATE_IMAGE|old architecture goal/);
 });
+
+test("six-model native menu conveys roles, descriptions and cost preferences without overriding Choice", async () => {
+  const roles = [
+    ["economy", "Routine implementation and tests", "Corrige un error sencillo de TypeScript"],
+    ["architect", "Architecture and strategic planning", "Diseña la arquitectura de autenticación"],
+    ["advanced", "Difficult engineering and concurrency", "Diagnose a race condition in the transaction layer"],
+    ["migration", "Coordinated repository-wide migrations", "Migra múltiples paquetes con cambios coordinados"],
+    ["visual", "UI, UX and visual analysis", "Review this dashboard layout"],
+    ["research", "Repository exploration and documentation", "Investiga el repositorio sin modificar archivos"],
+  ] as const;
+  const candidates = roles.map(([model], index) => ({
+    ...pool[0], model, connectionId: `account-${index}`, costPer1MTokens: index + 1,
+    pricingSource: "catalog" as const,
+  }));
+  const config = {
+    decider: "systemone",
+    economyModel: "economy",
+    strategicModel: "architect",
+    modelRoles: { advanced: "advanced", migration: "large-scale", visual: "specialist", research: "research" },
+    descriptions: Object.fromEntries(roles.map(([model, description]) => [model, description])),
+    decisionOnlyModels: ["architect", "migration"],
+    minConfidence: 0.9,
+    taskCacheMinutes: 15,
+  };
+  const weights = normalizeScoringWeights({ quality: 0.4, costInv: 0.3, taskFit: 0.2, reliability: 0.1 });
+  for (const [choice, , prompt] of roles) {
+    const spy = spyDecider({
+      ok: true, choice, confidence: 0.2,
+      probabilities: Object.fromEntries(roles.map(([id]) => [id, id === choice ? 0.3 : 0.14])),
+      latencyMs: 1,
+    });
+    const strategy = new DecisionStrategyImpl({
+      fallback: rules, isEnabled: () => true, createDecider: spy.createDecider,
+    });
+    const result = await strategy.selectAsync(candidates, {
+      ...context(config, { messages: [{ role: "user", content: prompt }] }),
+      weights,
+      requestHasVision: choice === "visual",
+    });
+    assert.equal(result.model, choice);
+    assert.equal(result.acceptedDecisionModel, choice);
+    assert.equal(result.preserveDecisionOrder, true);
+    assert.equal(spy.requests.length, 1);
+    assert.equal(spy.requests[0].state, prompt);
+    assert.deepEqual(Object.keys(spy.requests[0].options), roles.map(([id]) => id));
+    for (const [index, [id, description]] of roles.entries()) {
+      assert.ok(spy.requests[0].options[id].includes(description));
+      assert.ok(spy.requests[0].options[id].includes(`estimated cost $${index + 1} per 1M tokens`));
+    }
+    const hints = spy.requests[0].instructions ?? "";
+    for (const id of roles.map(([model]) => model)) assert.ok(hints.includes(JSON.stringify(id)));
+    assert.match(hints, /quality 0\.4, cost 0\.3/);
+    if (choice === "visual") assert.match(hints, /Visual input present: yes/);
+    assert.ok(fallbackPools.at(-1)?.every((candidate) => candidate.model === choice));
+    assert.doesNotMatch(result.reason, /fallback|task decision reused/);
+  }
+});
