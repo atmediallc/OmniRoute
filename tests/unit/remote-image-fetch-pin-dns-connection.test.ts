@@ -147,3 +147,39 @@ test("createPinnedFetch returns a streaming response before its body finishes", 
     }
   );
 });
+
+test("pinned transport can be reused without reusing a closed dispatcher", async () => {
+  await withHttpServer(
+    (_req, res) => res.end("pinned"),
+    async (port) => {
+      const pinnedFetch = createPinnedFetch("127.0.0.1", 4);
+      for (let i = 0; i < 2; i++) {
+        const response = await pinnedFetch(`http://reuse-pinned.invalid:${port}/`, {
+          signal: AbortSignal.timeout(5000),
+        });
+        assert.equal(await response.text(), "pinned");
+      }
+    }
+  );
+});
+
+test("pinned transport takes the explicit Undici entry on Bun and never calls ambient fetch", async () => {
+  const original = Object.getOwnPropertyDescriptor(process.versions, "bun");
+  const originalFetch = globalThis.fetch;
+  if (!original) Object.defineProperty(process.versions, "bun", { value: "test", configurable: true });
+  globalThis.fetch = (async () => { throw new Error("unpinned ambient fetch"); }) as typeof fetch;
+  try {
+    await withHttpServer(
+      (_req, res) => res.end("real-undici"),
+      async (port) => {
+        const response = await createPinnedFetch("127.0.0.1", 4)(`http://bun-pinned.invalid:${port}/`, {
+          signal: AbortSignal.timeout(5000),
+        });
+        assert.equal(await response.text(), "real-undici");
+      }
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (!original) Reflect.deleteProperty(process.versions, "bun");
+  }
+});

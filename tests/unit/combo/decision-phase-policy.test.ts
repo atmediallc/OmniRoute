@@ -178,3 +178,40 @@ test("compound or oversized shell commands never become routine activity hints",
     assert.equal(analyzeTaskPhase(body, undefined, true).phase, "unknown");
   }
 });
+
+test("Claude Code and MCP activity uses only known operation labels", () => {
+  for (const [tool, phase] of [
+    ["TodoWrite", "planning"],
+    ["TaskCreate", "planning"],
+    ["NotebookEdit", "implementation"],
+    ["mcp__filesystem__read_file", "research"],
+    ["mcp__filesystem__list_directory", "research"],
+    ["mcp__filesystem__edit_file", "implementation"],
+    ["mcp__private_server__unknown_tool", "unknown"],
+    ["Agent", "unknown"],
+  ] as const) {
+    const body = {
+      messages: [{ role: "user", content: "Review architecture" }, ...call(tool, { path: "PRIVATE" })],
+    };
+    const result = analyzeTaskPhase(body, undefined, true);
+    assert.equal(result.phase, phase, tool);
+    assert.doesNotMatch(JSON.stringify(result), /PRIVATE|private_server/);
+  }
+});
+
+test("simple named test scripts and repository reads classify without exposing commands", () => {
+  for (const [command, phase] of [
+    ["bun run test:unit", "testing"],
+    ["npm run lint:ci", "testing"],
+    ["git ls-files", "research"],
+    ["git rev-parse HEAD", "research"],
+    ["bun run test:unit && git push", "unknown"],
+  ] as const) {
+    const result = analyzeTaskPhase(
+      { messages: [{ role: "user", content: "Review architecture" }, ...call("Bash", { command })] },
+      undefined,
+      true
+    );
+    assert.equal(result.phase, phase, command);
+  }
+});

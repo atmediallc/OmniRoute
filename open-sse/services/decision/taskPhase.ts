@@ -66,13 +66,20 @@ function toolPhase(raw: unknown): TaskPhase {
     typeof (fn.name ?? call.name) === "string"
       ? String(fn.name ?? call.name).toLowerCase().split(".").pop() ?? ""
       : "";
-  if (/^(read|glob|grep|read_file|list_files|search_files|websearch|webfetch)$/.test(name))
-    return "research";
-  if (/^(edit|write|multiedit|apply_patch|write_file|edit_file|replace_in_file|str_replace)$/.test(name))
-    return "implementation";
-  if (/^(test|run_tests|run_test)$/.test(name)) return "testing";
-  if (/^(plan|update_plan|enterplanmode|exitplanmode)$/.test(name)) return "planning";
-  if (/^(bash|shell|shell_command|exec_command|run_shell|terminal)$/.test(name)) {
+  // Claude Code exposes MCP tools as mcp__<server>__<tool>. Use the
+  // operation name locally; never forward the server, tool identity or arguments.
+  const operation = name.startsWith("mcp__") ? (name.split("__").pop() ?? "") : name;
+  if (
+    /^(read|glob|grep|ls|read_file|read_multiple_files|list_files|list_directory|search_files|websearch|webfetch|web_search|web_fetch)$/.test(operation)
+  ) return "research";
+  if (
+    /^(edit|write|multiedit|notebookedit|apply_patch|write_file|edit_file|replace_in_file|str_replace)$/.test(operation)
+  ) return "implementation";
+  if (/^(test|run_tests|run_test)$/.test(operation)) return "testing";
+  if (
+    /^(plan|update_plan|enterplanmode|exitplanmode|todowrite|taskcreate|taskupdate|tasklist|taskget)$/.test(operation)
+  ) return "planning";
+  if (/^(bash|shell|shell_command|exec_command|run_shell|terminal)$/.test(operation)) {
     // Inspect only a bounded local prefix; do not log or return it.
     let args = call.input ?? call.arguments ?? fn.arguments;
     if (typeof args === "string" && args.length <= 4096) {
@@ -90,14 +97,15 @@ function toolPhase(raw: unknown): TaskPhase {
     }
     const prefix = command.slice(0, 160).trim();
     if (
-      /^(?:npm|pnpm|bun|yarn)\s+(?:run\s+)?(?:test|typecheck|lint)(?:\s|$)|^(?:pytest|vitest|tsc|cargo test|go test)\b/.test(
+      /^(?:npm|pnpm|bun|yarn)\s+(?:run\s+)?(?:test|typecheck|lint)(?::[a-zA-Z0-9_-]+)*(?:\s|$)|^(?:pytest|vitest|tsc|cargo test|go test)\b/.test(
         prefix
       )
     )
       return "testing";
     if (/^git\s+status\b/.test(prefix)) return "routine";
     if (/^git\s+(?:diff|show)\b/.test(prefix)) return "review";
-    if (/^(?:rg|grep|ls|cat|find|git log)\b/.test(prefix)) return "research";
+    if (/^(?:rg|grep|ls|cat|find|pwd|head|tail|wc|git (?:log|ls-files|rev-parse|grep))\b/.test(prefix))
+      return "research";
   }
   return "unknown";
 }
