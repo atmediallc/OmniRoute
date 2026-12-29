@@ -164,3 +164,22 @@ test("systemone decider: client failures keep their log-safe reason and status",
   });
   assert.deepEqual(await missing(request), { ok: false, reason: "missing_credential" });
 });
+
+test("systemone decider: cancellation during credential lookup prevents a paid call", async () => {
+  const controller = new AbortController();
+  let release!: (value: string) => void;
+  let evaluated = 0;
+  const decide = createSystemOneDecider({
+    timeoutMs: 1000,
+    resolveApiKey: () => new Promise((resolve) => { release = resolve; }),
+    evaluate: async () => {
+      evaluated++;
+      throw new Error("must not evaluate after cancellation");
+    },
+  });
+  const pending = decide({ ...request, signal: controller.signal });
+  controller.abort();
+  release("ts_key");
+  assert.deepEqual(await pending, { ok: false, reason: "refused" });
+  assert.equal(evaluated, 0);
+});

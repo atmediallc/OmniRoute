@@ -309,3 +309,22 @@ test("preview asks Jev for a sole protected target rather than simulating an ord
   assert.equal(result.test?.choice, "gpt-4o");
   assert.deepEqual(result.simulation?.fallbackOrder, ["openai/gpt-4o"]);
 });
+
+test("native preview bounds a stalled decision and sanitizes thrown errors", async () => {
+  const input = {
+    models,
+    decision: { decider: "systemone" as const, timeoutMs: 100 },
+    prompt: "Review the architecture",
+  };
+  const deps = { getPricing: pricing, isEnabled: () => true };
+  const timed = await buildDecisionPreview(input, {
+    ...deps,
+    createDecider: () => () => new Promise<Awaited<ReturnType<Decider>>>(() => {}),
+  });
+  assert.deepEqual(timed.test, { status: "failed", reason: "timeout" });
+  const failed = await buildDecisionPreview(input, {
+    ...deps,
+    createDecider: () => { throw new Error("PRIVATE CREDENTIAL ERROR"); },
+  });
+  assert.deepEqual(failed.test, { status: "failed", reason: "network_error" });
+});

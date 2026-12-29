@@ -48,7 +48,10 @@ export function decisionRejectionReason(
   }
   if (adaptive?.decider === "systemone") {
     const distribution = validatedDecisionProbabilities(answer, options);
-    if (!distribution || distribution[answer.choice] + 1e-6 < Math.max(...Object.values(distribution))) {
+    if (
+      !distribution ||
+      distribution[answer.choice] + 1e-6 < Math.max(...Object.values(distribution))
+    ) {
       return "invalid_response";
     }
     // Confidence describes uncertainty, not an eligibility or security constraint.
@@ -122,7 +125,9 @@ export function buildSemanticRanking(
 /** No request content, system prompt, tool results or account identity is included. */
 export function decisionInstructions(
   enabled: boolean | undefined,
-  context: Partial<Pick<RoutingContext, "taskType" | "estimatedInputTokens" | "requestHasTools" | "requestHasVision">>
+  context: Partial<
+    Pick<RoutingContext, "taskType" | "estimatedInputTokens" | "requestHasTools" | "requestHasVision">
+  >
 ): string | undefined {
   if (!enabled) return undefined;
   const hints: string[] = [];

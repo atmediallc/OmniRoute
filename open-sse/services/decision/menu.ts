@@ -183,15 +183,24 @@ export function extractImageOnlyDecisionTurn(body: unknown): DecisionUserTurn | 
   if (!Array.isArray(items)) return null;
   const index = items.length - 1;
   const item = items[index] as { role?: unknown; type?: unknown; content?: unknown } | undefined;
-  if (item?.role !== "user" || (item.type !== undefined && item.type !== "message") ||
-      !Array.isArray(item.content) || readContentText(item.content)) return null;
+  if (
+    item?.role !== "user" ||
+    (item.type !== undefined && item.type !== "message") ||
+    !Array.isArray(item.content) ||
+    readContentText(item.content)
+  ) return null;
   const hasImage = item.content.some((part: unknown) => {
     const type = (part as Part)?.type;
     return type === "image" || type === "image_url" || type === "input_image";
   });
   if (!hasImage || item.content.some((part: unknown) => (part as Part)?.type === "tool_result"))
     return null;
-  return { state: "The current user request contains an image and no text. Select a suitable model for visual understanding.", source, index, continuation: false };
+  return {
+    state: "The current user request contains an image and no text. Select a suitable model for visual understanding.",
+    source,
+    index,
+    continuation: false,
+  };
 }
 
 export function extractDecisionUserText(body: unknown): string | null {

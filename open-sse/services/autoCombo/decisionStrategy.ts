@@ -342,13 +342,16 @@ export class DecisionStrategyImpl implements RouterStrategy {
     ) ?? (config.decider === "systemone" ? extractImageOnlyDecisionTurn(body) : null);
     if (!turn) return { skip: "no_user_text", kind: config.decider };
     const phase = config.phaseAware
-      ? analyzeTaskPhase(decision.body ?? { messages: context.messages }, turn, config.decider === "systemone")
+      ? analyzeTaskPhase(body, turn, config.decider === "systemone")
       : undefined;
     const menu = buildDecisionMenu(candidates, config.maxCandidates);
     // A sole ordinary target needs no decision. A protected target still
     // requires explicit authorization; never turn it into an ordinary fallback.
-    if (menu.length < 2 && !(config.decider === "systemone" &&
-        menu.length === 1 && getDecisionOnlyModels(resolved).has(menu[0]))) {
+    const requiresAuthorization =
+      config.decider === "systemone" &&
+      menu.length === 1 &&
+      getDecisionOnlyModels(resolved).has(menu[0]);
+    if (menu.length < 2 && !requiresAuthorization) {
       return { skip: "single_option", kind: config.decider };
     }
     const options = describeDecisionMenu(
