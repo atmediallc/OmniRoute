@@ -50,25 +50,40 @@ export function createSystemOneDecider(options: SystemOneDeciderOptions): Decide
       state: request.state,
       criteria: request.options,
       instructions: request.instructions,
-      assessment: request.assessment,
       model: options.model,
       timeoutMs: options.timeoutMs,
       signal: request.signal,
     });
     if (result.ok) {
-      const distribution = validatedDecisionProbabilities({ ok: true, choice: result.choice, confidence: result.confidence, probabilities: result.probabilities, latencyMs: 0 }, request.options);
+      const distribution = validatedDecisionProbabilities(
+        {
+          ok: true,
+          choice: result.choice,
+          confidence: result.confidence,
+          probabilities: result.probabilities,
+          latencyMs: 0,
+        },
+        request.options
+      );
       if (!Object.hasOwn(request.options, result.choice)) return decisionFailure("out_of_menu");
-      if (!distribution || distribution[result.choice] + 1e-6 < Math.max(...Object.values(distribution))) return decisionFailure("invalid_response");
+      if (
+        !distribution ||
+        distribution[result.choice] + 1e-6 < Math.max(...Object.values(distribution))
+      )
+        return decisionFailure("invalid_response");
       return {
         ok: true,
         choice: result.choice,
         confidence: result.confidence,
         probabilities: result.probabilities,
-        ...(result.assessment ? { assessment: result.assessment } : {}),
-        ...(result.inputTokens !== null && result.outputTokens !== null &&
-          Number.isSafeInteger(result.inputTokens) && Number.isSafeInteger(result.outputTokens) &&
-          result.inputTokens >= 0 && result.outputTokens >= 0
-          ? { usage: { inputTokens: result.inputTokens, outputTokens: result.outputTokens } } : {}),
+        ...(result.inputTokens !== null &&
+        result.outputTokens !== null &&
+        Number.isSafeInteger(result.inputTokens) &&
+        Number.isSafeInteger(result.outputTokens) &&
+        result.inputTokens >= 0 &&
+        result.outputTokens >= 0
+          ? { usage: { inputTokens: result.inputTokens, outputTokens: result.outputTokens } }
+          : {}),
         ...(toLoggableModelName(result.model) && {
           backendModel: toLoggableModelName(result.model),
         }),

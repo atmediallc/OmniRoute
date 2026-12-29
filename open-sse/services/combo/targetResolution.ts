@@ -33,9 +33,10 @@ import { parseModel } from "../model.ts";
 import { getRemainingCooldownMs, isProviderInCooldown } from "../providerCooldownTracker.ts";
 import { orderAccountPreferences } from "./accountPreferences.ts";
 import { placeFamilyFirst } from "./familyPreference.ts";
+import { prioritizeDecisionTarget } from "../decision/policy.ts";
 import { getDecisionOnlyModels } from "../decision/modelPolicy.ts";
 import { isDecisionOnlyTarget } from "./decisionFamilyScope.ts";
-import { parseAutoConfig } from "./autoConfig.ts";
+import { parseAutoConfig, usesNativeDecision } from "./autoConfig.ts";
 import {
   classifyTask,
   getConversationCacheKey,
@@ -450,7 +451,11 @@ async function dispatchSmartPipeline(
   // The smart pipeline dispatches model strings, not concrete accounts.
   const auto = parseAutoConfig(combo, []);
   if (Object.keys(auto.accountPreferences).length > 0) return null;
-  if (auto.routingStrategy === "decision" && getDecisionOnlyModels(auto.decisionConfig).size) return null;
+  if (
+    usesNativeDecision(auto) ||
+    (auto.routingStrategy === "decision" && getDecisionOnlyModels(auto.decisionConfig).size)
+  )
+    return null;
   const autoParsed = parseAutoPrefix(combo.name);
   const autoVariant = autoParsed.valid ? autoParsed.variant : undefined;
   if (autoVariant !== "smart" && !config.pipeline_enabled) return null;
@@ -512,6 +517,7 @@ async function orderByStrategy(
       orderedTargets: ResolvedComboTarget[];
       autoUsedExplicitRouter: boolean;
       decisionOwnsOrder?: boolean;
+      authoritativeDecisionModel?: string;
       semanticRanking?: boolean;
       primaryTierKeys?: ReadonlySet<string>;
       familyRecoveryBudget?: ComboFamilyBudget;
@@ -1148,9 +1154,20 @@ export async function resolveComboTargetPipeline(
     orderedTargets = orderAccountPreferences(
       orderedTargets,
       parseAutoConfig(combo, orderedTargets).accountPreferences,
-      continuity.sticky.stuck
+      continuity.sticky.stuck || !!ordering.authoritativeDecisionModel
     );
     const { primaryTierKeys } = ordering;
+    if (ordering.authoritativeDecisionModel) {
+      const model = ordering.authoritativeDecisionModel;
+      // Only reorder surviving primary-tier targets; never restore a model or
+      // account removed by a hard eligibility/compatibility filter.
+      orderedTargets = prioritizeDecisionTarget(
+        orderedTargets,
+        (target) =>
+          !!primaryTierKeys?.has(target.executionKey) &&
+          (parseModel(target.modelStr).model || target.modelStr) === model
+      );
+    }
     const lookupConnectionId = deps.relayOptions?.lookupSessionAffinityConnectionId;
     orderedTargets = await preferSessionAccountTarget(
       orderedTargets,
@@ -1168,7 +1185,10 @@ export async function resolveComboTargetPipeline(
       ordering.decisionOwnsOrder &&
       ordering.orderedTargets[0]?.modelStr !== orderedTargets[0]?.modelStr
     ) {
-      log.info("COMBO", `Decision execution head changed: ${ordering.orderedTargets[0]?.modelStr ?? "none"} -> ${orderedTargets[0]?.modelStr ?? "none"}`);
+      log.info(
+        "COMBO",
+        `Decision execution head changed: ${ordering.orderedTargets[0]?.modelStr ?? "none"} -> ${orderedTargets[0]?.modelStr ?? "none"}`
+      );
     }
   }
 

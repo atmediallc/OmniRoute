@@ -110,30 +110,45 @@ test("preview labels below-threshold answers as fallback, not accepted selection
   assert.equal(result.test?.reason, "low_confidence");
   assert.equal(result.test?.confidence, 0.4);
   assert.equal(result.test?.choice, undefined);
-  assert.equal(result.test?.rawChoice, "gpt-4o");
 });
 
 test("preview simulation marks unknown catalog prices instead of quoting a median", async () => {
   const result = await buildDecisionPreview(
-    { models, decision: { decider: "systemone" }, scenario: { estimatedInputTokens: 1000, requiresTools: false } },
+    {
+      models,
+      decision: { decider: "systemone" },
+      scenario: { estimatedInputTokens: 1000, requiresTools: false },
+    },
     { getPricing: async () => null, isEnabled: () => true, contextLimit: () => 100000 }
   );
   assert.equal(result.simulation?.candidates[0].pricingSource, "unknown");
   assert.equal(result.simulation?.candidates[1].pricingSource, "unknown");
 });
 
-
 test("scenario excludes incompatible or over-budget models and protects ordinary fallback", async () => {
-  const selected = spy({ ok: true, choice: "gpt-4o-mini", confidence: 0.9, probabilities: { "gpt-4o-mini": 0.9, "gpt-4o": 0.1 }, latencyMs: 1 });
-  const result = await buildDecisionPreview({
-    models,
-    decision: { decider: "systemone", decisionOnlyModels: ["gpt-4o"], semanticFailover: true },
-    prompt: "implement",
-    scenario: { estimatedInputTokens: 10000, requiresTools: true, budgetCap: 0.02 },
-  }, {
-    getPricing: pricing, isEnabled: () => true, createDecider: selected.createDecider,
-    contextLimit: () => 100000, supportsTools: () => true, supportsEmulatedTools: () => false,
+  const selected = spy({
+    ok: true,
+    choice: "gpt-4o-mini",
+    confidence: 0.9,
+    probabilities: { "gpt-4o-mini": 0.9, "gpt-4o": 0.1 },
+    latencyMs: 1,
   });
+  const result = await buildDecisionPreview(
+    {
+      models,
+      decision: { decider: "systemone", decisionOnlyModels: ["gpt-4o"], semanticFailover: true },
+      prompt: "implement",
+      scenario: { estimatedInputTokens: 10000, requiresTools: true, budgetCap: 0.02 },
+    },
+    {
+      getPricing: pricing,
+      isEnabled: () => true,
+      createDecider: selected.createDecider,
+      contextLimit: () => 100000,
+      supportsTools: () => true,
+      supportsEmulatedTools: () => false,
+    }
+  );
   assert.deepEqual(result.menu, ["gpt-4o-mini"]);
   assert.deepEqual(result.simulation?.fallbackOrder, ["openai/gpt-4o-mini"]);
   assert.deepEqual(result.simulation?.candidates[1].excluded, ["budget"]);
@@ -141,15 +156,30 @@ test("scenario excludes incompatible or over-budget models and protects ordinary
 });
 
 test("scenario never puts an unselected decision-only model in the accepted tail", async () => {
-  const selected = spy({ ok: true, choice: "gpt-4o-mini", confidence: 0.9, probabilities: { "gpt-4o-mini": 0.9, "gpt-4o": 0.1 }, latencyMs: 1 });
-  const result = await buildDecisionPreview({
-    models, decision: { decider: "systemone", semanticFailover: true, decisionOnlyModels: ["gpt-4o"] },
-    prompt: "implement", scenario: { estimatedInputTokens: 1000, requiresTools: false },
-  }, { getPricing: pricing, isEnabled: () => true, createDecider: selected.createDecider, contextLimit: () => 100000 });
+  const selected = spy({
+    ok: true,
+    choice: "gpt-4o-mini",
+    confidence: 0.9,
+    probabilities: { "gpt-4o-mini": 0.9, "gpt-4o": 0.1 },
+    latencyMs: 1,
+  });
+  const result = await buildDecisionPreview(
+    {
+      models,
+      decision: { decider: "systemone", semanticFailover: true, decisionOnlyModels: ["gpt-4o"] },
+      prompt: "implement",
+      scenario: { estimatedInputTokens: 1000, requiresTools: false },
+    },
+    {
+      getPricing: pricing,
+      isEnabled: () => true,
+      createDecider: selected.createDecider,
+      contextLimit: () => 100000,
+    }
+  );
   assert.equal(result.test?.status, "selected");
   assert.deepEqual(result.simulation?.fallbackOrder, ["openai/gpt-4o-mini"]);
 });
-
 
 test("preview uses the configured menu limit without truncating ordinary recovery candidates", async () => {
   const result = await buildDecisionPreview(
@@ -164,25 +194,105 @@ test("preview uses the configured menu limit without truncating ordinary recover
   assert.equal(result.simulation?.fallbackOrder.length, 3);
 });
 
-
-test("quality-cost preview shares active weights, phase and static risk-sensitive fallback", async () => {
+test("preview shares active weights and phase without local risk scoring", async () => {
   let instructions = "";
-  const result = await buildDecisionPreview({
-    models, modePack: "quality-cost-balanced",
-    decision: { decider: "systemone", economyModel: "gpt-4o-mini", strategicModel: "gpt-4o", minConfidence: 0.65 },
-    prompt: "Design architecture", scenario: { estimatedInputTokens: 1000, requiresTools: false },
-  }, {
-    getPricing: pricing, isEnabled: () => true, contextLimit: () => 100000,
-    createDecider: () => async (request) => {
-      instructions = request.instructions ?? "";
-      return { ok: true, choice: "gpt-4o", confidence: 0.4, probabilities: { "gpt-4o": 0.4, "gpt-4o-mini": 0.6 }, latencyMs: 1 };
+  const result = await buildDecisionPreview(
+    {
+      models,
+      modePack: "quality-cost-balanced",
+      decision: {
+        decider: "systemone",
+        phaseAware: true,
+        economyModel: "gpt-4o-mini",
+        strategicModel: "gpt-4o",
+        minConfidence: 0.65,
+      },
+      prompt: "Design architecture",
+      scenario: { estimatedInputTokens: 1000, requiresTools: false },
     },
-  });
+    {
+      getPricing: pricing,
+      isEnabled: () => true,
+      contextLimit: () => 100000,
+      createDecider: () => async (request) => {
+        instructions = request.instructions ?? "";
+        return {
+          ok: true,
+          choice: "gpt-4o",
+          confidence: 0.4,
+          probabilities: { "gpt-4o": 0.4, "gpt-4o-mini": 0.6 },
+          latencyMs: 1,
+        };
+      },
+    }
+  );
   assert.equal(result.test?.status, "fallback");
-  assert.equal(result.simulation?.taskRisk, "elevated");
   assert.equal(result.simulation?.taskPhase, "architecture");
+  assert.deepEqual(result.simulation?.fallbackOrder, ["openai/gpt-4o-mini", "openai/gpt-4o"]);
+  assert.match(instructions, /quality 0\.35/);
+  assert.match(instructions, /Current local task phase: architecture/);
+  assert.doesNotMatch(instructions, /Task risk:|Quality\/cost policy/);
+});
+
+test("Jev priority preview accepts high confidence even if optional assessment is missing", async () => {
+  const result = await buildDecisionPreview(
+    {
+      models,
+      modePack: "quality-cost-balanced",
+      decision: {
+        decider: "systemone",
+        decisionMethod: "multi",
+        minConfidence: 0.5,
+        decisionOnlyModels: ["gpt-4o"],
+      },
+      prompt: "Design architecture",
+      scenario: { estimatedInputTokens: 1000, requiresTools: false },
+    },
+    {
+      getPricing: pricing,
+      isEnabled: () => true,
+      contextLimit: () => 100000,
+      createDecider: () => async () => ({
+        ok: true,
+        choice: "gpt-4o",
+        confidence: 0.98,
+        probabilities: { "gpt-4o": 0.98, "gpt-4o-mini": 0.02 },
+        latencyMs: 1,
+      }),
+    }
+  );
+  assert.equal(result.test?.status, "selected");
+  assert.equal(result.test?.choice, "gpt-4o");
   assert.equal(result.simulation?.fallbackOrder[0], "openai/gpt-4o");
-  assert.ok(result.simulation?.candidates.every((candidate) => Object.keys(candidate.policyScores ?? {}).length === 3));
-  assert.match(instructions, /quality 0.35/);
-  assert.match(instructions, /Task risk: elevated/);
+});
+
+test("preview excludes provider-qualified decision-only IDs from ordinary fallback", async () => {
+  const result = await buildDecisionPreview(
+    {
+      models,
+      decision: { decider: "systemone", decisionOnlyModels: ["openai/gpt-4o"] },
+      scenario: { estimatedInputTokens: 1000, requiresTools: false },
+    },
+    { getPricing: pricing, isEnabled: () => true, contextLimit: () => 100000 }
+  );
+  assert.equal(result.simulation?.candidates.find((c) => c.model === "gpt-4o")?.decisionOnly, true);
+  assert.deepEqual(result.simulation?.fallbackOrder, ["openai/gpt-4o-mini"]);
+});
+
+test("preview applies the runtime budget estimate to unknown catalog prices", async () => {
+  const result = await buildDecisionPreview(
+    {
+      models,
+      decision: { decider: "systemone" },
+      scenario: { estimatedInputTokens: 10000, requiresTools: false, budgetCap: 0.005 },
+    },
+    { getPricing: async () => null, isEnabled: () => true, contextLimit: () => 100000 }
+  );
+  assert.deepEqual(result.menu, []);
+  assert.deepEqual(result.simulation?.fallbackOrder, []);
+  assert.ok(
+    result.simulation?.candidates.every(
+      (c) => c.pricingSource === "unknown" && c.excluded.includes("budget")
+    )
+  );
 });

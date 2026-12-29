@@ -223,8 +223,17 @@ export function describeDecisionMenu(
       if (operator && !includeModelCosts) return [id, operator];
       const cost = costs.get(id);
       const description = operator || `Model ${id}`;
-      if (cost === undefined) return [id, includeModelCosts ? `${description}; catalog price unknown` : description];
-      if (ranked.length < 2) return [id, description];
+      if (cost === undefined) {
+        return [id, includeModelCosts ? `${description}; catalog price unknown` : description];
+      }
+      if (ranked.length < 2) {
+        return [
+          id,
+          includeModelCosts
+            ? `${description}; estimated cost $${Number(cost.toPrecision(3))} per 1M tokens`
+            : description,
+        ];
+      }
       return [
         id,
         `${description}; estimated cost $${Number(cost.toPrecision(3))} per 1M tokens (cost rank ${

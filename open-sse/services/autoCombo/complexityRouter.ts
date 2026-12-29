@@ -18,8 +18,6 @@ import {
   getSpecificityLevel,
   getRecommendedMinTier,
 } from "../specificityDetector";
-import { extractDecisionUserTurn } from "../decision/menu.ts";
-import { analyzeTaskPhase, phaseComplexityText } from "../decision/taskPhase.ts";
 import type { RuleInput, SpecificityLevel } from "../specificityTypes";
 import { generateRoutingHints, type RoutingHint } from "../manifestAdapter";
 
@@ -78,9 +76,8 @@ export function classifyRequestComplexity(input: RuleInput): ComplexityClassific
  */
 export async function buildComplexityRoutingHint(
   modelTargets: Parameters<typeof generateRoutingHints>[0],
-  body: { messages?: unknown; input?: unknown; tools?: unknown; model?: unknown } | null | undefined,
-  log: { info: (tag: string, message: string) => void },
-  phaseAware = false
+  body: { messages?: unknown; tools?: unknown; model?: unknown } | null | undefined,
+  log: { info: (tag: string, message: string) => void }
 ): Promise<RoutingHint | null> {
   try {
     const ruleInput = {
@@ -94,30 +91,17 @@ export async function buildComplexityRoutingHint(
         : undefined,
       model: typeof body?.model === "string" ? body.model : undefined,
     };
-    const actualToolUse = !!ruleInput.tools?.length;
-    const turn = phaseAware ? extractDecisionUserTurn(body) : null;
-    const phase = turn ? analyzeTaskPhase(body, turn) : undefined;
-    const taskInput = turn && phase ? {
-      ...ruleInput,
-      messages: [{ role: "user", content: phaseComplexityText(turn, phase) }],
-      // Tool count is a capability requirement, not intrinsic task difficulty.
-      tools: undefined,
-    } : ruleInput;
-    const hint = await generateRoutingHints(modelTargets, taskInput);
+    const hint = await generateRoutingHints(modelTargets, ruleInput);
     // Tool-use escalation: floor the recommended tier at "cheap" so scoring
     // favors function-calling-reliable models for agentic requests.
-    const classification = classifyRequestComplexity(taskInput);
-    if (actualToolUse) {
-      classification.hasToolUse = true;
-      classification.recommendedTier = escalateTier(classification.recommendedTier, "cheap");
-    }
+    const classification = classifyRequestComplexity(ruleInput);
     hint.recommendedMinTier = escalateTier(
       hint.recommendedMinTier as ComplexityTier,
       classification.recommendedTier
     ) as typeof hint.recommendedMinTier;
     log.info(
       "COMBO",
-      `Complexity-aware routing: level=${classification.level} score=${classification.score} minTier=${hint.recommendedMinTier} tools=${classification.hasToolUse}${phase ? ` phase=${phase.phase}` : ""}`
+      `Complexity-aware routing: level=${classification.level} score=${classification.score} minTier=${hint.recommendedMinTier} tools=${classification.hasToolUse}`
     );
     return hint;
   } catch {

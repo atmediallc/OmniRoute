@@ -331,3 +331,15 @@ test("decision candidate limit counts unique models, not accounts, and preserves
   assert.deepEqual(buildDecisionMenu(candidates, 50), ["a", "b", "c"]);
   assert.deepEqual(buildDecisionMenu(candidates), ["a", "b", "c"]);
 });
+
+test("explicit catalog cost hints show known prices even without a comparative rank", () => {
+  const candidates = [
+    { provider: "p", model: "known", costPer1MTokens: 2, pricingSource: "catalog" as const },
+    { provider: "q", model: "unknown", costPer1MTokens: 2, pricingSource: "unknown" as const },
+  ];
+  const descriptions = { known: "Economy", unknown: "Specialist" };
+  const result = describeDecisionMenu(["known", "unknown"], candidates, descriptions, true);
+  assert.equal(result.known, "Economy; estimated cost $2 per 1M tokens");
+  assert.equal(result.unknown, "Specialist; catalog price unknown");
+  assert.deepEqual(describeDecisionMenu(["known", "unknown"], candidates, descriptions), descriptions);
+});

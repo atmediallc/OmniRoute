@@ -185,15 +185,3 @@ test("reset clears all tracked state", () => {
   assert.equal(getQualitySnapshot().length, 0);
   assert.equal(getQualityScore("p", "m"), 0.5);
 });
-
-test("phase-specific evaluator evidence is isolated and available before operational traffic", () => {
-  resetQualityTracker();
-  setSemanticQuality("p", "m", 0.6, 0.8);
-  setSemanticQuality("p", "m", 0.95, 0.9, "architecture");
-  assert.equal(getProviderQuality("p", "m", "architecture").semantic, 0.95);
-  assert.equal(getProviderQuality("p", "m", "testing").semantic, 0.6);
-  assert.equal(getProviderQuality("p", "m").semantic, 0.6);
-  assert.equal(getProviderQuality("p", "m", "architecture").operational, 0.5);
-  resetQualityTracker();
-  assert.equal(getProviderQuality("p", "m", "architecture").semantic, null);
-});

@@ -10,6 +10,16 @@ import { isRecord } from "./comboData.ts";
 import { readAccountPreferences } from "./accountPreferences.ts";
 import { resolveAutoResetWindowConfig, resolveSlaRoutingPolicy } from "./quotaScoring.ts";
 import type { ComboLike, ResolvedComboTarget } from "./types.ts";
+import { isRegisteredFeatureFlagEnabled } from "../../utils/registeredFeatureFlag.ts";
+
+export function usesNativeDecision(auto: ReturnType<typeof parseAutoConfig> | null): boolean {
+  return (
+    auto?.routingStrategy === "decision" &&
+    auto.decisionConfig?.valid === true &&
+    auto.decisionConfig.config.decider === "systemone" &&
+    isRegisteredFeatureFlagEnabled("COMBO_DECISION_ROUTER_ENABLED")
+  );
+}
 
 /**
  * Resolve the auto-strategy routing configuration for a combo.

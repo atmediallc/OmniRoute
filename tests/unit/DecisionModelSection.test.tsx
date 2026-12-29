@@ -79,7 +79,9 @@ describe("DecisionModelSection", () => {
     fireEvent.click(screen.getByLabelText("Preserve decision order"));
     fireEvent.click(screen.getByLabelText("Rank fallbacks by decision probabilities"));
     fireEvent.click(screen.getByLabelText("Include context size and tool requirements"));
-    fireEvent.change(screen.getByLabelText("Task decision cache (minutes)"), { target: { value: "30" } });
+    fireEvent.change(screen.getByLabelText("Task decision cache (minutes)"), {
+      target: { value: "30" },
+    });
     expect(lastDecision(onConfig)).toMatchObject({
       preserveDecisionOrder: true,
       semanticFailover: true,
@@ -196,17 +198,39 @@ describe("DecisionModelSection", () => {
 
   it("assigns roles directly from model descriptions and preserves advanced values", async () => {
     const onConfig = vi.fn();
-    render(<Harness initial={{
-      routerStrategy: "decision",
-      decision: { decider: "systemone", taskCacheMinutes: 5, minConfidence: 0.65, decisionOnlyModels: ["cheap", "capable"] },
-    }} onConfig={onConfig} />);
+    render(
+      <Harness
+        initial={{
+          routerStrategy: "decision",
+          decision: {
+            decider: "systemone",
+            taskCacheMinutes: 5,
+            minConfidence: 0.65,
+            decisionOnlyModels: ["cheap", "capable"],
+          },
+        }}
+        onConfig={onConfig}
+      />
+    );
     const cheap = await screen.findByLabelText("cheap: Model role", {}, { timeout: 8000 });
     const capable = await screen.findByLabelText("capable: Model role", {}, { timeout: 8000 });
     fireEvent.change(cheap, { target: { value: "economy" } });
-    expect(lastDecision(onConfig)).toMatchObject({ economyModel: "cheap", decisionOnlyModels: ["capable"], minConfidence: 0.65, taskCacheMinutes: 5 });
-    expect((screen.getByLabelText("cheap: Decision only (no automatic fallback)") as HTMLInputElement).disabled).toBe(true);
+    expect(lastDecision(onConfig)).toMatchObject({
+      economyModel: "cheap",
+      decisionOnlyModels: ["capable"],
+      minConfidence: 0.65,
+      taskCacheMinutes: 5,
+    });
+    expect(
+      (screen.getByLabelText("cheap: Decision only (no automatic fallback)") as HTMLInputElement)
+        .disabled
+    ).toBe(true);
     fireEvent.change(capable, { target: { value: "strategic" } });
-    expect(lastDecision(onConfig)).toMatchObject({ economyModel: "cheap", strategicModel: "capable", decisionOnlyModels: ["capable"] });
+    expect(lastDecision(onConfig)).toMatchObject({
+      economyModel: "cheap",
+      strategicModel: "capable",
+      decisionOnlyModels: ["capable"],
+    });
     fireEvent.change(capable, { target: { value: "economy" } });
     expect(lastDecision(onConfig)).toMatchObject({ economyModel: "capable" });
     expect(lastDecision(onConfig).strategicModel).toBeUndefined();
@@ -233,16 +257,35 @@ describe("DecisionModelSection", () => {
 
   it("keeps advanced settings collapsed and retains existing combined roles", async () => {
     const onConfig = vi.fn();
-    render(<Harness initial={{
-      routerStrategy: "decision",
-      decision: { decider: "systemone", economyModel: "cheap", strategicModel: "cheap", confidenceFloor: 0.3, confidenceMargin: 0.15 },
-    }} onConfig={onConfig} />);
-    const cheap = await screen.findByLabelText("cheap: Model role", {}, { timeout: 8000 }) as HTMLSelectElement;
+    render(
+      <Harness
+        initial={{
+          routerStrategy: "decision",
+          decision: {
+            decider: "systemone",
+            economyModel: "cheap",
+            strategicModel: "cheap",
+            confidenceFloor: 0.3,
+            confidenceMargin: 0.15,
+          },
+        }}
+        onConfig={onConfig}
+      />
+    );
+    const cheap = (await screen.findByLabelText(
+      "cheap: Model role",
+      {},
+      { timeout: 8000 }
+    )) as HTMLSelectElement;
     expect(cheap.value).toBe("both");
     expect(screen.getByText("Advanced settings").closest("details")?.open).toBe(false);
     expect(onConfig).not.toHaveBeenCalled();
     fireEvent.change(cheap, { target: { value: "strategic" } });
-    expect(lastDecision(onConfig)).toMatchObject({ strategicModel: "cheap", confidenceFloor: 0.3, confidenceMargin: 0.15 });
+    expect(lastDecision(onConfig)).toMatchObject({
+      strategicModel: "cheap",
+      confidenceFloor: 0.3,
+      confidenceMargin: 0.15,
+    });
     expect(lastDecision(onConfig).economyModel).toBeUndefined();
   });
 
@@ -273,11 +316,13 @@ describe("DecisionModelSection", () => {
     const [, init] = fetchMock.mock.calls
       .filter(([url]) => String(url).includes("/api/combos/decision-preview"))
       .at(-1) as [string, RequestInit];
-    expect(JSON.parse(String(init.body))).toEqual({
+    const requestBody = JSON.parse(String(init.body));
+    expect(requestBody).toMatchObject({
       models: ["openai/cheap", "anthropic/capable"],
       decision: { decider: "systemone" },
       prompt: "prove this theorem",
     });
+    expect(requestBody.weights).toBeDefined();
   });
   it("forwards the saved weighted pack and resolved weights to the decision test", async () => {
     render(
@@ -298,8 +343,6 @@ describe("DecisionModelSection", () => {
         test: {
           status: "selected",
           choice: "cheap",
-          rawChoice: "capable",
-          composite: { mode: "multi", selected: "cheap", risk: "routine", scores: { cheap: 0.9, capable: 0.7 } },
           confidence: 0.8,
           probabilities: { cheap: 0.7, capable: 0.3 },
           latencyMs: 12,
@@ -307,24 +350,36 @@ describe("DecisionModelSection", () => {
       })
     );
     fireEvent.click(screen.getByText("Test decision"));
-    fireEvent.change(screen.getByPlaceholderText("Example prompt"), { target: { value: "fix a typo" } });
+    fireEvent.change(screen.getByPlaceholderText("Example prompt"), {
+      target: { value: "fix a typo" },
+    });
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Test" }));
     });
-    await screen.findByText("cheap", { selector: "span.font-mono.font-semibold" }, { timeout: 8000 });
+    await screen.findByText(
+      "cheap",
+      { selector: "span.font-mono.font-semibold" },
+      { timeout: 8000 }
+    );
     const [, init] = fetchMock.mock.calls
       .filter(([url]) => String(url).includes("/api/combos/decision-preview"))
       .at(-1) as [string, RequestInit];
-    const body = JSON.parse(String(init.body)) as { modePack?: string; weights?: { quality?: number; costInv?: number } };
+    const body = JSON.parse(String(init.body)) as {
+      modePack?: string;
+      weights?: { quality?: number; costInv?: number };
+    };
     expect(body.modePack).toBe("quality-cost-balanced");
     expect(body.weights?.quality).toBeCloseTo(0.35, 4);
     expect(body.weights?.costInv).toBeCloseTo(0.3, 4);
   });
 
-  it("does not present an abstained weighted decision as a selected model", async () => {
+  it("does not present a rejected decision as a selected model", async () => {
     render(
       <Harness
-        initial={{ routerStrategy: "decision", decision: { decider: "systemone", decisionMethod: "multi" } }}
+        initial={{
+          routerStrategy: "decision",
+          decision: { decider: "systemone", decisionMethod: "multi" },
+        }}
         onConfig={() => {}}
       />
     );
@@ -336,8 +391,6 @@ describe("DecisionModelSection", () => {
         test: {
           status: "fallback",
           reason: "low_confidence",
-          rawChoice: "capable",
-          composite: { mode: "multi", risk: "elevated", scores: {} },
           confidence: 0.4,
           probabilities: { cheap: 0.4, capable: 0.6 },
           latencyMs: 12,
@@ -345,7 +398,9 @@ describe("DecisionModelSection", () => {
       })
     );
     fireEvent.click(screen.getByText("Test decision"));
-    fireEvent.change(screen.getByPlaceholderText("Example prompt"), { target: { value: "migrate production data" } });
+    fireEvent.change(screen.getByPlaceholderText("Example prompt"), {
+      target: { value: "migrate production data" },
+    });
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Test" }));
     });
@@ -353,4 +408,19 @@ describe("DecisionModelSection", () => {
     expect(screen.queryByText("capable", { selector: "span.font-mono.font-semibold" })).toBeNull();
   });
 
+  it("hides the legacy method selector but preserves a saved decisionMethod", async () => {
+    const onConfig = vi.fn();
+    render(
+      <Harness
+        initial={{
+          routerStrategy: "decision",
+          decision: { decider: "systemone", decisionMethod: "multi" },
+        }}
+        onConfig={onConfig}
+      />
+    );
+    await screen.findByLabelText("cheap", {}, { timeout: 8000 });
+    expect(screen.queryByLabelText("Decision method")).toBeNull();
+    expect(onConfig).not.toHaveBeenCalled();
+  });
 });
