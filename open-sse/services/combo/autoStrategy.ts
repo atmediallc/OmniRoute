@@ -41,6 +41,7 @@ import { filterChatSelectableModels } from "../modelEndpointPolicy.ts";
 import { DEFAULT_INTENT_CONFIG, type IntentClassifierConfig } from "../intentClassifier.ts";
 import { getTaskFitness } from "../autoCombo/taskFitness.ts";
 import { stripHarnessWrappers } from "../specificityRules.ts";
+import { extractDecisionUserTurn } from "../decision/menu.ts";
 import {
   calculateFactors,
   calculateScore,
@@ -259,25 +260,17 @@ export function _unregisterExecutionCandidates(tokens: Array<number | undefined>
   expireExecutionCandidates();
 }
 
-function toTextContent(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .map((part) => {
-      if (!isRecord(part)) return "";
-      if (typeof part.text === "string") return part.text;
-      return "";
-    })
-    .join("\n");
-}
-
 export function extractPromptForIntent(body: Record<string, unknown> | null | undefined): string {
   if (!body || typeof body !== "object") return "";
 
-  const fromMessages = Array.isArray(body.messages)
-    ? [...body.messages].reverse().find((m) => isRecord(m) && m.role === "user")
-    : null;
-  if (isRecord(fromMessages)) return stripHarnessWrappers(toTextContent(fromMessages.content));
+  // Use the same human turn as the semantic router, including tool continuations.
+  const turn = extractDecisionUserTurn(body);
+  if (turn) return turn.state;
+  // A role-bearing conversation with no human text must not classify tool output.
+  if (Array.isArray(body.messages)) return "";
+  if (Array.isArray(body.input) && body.input.some((item) => isRecord(item) && (item.role || item.type))) {
+    return "";
+  }
 
   if (typeof body.input === "string") return stripHarnessWrappers(body.input);
   if (Array.isArray(body.input)) {

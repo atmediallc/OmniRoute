@@ -1,0 +1,1 @@
+- **fix(combo):** Strip known coding-harness wrappers before decision classification; preserve human task intent on tool continuations in Rules; ordinary low-confidence fallback uses the full ordinary candidate pool; and log confidence and candidate exclusions without logging request text.

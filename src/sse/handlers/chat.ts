@@ -68,6 +68,7 @@ import { estimateTokens } from "@omniroute/open-sse/services/contextManager.ts";
 import { getCodexPlanType } from "@omniroute/open-sse/services/codexPlanEligibility.ts";
 import { getCombo } from "../services/model";
 import { stripContextWindowSuffix } from "@omniroute/open-sse/services/model.ts";
+import { skipDecisionOnlyGlobalFallback } from "@omniroute/open-sse/services/decision/modelPolicy.ts";
 import { parseModelServiceTier } from "@omniroute/open-sse/utils/modelServiceTier.ts";
 import { resolveBareModelToConnectionDefault } from "@omniroute/open-sse/services/model.ts";
 import { errorResponse, sanitizeErrorMessage } from "@omniroute/open-sse/utils/error.ts";
@@ -1424,6 +1425,7 @@ async function handleAdmittedChat(
     const perRequestAutoControls = resolveRequestAutoControls(request.headers);
     const relayOptions = {
       sessionId,
+      conversationId,
       occupancySessionKey: sessionAffinityKey,
       ...(affinityBindingPending
         ? {
@@ -1578,6 +1580,7 @@ async function handleAdmittedChat(
         foregroundDispatches.some((sink) => sink.upstreamDispatchedAt != null)) &&
       !isMarkedLocalProcessPressureResponse(response) &&
       !isNoReplayResponse(response) &&
+      !skipDecisionOnlyGlobalFallback(combo, settings, log) &&
       typeof (settings as any)?.globalFallbackModel === "string" &&
       (settings as any).globalFallbackModel.trim()
     ) {

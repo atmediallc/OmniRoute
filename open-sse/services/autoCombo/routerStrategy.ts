@@ -65,6 +65,15 @@ export interface RoutingDecision {
   candidatesConsidered: number;
   finalScore: number;
   connectionId?: string;
+  /** A valid semantic decision may own soft ordering, never eligibility gates. */
+  preserveDecisionOrder?: boolean;
+  /** Exact model id authorized by an accepted decision, absent on Rules or recovery. */
+  acceptedDecisionModel?: string;
+  /** Request-local feedback; only actual successful combo failover may call this. */
+  recordTaskRecovery?: (
+    winner: { provider: string; model: string },
+    consecutiveFailures: number
+  ) => boolean;
   /**
    * Full ranking, best first, when the strategy computes one (latency). The auto combo
    * orders its fallback tail by it instead of by the weighted score (#20624).

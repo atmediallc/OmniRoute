@@ -18,6 +18,7 @@ import {
   buildDecisionMenu,
   describeDecisionMenu,
   extractDecisionUserText,
+  extractDecisionUserTurn,
 } from "../../../open-sse/services/decision/menu.ts";
 
 test("decider kinds and failure reasons are the documented closed sets", () => {
@@ -74,6 +75,97 @@ test("never sends the Claude top-level system prompt or tool results", () => {
     ],
   });
   assert.equal(text, "summarize the diff");
+});
+
+test("Claude tool-result continuations recover only the latest human instruction", () => {
+  const body = {
+    system: "SECRET SYSTEM",
+    messages: [
+      { role: "user", content: "old task" },
+      { role: "assistant", content: "old answer" },
+      { role: "user", content: [{ type: "text", text: "implement a cache" }] },
+      {
+        role: "assistant",
+        content: [{ type: "tool_use", id: "t1", name: "bash", input: { command: "SECRET" } }],
+      },
+      {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: "t1",
+            content: [{ type: "text", text: "SECRET TOOL OUTPUT" }],
+          },
+          { type: "tool_result", tool_use_id: "t2", content: "SECRET PARALLEL OUTPUT" },
+          { type: "text", text: " " },
+        ],
+      },
+      { role: "assistant", content: "intermediate response" },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "t3", content: "SECRET" }] },
+    ],
+  };
+  assert.deepEqual(extractDecisionUserTurn(body), {
+    state: "implement a cache",
+    source: "messages",
+    index: 2,
+    continuation: true,
+  });
+  assert.equal(extractDecisionUserText(body), "implement a cache");
+});
+
+test("new human text takes precedence over tool results; non-text new turns stop the scan", () => {
+  const history = [
+    { role: "user", content: "old task" },
+    { role: "user", content: [{ type: "tool_result", content: "SECRET" }] },
+  ];
+  const fresh = extractDecisionUserTurn({
+    messages: [
+      ...history,
+      {
+        role: "user",
+        content: [
+          { type: "tool_result", content: "SECRET" },
+          { type: "text", text: "new task" },
+        ],
+      },
+    ],
+  });
+  assert.equal(fresh?.state, "new task");
+  assert.equal(fresh?.continuation, false);
+  for (const content of [[{ type: "image", source: {} }], "   ", []]) {
+    assert.equal(
+      extractDecisionUserText({ messages: [...history, { role: "user", content }] }),
+      null
+    );
+  }
+  assert.equal(extractDecisionUserText({ messages: history.slice(1) }), null);
+});
+
+test("Chat Completions and Responses tool outputs mark a continuation without exposing output", () => {
+  assert.deepEqual(
+    extractDecisionUserTurn({
+      messages: [
+        { role: "user", content: "inspect tests" },
+        { role: "assistant", content: null, tool_calls: [{ id: "t1" }] },
+        { role: "tool", content: "SECRET", tool_call_id: "t1" },
+      ],
+    }),
+    { state: "inspect tests", source: "messages", index: 0, continuation: true }
+  );
+  assert.deepEqual(
+    extractDecisionUserTurn({
+      input: [
+        { type: "message", role: "user", content: [{ type: "input_text", text: "inspect" }] },
+        { type: "function_call", call_id: "c", arguments: "SECRET" },
+        { type: "function_call_output", call_id: "c", output: "SECRET" },
+      ],
+    }),
+    { state: "inspect", source: "input", index: 0, continuation: true }
+  );
+  assert.equal(
+    extractDecisionUserText({ input: [{ type: "function_call_output", output: "SECRET" }] }),
+    null
+  );
 });
 
 test("reads Responses `input` (string or message items) and ignores `instructions`", () => {
@@ -152,6 +244,26 @@ test("an upstream model name only reaches the log when it looks like a model id"
   assert.equal(toLoggableModelName("x".repeat(101)), undefined);
   assert.equal(toLoggableModelName(42), undefined);
 });
+
+test("Claude harness wrappers do not pollute the decision or replace the human task", () => {
+  const instruction = "Implement the approved TypeScript migration";
+  const body = {
+    messages: [
+      { role: "user", content: "<system-reminder>" + "x".repeat(9000) + "</system-reminder>" + instruction },
+      { role: "assistant", content: [{ type: "tool_use", id: "a" }] },
+      { role: "user", content: [
+        { type: "tool_result", content: "SECRET TOOL" },
+        { type: "text", text: "<system-reminder>SECRET HARNESS</system-reminder>" },
+      ] },
+    ],
+  };
+  assert.equal(extractDecisionUserText(body), instruction);
+  assert.equal(extractDecisionUserTurn(body)?.continuation, true);
+  assert.equal(extractDecisionUserText({ messages: [
+    { role: "user", content: "<system-reminder>SECRET</system-reminder>" },
+  ] }), null);
+});
+
 test("menu ranks distinct visible prices using the cheapest offer for each model", () => {
   const menu = describeDecisionMenu(
     ["shared", "tie", "premium", "unknown"],
@@ -194,4 +306,40 @@ test("blank and malformed user content produces no decision text", () => {
       null
     );
   }
+});
+
+test("truncated human instructions have distinct full-state digests, never tool content", () => {
+  const prefix = "x".repeat(MAX_DECISION_STATE_CHARS);
+  const fingerprint = (text: string) => text.endsWith("first") ? "first-digest" : "second-digest";
+  const a = extractDecisionUserTurn({ input: prefix + "first" }, fingerprint);
+  const b = extractDecisionUserTurn({ input: prefix + "second" }, fingerprint);
+  assert.equal(a?.state, b?.state);
+  assert.ok(a?.fullStateDigest);
+  assert.notEqual(a?.fullStateDigest, b?.fullStateDigest);
+});
+
+
+test("a genuine textless messages boundary never resurrects an input task", () => {
+  assert.equal(extractDecisionUserTurn({ messages: [{ role: "user", content: [] }], input: "old task" }), null);
+});
+
+
+test("decision candidate limit counts unique models, not accounts, and preserves order", () => {
+  const candidates = [{ model: "a" }, { model: "a" }, { model: "b" }, { model: "c" }];
+  assert.deepEqual(buildDecisionMenu(candidates, 2), ["a", "b"]);
+  assert.deepEqual(buildDecisionMenu(candidates, 3), ["a", "b", "c"]);
+  assert.deepEqual(buildDecisionMenu(candidates, 50), ["a", "b", "c"]);
+  assert.deepEqual(buildDecisionMenu(candidates), ["a", "b", "c"]);
+});
+
+test("explicit catalog cost hints show known prices even without a comparative rank", () => {
+  const candidates = [
+    { provider: "p", model: "known", costPer1MTokens: 2, pricingSource: "catalog" as const },
+    { provider: "q", model: "unknown", costPer1MTokens: 2, pricingSource: "unknown" as const },
+  ];
+  const descriptions = { known: "Economy", unknown: "Specialist" };
+  const result = describeDecisionMenu(["known", "unknown"], candidates, descriptions, true);
+  assert.equal(result.known, "Economy; estimated cost $2 per 1M tokens");
+  assert.equal(result.unknown, "Specialist; catalog price unknown");
+  assert.deepEqual(describeDecisionMenu(["known", "unknown"], candidates, descriptions), descriptions);
 });

@@ -144,7 +144,7 @@ import {
   normalizeIntelligentRoutingFilter,
   normalizeIntelligentRoutingConfig,
 } from "@/lib/combos/intelligentRouting";
-import { toDecisionPreviewModels } from "@/lib/combos/decisionModelDraft";
+import { readDecisionDraft, toDecisionPreviewModels } from "@/lib/combos/decisionModelDraft";
 import { getComboStepTarget } from "@/lib/combos/steps";
 import {
   findComboStepConnectionLabel,
@@ -5302,7 +5302,7 @@ function ComboFormModal({
                     </div>
                     <div>
                       <dt className="ci-eyebrow" data-size="3xs">
-                        {getI18nOrFallback(t, "candidatePoolLabel", "Candidate Pool")}
+                        {getI18nOrFallback(t, "candidateProviderPoolLabel", "Provider pool")}
                       </dt>
                       <dd className="text-text-main mt-1">
                         {intelligentConfig.candidatePool.length > 0
@@ -5310,6 +5310,17 @@ function ComboFormModal({
                           : getI18nOrFallback(t, "candidatePoolAllProviders", "All providers")}
                       </dd>
                     </div>
+                    {intelligentConfig.routerStrategy === "decision" && (
+                      <div>
+                        <dt className="ci-eyebrow" data-size="3xs">
+                          {getI18nOrFallback(t, "decisionCandidateLimit", "Decision candidate limit (models)")}
+                        </dt>
+                        <dd className="text-text-main mt-1">
+                          {readDecisionDraft(config).maxCandidates ??
+                            getI18nOrFallback(t, "decisionCandidateAutomatic", "Automatic (up to 50)")}
+                        </dd>
+                      </div>
+                    )}
                     <div>
                       <dt className="ci-eyebrow" data-size="3xs">
                         {getI18nOrFallback(t, "budgetCapLabel", "Budget Cap (USD / request)")}

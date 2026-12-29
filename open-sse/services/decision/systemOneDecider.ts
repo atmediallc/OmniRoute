@@ -9,6 +9,7 @@ import {
   type EvaluateSystemOneChoiceOptions,
   type SystemOneChoiceUnavailable,
 } from "../typesafe/systemOne.ts";
+import { validatedDecisionProbabilities } from "./policy.ts";
 import { resolveDecisionApiKey } from "./credentials.ts";
 import {
   decisionFailure,
@@ -54,11 +55,35 @@ export function createSystemOneDecider(options: SystemOneDeciderOptions): Decide
       signal: request.signal,
     });
     if (result.ok) {
+      const distribution = validatedDecisionProbabilities(
+        {
+          ok: true,
+          choice: result.choice,
+          confidence: result.confidence,
+          probabilities: result.probabilities,
+          latencyMs: 0,
+        },
+        request.options
+      );
+      if (!Object.hasOwn(request.options, result.choice)) return decisionFailure("out_of_menu");
+      if (
+        !distribution ||
+        distribution[result.choice] + 1e-6 < Math.max(...Object.values(distribution))
+      )
+        return decisionFailure("invalid_response");
       return {
         ok: true,
         choice: result.choice,
         confidence: result.confidence,
         probabilities: result.probabilities,
+        ...(result.inputTokens !== null &&
+        result.outputTokens !== null &&
+        Number.isSafeInteger(result.inputTokens) &&
+        Number.isSafeInteger(result.outputTokens) &&
+        result.inputTokens >= 0 &&
+        result.outputTokens >= 0
+          ? { usage: { inputTokens: result.inputTokens, outputTokens: result.outputTokens } }
+          : {}),
         ...(toLoggableModelName(result.model) && {
           backendModel: toLoggableModelName(result.model),
         }),

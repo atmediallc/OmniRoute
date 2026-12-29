@@ -95,19 +95,24 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function toFiniteNumber(value: unknown): number | null {
-  const n = typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;
+  const n =
+    typeof value === "number"
+      ? value
+      : typeof value === "string" && value.trim()
+        ? Number(value)
+        : NaN;
   return Number.isFinite(n) ? n : null;
 }
 
 function parseProbabilities(value: unknown): Record<string, number> | null {
   if (!isRecord(value)) return null;
-  const out: Record<string, number> = {};
+  const entries: [string, number][] = [];
   for (const [key, raw] of Object.entries(value)) {
     const n = toFiniteNumber(raw);
-    if (n === null || n < 0) return null;
-    out[key] = n;
+    if (n === null || n < 0 || n > 1) return null;
+    entries.push([key, n]);
   }
-  return out;
+  return Object.fromEntries(entries);
 }
 
 /**
@@ -164,7 +169,7 @@ export function parseSystemOneChoiceResponse(body: unknown): SystemOneChoiceResu
 }
 
 function normalizeCriteria(criteriaEntries: [string, unknown][]): Record<string, string | null> {
-  const criteria: Record<string, string | null> = {};
+  const criteria: Record<string, string | null> = Object.create(null);
   for (const [key, value] of criteriaEntries) {
     criteria[key.trim()] =
       typeof value === "string"
@@ -256,11 +261,7 @@ export async function evaluateSystemOneChoice(
       model,
       state,
       questions: {
-        route: {
-          type: "choice",
-          instructions,
-          criteria,
-        },
+        route: { type: "choice", instructions, criteria },
       },
     },
     timeoutMs,

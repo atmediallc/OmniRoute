@@ -9,10 +9,16 @@
  * skips it.
  */
 import { parseModel } from "@omniroute/open-sse/services/model.ts";
+import { resolveModePackWeights } from "@omniroute/open-sse/services/autoCombo/modePacks.ts";
+import {
+  normalizeScoringWeights,
+  type ScoringWeights,
+} from "@omniroute/open-sse/services/autoCombo/scoring.ts";
 import {
   costKey,
   resolvePoolCosts,
   type PricingLookup,
+  type TokenPricing,
 } from "@omniroute/open-sse/services/combo/candidateCost.ts";
 import { DECISION_ROUTER_FLAG } from "@omniroute/open-sse/services/autoCombo/decisionStrategy.ts";
 import {
@@ -20,10 +26,25 @@ import {
   type DecisionRoutingContext,
 } from "@omniroute/open-sse/services/decision/factory.ts";
 import {
-  MAX_DECISION_STATE_CHARS,
+  extractDecisionUserText,
   buildDecisionMenu,
   describeDecisionMenu,
 } from "@omniroute/open-sse/services/decision/menu.ts";
+import { classifyTaskPhase } from "@omniroute/open-sse/services/decision/taskPhase.ts";
+import { getDecisionOnlyModels } from "@omniroute/open-sse/services/decision/modelPolicy.ts";
+import {
+  buildSemanticRanking,
+  phaseDecisionInstructions,
+  decisionRejectionReason,
+  validatedDecisionProbabilities,
+} from "@omniroute/open-sse/services/decision/policy.ts";
+import {
+  getModelContextLimitForModelString,
+  providerSupportsEmulatedToolCalling,
+} from "@omniroute/open-sse/services/combo/comboStructure.ts";
+import { supportsToolCalling } from "@omniroute/open-sse/services/modelCapabilities.ts";
+import { estimateCandidateCost } from "@omniroute/open-sse/services/combo/candidateBudget.ts";
+import { orderByStrategyRanking } from "@omniroute/open-sse/services/combo/strategyRankingOrder.ts";
 import type { DecisionRoutingConfig } from "@omniroute/open-sse/services/decision/schema.ts";
 import type {
   Decider,
@@ -33,14 +54,39 @@ import { isRegisteredFeatureFlagEnabled } from "@omniroute/open-sse/utils/regist
 
 export interface DecisionPreviewInput {
   decision?: DecisionRoutingConfig;
+  modePack?: string;
+  weights?: ScoringWeights;
   /** Combo step model strings (`provider/model`). */
   models: string[];
   prompt?: string;
+  scenario?: DecisionPreviewScenario;
+}
+
+export interface DecisionPreviewScenario {
+  estimatedInputTokens: number;
+  requiresTools: boolean;
+  budgetCap?: number;
+}
+
+export interface DecisionSimulation {
+  candidates: Array<{
+    modelStr: string;
+    model: string;
+    contextLimit: number | null;
+    estimatedCost: number;
+    excluded: Array<"tools" | "context" | "budget">;
+    decisionOnly: boolean;
+    pricingSource?: "catalog" | "unknown";
+  }>;
+  /** Static admissible tail, not a prediction of live Rules/account scoring. */
+  fallbackOrder: string[];
+  liveChecksRequired: true;
+  taskPhase?: string;
 }
 
 /** `reason` is log-safe: never a URL, key, prompt or upstream body. */
 export interface DecisionPreviewTest {
-  status: "selected" | "skipped" | "failed";
+  status: "selected" | "fallback" | "skipped" | "failed";
   reason?: string;
   httpStatus?: number;
   choice?: string;
@@ -48,6 +94,7 @@ export interface DecisionPreviewTest {
   probabilities?: Record<string, number>;
   backendModel?: string;
   latencyMs?: number;
+  usage?: { inputTokens: number; outputTokens: number };
 }
 
 export interface DecisionPreviewResult {
@@ -56,12 +103,16 @@ export interface DecisionPreviewResult {
   /** Generated text per menu entry, ignoring operator descriptions. */
   generated: Record<string, string>;
   test?: DecisionPreviewTest;
+  simulation?: DecisionSimulation;
 }
 
 export interface DecisionPreviewDeps {
   getPricing: PricingLookup;
   isEnabled?: () => boolean;
   createDecider?: (config: DecisionRoutingConfig, context: DecisionRoutingContext) => Decider;
+  contextLimit?: typeof getModelContextLimitForModelString;
+  supportsTools?: typeof supportsToolCalling;
+  supportsEmulatedTools?: typeof providerSupportsEmulatedToolCalling;
 }
 
 export async function buildDecisionPreview(
@@ -74,42 +125,121 @@ export async function buildDecisionPreview(
     return {
       provider: parsed.provider || parsed.providerAlias || "unknown",
       model: parsed.model || modelStr,
+      modelStr,
     };
   });
-  const costs = await resolvePoolCosts(targets, deps.getPricing);
-  const candidates = targets.map((target) => ({
+  const pricingProfiles = new Map<string, TokenPricing>();
+  const costs = await resolvePoolCosts(targets, deps.getPricing, pricingProfiles);
+  const allCandidates = targets.map((target) => ({
     ...target,
     costPer1MTokens: costs.get(costKey(target.provider, target.model)) ?? Number.NaN,
+    pricingSource: pricingProfiles.has(costKey(target.provider, target.model))
+      ? ("catalog" as const)
+      : ("unknown" as const),
   }));
-  const menu = buildDecisionMenu(candidates);
+  const scenario = input.scenario;
+  const config = input.decision;
+  const state = extractDecisionUserText({ input: input.prompt ?? "" }) ?? "";
+  const phase = config?.phaseAware && state ? classifyTaskPhase(state) : undefined;
+  const weights = normalizeScoringWeights(resolveModePackWeights(input.modePack, input.weights));
+  const restricted = getDecisionOnlyModels(config ? { valid: true, config } : undefined);
+  const simulation: DecisionSimulation | undefined = scenario
+    ? {
+        candidates: allCandidates.map((candidate) => {
+          const contextLimit =
+            (deps.contextLimit ?? getModelContextLimitForModelString)(candidate.modelStr) ?? null;
+          // Match the runtime's budget estimate, including neutral imputation.
+          // pricingSource separately marks unknown catalog prices for display.
+          const estimatedCost = estimateCandidateCost(candidate, scenario.estimatedInputTokens);
+          const excluded: DecisionSimulation["candidates"][number]["excluded"] = [];
+          if (
+            scenario.requiresTools &&
+            !(deps.supportsTools ?? supportsToolCalling)(candidate.modelStr) &&
+            !(deps.supportsEmulatedTools ?? providerSupportsEmulatedToolCalling)(candidate.provider)
+          )
+            excluded.push("tools");
+          if (contextLimit !== null && contextLimit < scenario.estimatedInputTokens)
+            excluded.push("context");
+          if (
+            scenario.budgetCap !== undefined &&
+            estimatedCost > scenario.budgetCap
+          )
+            excluded.push("budget");
+          return {
+            modelStr: candidate.modelStr,
+            model: candidate.model,
+            contextLimit,
+            estimatedCost,
+            excluded,
+            decisionOnly: restricted.has(candidate.model),
+            pricingSource: candidate.pricingSource,
+          };
+        }),
+        fallbackOrder: [],
+        liveChecksRequired: true,
+        ...(phase ? { taskPhase: phase } : {}),
+      }
+    : undefined;
+  const candidates = simulation
+    ? allCandidates.filter((_, index) => simulation.candidates[index].excluded.length === 0)
+    : allCandidates;
+  if (simulation) {
+    simulation.fallbackOrder = [
+      ...new Set(
+        candidates
+          .filter((candidate) => !restricted.has(candidate.model))
+          .map((candidate) => candidate.modelStr)
+      ),
+    ];
+  }
+  const menu = buildDecisionMenu(candidates, input.decision?.maxCandidates);
   const generated = describeDecisionMenu(menu, candidates, undefined);
   const prompt = input.prompt?.trim();
-  if (!prompt) return { menu, generated };
+  const base = { menu, generated, ...(simulation ? { simulation } : {}) };
+  if (!prompt) return base;
 
-  const skipped = (reason: string) => ({ menu, generated, test: { status: "skipped", reason } });
+  const skipped = (reason: string) => ({ ...base, test: { status: "skipped", reason } });
   const isEnabled = deps.isEnabled ?? (() => isRegisteredFeatureFlagEnabled(DECISION_ROUTER_FLAG));
   if (!isEnabled()) return skipped("disabled") as DecisionPreviewResult;
-  const config = input.decision;
   if (!config) return skipped("not_configured") as DecisionPreviewResult;
   if (config.decider === "combo-model")
     return skipped("live_request_only") as DecisionPreviewResult;
-  if (menu.length < 2) return skipped("single_option") as DecisionPreviewResult;
+  if (menu.length < 2)
+    return skipped(
+      menu.length ? "single_option" : "no_eligible_candidates"
+    ) as DecisionPreviewResult;
 
   const createDecider = deps.createDecider ?? createDeciderForConfig;
   const decide = createDecider(config, {
     config: { valid: true, config },
     apiKeyAllowedConnections: null,
   });
+  const decisionOptions = describeDecisionMenu(
+    menu,
+    candidates,
+    config.descriptions,
+    config.includeModelCosts
+  );
+  const instructions = phaseDecisionInstructions(
+    config,
+    {
+      estimatedInputTokens: scenario?.estimatedInputTokens,
+      requestHasTools: scenario?.requiresTools,
+    },
+    phase,
+    decisionOptions,
+    weights
+  );
   const result = await decide({
-    state: prompt.slice(0, MAX_DECISION_STATE_CHARS),
-    options: describeDecisionMenu(menu, candidates, config.descriptions),
+    state,
+    options: decisionOptions,
+    instructions,
   });
   if (!result.ok) {
     // `strict: false` does not narrow the `ok` union, so name the failure variant.
     const failure = result as DecisionChoiceFailure;
     return {
-      menu,
-      generated,
+      ...base,
       test: {
         status: "failed",
         reason: failure.reason,
@@ -117,12 +247,35 @@ export async function buildDecisionPreview(
       },
     };
   }
+  const rejected = decisionRejectionReason(result, decisionOptions, config.minConfidence, config);
+  const selected = rejected ? undefined : result.choice;
+  if (simulation && !rejected && selected) {
+    const probabilities = config.semanticFailover
+      ? validatedDecisionProbabilities(result, decisionOptions)
+      : undefined;
+    const ranked = orderByStrategyRanking(
+      candidates,
+      probabilities ? buildSemanticRanking(candidates, probabilities) : undefined
+    );
+    // Preserve the accepted model as the head. Other protected IDs never enter the tail.
+    simulation.fallbackOrder = [
+      ...new Set(
+        [
+          ...ranked.filter((candidate) => candidate.model === selected),
+          ...ranked.filter(
+            (candidate) => candidate.model !== selected && !restricted.has(candidate.model)
+          ),
+        ].map((candidate) => candidate.modelStr)
+      ),
+    ];
+  }
   return {
-    menu,
-    generated,
+    ...base,
     test: {
-      status: "selected",
-      choice: result.choice,
+      status: rejected === "low_confidence" ? "fallback" : rejected ? "failed" : "selected",
+      ...(rejected ? { reason: rejected } : {}),
+      ...(selected ? { choice: selected } : {}),
+      usage: result.usage,
       confidence: result.confidence,
       probabilities: result.probabilities,
       ...(result.backendModel ? { backendModel: result.backendModel } : {}),
