@@ -133,7 +133,9 @@ function isStructuralSpawnFailure(error: unknown): boolean {
     code === "ERR_MODULE_NOT_FOUND" ||
     code === "ERR_WORKER_PATH" ||
     code === "ERR_INVALID_ARG_TYPE" ||
-    code === "ERR_INVALID_ARG_VALUE"
+    code === "ERR_INVALID_ARG_VALUE" ||
+    (error instanceof Error &&
+      /Cannot use import statement with CommonJS-only features|Cannot use import statement outside a module/.test(error.message))
   );
 }
 
@@ -197,8 +199,14 @@ export class CompressionWorkerPool {
       (() => {
         // The worker is colocated after the build. Let Node open the installed path
         // directly instead of letting Turbopack resolve it in the bundle's module graph.
+        const workerFile = resolveWorkerFile();
+        if (!existsSync(workerFile)) {
+          throw Object.assign(new Error("compression worker entrypoint missing"), {
+            code: "ERR_MODULE_NOT_FOUND",
+          });
+        }
         const options = { resourceLimits: { maxOldGenerationSizeMb: this.maxOldGenerationSizeMb } };
-        return Reflect.construct(Worker, [resolveWorkerFile(), options]) as Worker;
+        return Reflect.construct(Worker, [workerFile, options]) as Worker;
       });
   }
 
@@ -217,11 +225,9 @@ export class CompressionWorkerPool {
     onEngineStep?: (step: StackedCompressionStep) => void
   ): Promise<T> {
     if (this.broken) {
-      // Without this the pool fails open silently forever after the one startup
-      // warn — exactly the invisibility that let issue #2 leak for hours.
-      const reason = "compression pool broken (worker spawn failed)";
-      notifyCompressionFailOpen(reason);
-      return Promise.reject(new CompressionWorkerError(reason, true));
+      // The first structural failure was already reported. Do not respawn or
+      // rerun the same large compression pipeline on the gateway thread.
+      return Promise.reject(new CompressionWorkerError("compression pool structurally unavailable", false));
     }
     return new Promise<T>((resolve, reject) => {
       this.queue.push({
@@ -259,16 +265,24 @@ export class CompressionWorkerPool {
     slot.worker.on("message", (message: CompressionWorkerMessage<unknown>) =>
       this.handleMessage(slot, message)
     );
-    slot.worker.on("error", (error) =>
+    slot.worker.on("error", (error) => {
+      if (!this.workers.has(slot)) return;
+      const structural = isStructuralSpawnFailure(error);
+      if (structural && this.workers.size === 1) {
+        // A missing module or invalid module format can arrive asynchronously
+        // after Worker construction. Do not retain queued request bodies.
+        this.broken = true;
+        const reason = `compression worker module failure: ${errorText(error)}`;
+        for (const queued of this.queue.splice(0)) {
+          queued.reject(new CompressionWorkerError(reason, false));
+        }
+      }
       this.fail(
         slot,
         `worker error: ${errorText(error)}`,
-        // A worker that exhausted its private heap already proved this payload is
-        // unsafe to retry on the gateway's main isolate. Fail open instead of
-        // recreating the same host-OOM condition in-process.
-        !isWorkerOutOfMemory(error)
-      )
-    );
+        !structural && !isWorkerOutOfMemory(error)
+      );
+    });
     slot.worker.on("exit", (code) => {
       if (this.workers.has(slot)) this.fail(slot, `worker exit code ${code}`);
     });
@@ -293,17 +307,18 @@ export class CompressionWorkerPool {
       // survives it is busy by construction (dispatch() only spawns once no idle
       // slot exists), and its finish()/abort() re-enters dispatch() — so failing
       // the backlog open here would needlessly drop compression for jobs a healthy
-      // worker is about to pick up. A spawn throw is a fast, pre-dispatch fault, so
-      // reject as retryable and let the caller preserve compression in-process.
+      // worker is about to pick up. Only transient spawn failures are safe
+      // to retry in-process; structural faults would repeatedly stall the gateway.
       if (stranded) {
         for (const job of this.queue.splice(0)) {
-          job.reject(new CompressionWorkerError(reason, true));
+          job.reject(new CompressionWorkerError(reason, !structural));
         }
       }
       return null;
     }
   }
   private dispatch(): void {
+    if (this.broken) return;
     while (this.queue.length) {
       let slot = [...this.workers].find((candidate) => !candidate.job);
       if (!slot && this.workers.size < this.size) slot = this.spawnOrFailOpen() ?? undefined;
