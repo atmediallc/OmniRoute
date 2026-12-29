@@ -1,5 +1,9 @@
 import { getSettings } from "@/lib/db/settings";
 import { createEmbeddingResponse } from "@/lib/embeddings/service";
+import { getEmbeddingDimension } from "@omniroute/open-sse/config/embeddingRegistry.ts";
+import { assertCollectionWidth, parseCollectionMetadata, type QdrantCollectionMetadata } from "./qdrantCollection";
+
+export type { QdrantCollectionMetadata } from "./qdrantCollection";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -177,35 +181,25 @@ async function qdrantFetch(cfg: QdrantConfig, path: string, init?: RequestInit):
   return fetch(`${baseUrl(cfg)}${path}`, {
     ...init,
     headers,
+    signal: init?.signal ?? AbortSignal.timeout(10_000),
   });
 }
 
-export type QdrantCollectionMetadata =
-  { exists: false } | { exists: true; vectorSize: number; vectorName: string | null };
+async function readCollection(cfg: QdrantConfig): Promise<QdrantCollectionMetadata | null> {
+  const res = await qdrantFetch(cfg, `/collections/${encodeURIComponent(cfg.collection)}`, {
+    method: "GET",
+  });
+  if (res.status === 404) return { exists: false };
+  if (!res.ok) throw new Error(`Qdrant collection metadata HTTP ${res.status}`);
+  return parseCollectionMetadata(await res.json().catch(() => null));
+}
 
 export async function getQdrantCollectionMetadata(options?: {
   allowDisabled?: boolean;
 }): Promise<QdrantCollectionMetadata | null> {
   const cfg = await getQdrantConfig();
   if ((!cfg.enabled && !options?.allowDisabled) || !cfg.host) return null;
-
-  const res = await qdrantFetch(cfg, `/collections/${encodeURIComponent(cfg.collection)}`, {
-    method: "GET",
-  });
-  if (res.status === 404) return { exists: false };
-  if (!res.ok) return null;
-
-  const data = (await res.json().catch(() => null)) as any;
-  const vectors = data?.result?.config?.params?.vectors;
-  if (!vectors || typeof vectors !== "object" || Array.isArray(vectors)) return null;
-  if (typeof vectors.size === "number") {
-    return { exists: true, vectorSize: vectors.size, vectorName: null };
-  }
-
-  const vectorName = Object.keys(vectors)[0];
-  const vectorSize = vectorName ? vectors[vectorName]?.size : null;
-  if (typeof vectorSize !== "number") return null;
-  return { exists: true, vectorSize, vectorName };
+  return readCollection(cfg);
 }
 
 export async function checkQdrantHealth(options?: { allowDisabled?: boolean }): Promise<{
@@ -227,8 +221,17 @@ export async function checkQdrantHealth(options?: { allowDisabled?: boolean }): 
       const text = await res.text().catch(() => "");
       return { ok: false, latencyMs, error: text.slice(0, 200) || `HTTP ${res.status}` };
     }
-    const collection = await getQdrantCollectionMetadata(options);
-    return { ok: true, latencyMs, ...(collection ? { collection } : {}) };
+    const collection = await readCollection(cfg);
+    if (!collection) return { ok: false, latencyMs, error: "Qdrant collection vector metadata unavailable" };
+    const expected = getEmbeddingDimension(cfg.embeddingModel);
+    if (collection.exists && typeof expected === "number" && collection.vectorSize !== expected) {
+      try {
+        assertCollectionWidth(collection, expected);
+      } catch (error) {
+        return { ok: false, latencyMs, collection, error: String((error as Error).message) };
+      }
+    }
+    return { ok: true, latencyMs, collection };
   } catch (err) {
     return {
       ok: false,
@@ -238,15 +241,12 @@ export async function checkQdrantHealth(options?: { allowDisabled?: boolean }): 
   }
 }
 
-async function ensureCollection(cfg: QdrantConfig, vectorSize: number): Promise<void> {
-  const getRes = await qdrantFetch(cfg, `/collections/${encodeURIComponent(cfg.collection)}`, {
-    method: "GET",
-  });
-  if (getRes.ok) return;
+async function ensureCollection(cfg: QdrantConfig, vectorSize: number): Promise<string | null> {
+  const metadata = await readCollection(cfg);
+  if (metadata?.exists !== false) return assertCollectionWidth(metadata, vectorSize);
 
-  // Quantization only applies to NEW collections — an existing collection is left
-  // untouched (the GET above returns early). Switching modes on a populated
-  // collection is a destructive recreate+reindex that must be an explicit UI action.
+  // Only a confirmed 404 permits creation. Never recreate or mutate a populated
+  // collection, or try creation after authentication / transport failure.
   const quantizationConfig = buildQuantizationConfig(cfg.quantization);
   const createRes = await qdrantFetch(cfg, `/collections/${encodeURIComponent(cfg.collection)}`, {
     method: "PUT",
@@ -255,32 +255,11 @@ async function ensureCollection(cfg: QdrantConfig, vectorSize: number): Promise<
       ...(quantizationConfig ? { quantization_config: quantizationConfig } : {}),
     }),
   });
-  if (!createRes.ok) {
-    const text = await createRes.text().catch(() => "");
-    throw new Error(text.slice(0, 300) || `Failed to create collection (${createRes.status})`);
+  if (!createRes.ok && createRes.status !== 409) {
+    throw new Error(`Qdrant collection creation HTTP ${createRes.status}`);
   }
-}
-
-async function getCollectionVectorName(cfg: QdrantConfig): Promise<string | null> {
-  const res = await qdrantFetch(cfg, `/collections/${encodeURIComponent(cfg.collection)}`, {
-    method: "GET",
-  });
-  if (!res.ok) return null;
-  const data = (await res.json().catch(() => null)) as any;
-  const vectors = data?.result?.config?.params?.vectors;
-  if (!vectors || typeof vectors !== "object" || Array.isArray(vectors)) {
-    return null;
-  }
-  // Unnamed/single-vector config: { size, distance, ... } (not a named map)
-  if (
-    Object.prototype.hasOwnProperty.call(vectors, "size") &&
-    (typeof vectors.size === "number" || typeof vectors.size === "string")
-  ) {
-    return null;
-  }
-  const names = Object.keys(vectors);
-  if (names.length === 0) return null;
-  return names[0] || null;
+  // Another request may have created it concurrently with a different width.
+  return assertCollectionWidth(await readCollection(cfg), vectorSize);
 }
 
 async function embedText(cfg: QdrantConfig, text: string): Promise<number[]> {
@@ -299,7 +278,7 @@ async function embedText(cfg: QdrantConfig, text: string): Promise<number[]> {
   }
   const data = (await res.json().catch(() => null)) as any;
   const vec = data?.data?.[0]?.embedding;
-  if (!Array.isArray(vec) || vec.length === 0) {
+  if (!Array.isArray(vec) || vec.length === 0 || !vec.every((v: unknown) => typeof v === "number" && Number.isFinite(v))) {
     throw new Error("Embedding response missing vector");
   }
   return vec as number[];
@@ -321,8 +300,7 @@ export async function upsertSemanticMemoryPoint(input: {
   const start = Date.now();
   try {
     const vector = await embedText(cfg, `${input.key}\n\n${input.content}`);
-    await ensureCollection(cfg, vector.length);
-    const vectorName = await getCollectionVectorName(cfg);
+    const vectorName = await ensureCollection(cfg, vector.length);
 
     const createdAtUnix = Math.floor(new Date(input.createdAt).getTime() / 1000);
     const expiresAtUnix = input.expiresAt
@@ -391,8 +369,7 @@ export async function searchSemanticMemory(
   const start = Date.now();
   try {
     const vector = await embedText(cfg, query);
-    await ensureCollection(cfg, vector.length);
-    const vectorName = await getCollectionVectorName(cfg);
+    const vectorName = await ensureCollection(cfg, vector.length);
 
     const searchParams = searchQuantizationParams(cfg.quantization);
     const res = await qdrantFetch(
