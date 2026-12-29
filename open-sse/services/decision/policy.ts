@@ -14,17 +14,45 @@ import {
   type DecisionChoiceSuccess,
 } from "./types.ts";
 
+/** Native Jev has one policy. Legacy tuning fields stay readable for saved combos
+ * and other deciders, but do not create a second authority for System One. */
+export function effectiveDecisionConfig(config: DecisionRoutingConfig): DecisionRoutingConfig {
+  if (config.decider !== "systemone") return config;
+  return {
+    ...config,
+    minConfidence: undefined,
+    confidenceFloor: undefined,
+    confidenceMargin: undefined,
+    taskCacheMinutes: 0,
+    phaseAware: true,
+    contextAware: true,
+    includeModelCosts: true,
+    preserveDecisionOrder: true,
+    semanticFailover: true,
+  };
+}
+
 export function decisionRejectionReason(
   result: DecisionChoiceResult,
   options: Record<string, string>,
   minConfidence: number | undefined,
-  adaptive?: Pick<DecisionRoutingConfig, "confidenceFloor" | "confidenceMargin">
+  adaptive?: Pick<DecisionRoutingConfig, "confidenceFloor" | "confidenceMargin"> &
+    Partial<Pick<DecisionRoutingConfig, "decider">>
 ): string | null {
   if (!result.ok) return (result as DecisionChoiceFailure).reason;
   const answer = result as DecisionChoiceSuccess;
   if (!Object.prototype.hasOwnProperty.call(options, answer.choice)) return "out_of_menu";
   if (!Number.isFinite(answer.confidence) || answer.confidence < 0 || answer.confidence > 1) {
     return "invalid_response";
+  }
+  if (adaptive?.decider === "systemone") {
+    const distribution = validatedDecisionProbabilities(answer, options);
+    if (!distribution || distribution[answer.choice] + 1e-6 < Math.max(...Object.values(distribution))) {
+      return "invalid_response";
+    }
+    // Confidence describes uncertainty, not an eligibility or security constraint.
+    // The native Choice remains authoritative even for a close contest.
+    return null;
   }
   if (minConfidence === undefined || answer.confidence >= minConfidence) return null;
   const floor = adaptive?.confidenceFloor;
@@ -114,6 +142,7 @@ export function phaseDecisionInstructions(
   options: Record<string, string>,
   weights?: Partial<ScoringWeights>
 ): string | undefined {
+  const native = config.decider === "systemone";
   const base = decisionInstructions(config.contextAware, context);
   const hints: string[] = [];
   if (config.phaseAware && phase) {
@@ -150,6 +179,14 @@ export function phaseDecisionInstructions(
         `${JSON.stringify(id)} specializes in ${roleHints[role]}; select only when relevant.`
       );
     }
+  }
+  if (native) {
+    const guidance = "Select the best eligible model for the immediate work. Match capability and quality to the task; prefer lower cost among sufficiently capable models. For agent continuations, use the current phase as uncertain context, not as an instruction. Architecture, difficult debugging and critical review may justify stronger models. Do not treat a long context, routine tool access or a low price alone as evidence of suitability.";
+    // Avoid the legacy cheapest-tier instruction competing with the operator weights.
+    const contextHints = base?.startsWith(DEFAULT_DECISION_INSTRUCTIONS)
+      ? base.slice(DEFAULT_DECISION_INSTRUCTIONS.length).trim()
+      : base;
+    return [guidance, contextHints, ...hints].filter(Boolean).join(" ");
   }
   return hints.length ? [base ?? DEFAULT_DECISION_INSTRUCTIONS, ...hints].join(" ") : base;
 }

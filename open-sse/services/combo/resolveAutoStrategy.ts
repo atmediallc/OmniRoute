@@ -875,7 +875,7 @@ export async function resolveAutoStrategyOrder(
     const observePhase =
       routingStrategy === "decision" &&
       decisionConfig?.valid === true &&
-      decisionConfig.config.phaseAware === true;
+      (decisionConfig.config.decider === "systemone" || decisionConfig.config.phaseAware === true);
     if (routingStrategy === "decision" && (acceptedDecisionModel || observePhase)) {
       const semanticModel = acceptedDecisionModel;
       const executedPhase = observePhase ? analyzeTaskPhase(body).phase : undefined;

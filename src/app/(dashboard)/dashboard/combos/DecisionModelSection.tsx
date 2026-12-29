@@ -194,7 +194,7 @@ function DecisionLimitFields({
         placeholder="2000"
         onValueChange={(value) => update({ timeoutMs: value ?? undefined })}
       />
-      <NumberInput
+      {draft.decider !== "systemone" && <NumberInput
         label={getI18nOrFallback(t, "decisionMinConfidenceLabel", "Minimum confidence")}
         min={0}
         max={1}
@@ -202,7 +202,7 @@ function DecisionLimitFields({
         value={draft.minConfidence ?? null}
         placeholder="0"
         onValueChange={(value) => update({ minConfidence: value ?? undefined })}
-      />
+      />}
     </>
   );
 }
@@ -919,8 +919,13 @@ export default function DecisionModelSection({
         </p>
       </div>
       <DecisionSettingsFields t={t} draft={draft} update={update} />
+      {draft.decider === "systemone" && (
+        <p className="mt-2 text-xs text-text-muted">
+          {getI18nOrFallback(t, "decisionNativeSimpleHint", "Jev chooses an eligible model for each request. Confidence is shown for diagnostics; context, phase and known prices are included automatically. Rules handles unavailable or invalid decisions.")}
+        </p>
+      )}
       <div className="mt-3">
-        <Checkbox
+        {draft.decider !== "systemone" && <Checkbox
           label={getI18nOrFallback(
             t,
             "decisionPhaseAware",
@@ -928,7 +933,7 @@ export default function DecisionModelSection({
           )}
           checked={draft.phaseAware ?? false}
           onChange={(event) => update({ phaseAware: event.target.checked })}
-        />
+        />}
         {preview && (
           <p className="mt-1 text-xs text-text-muted">
             {getI18nOrFallback(t, "decisionCandidateConfigured", "Models in configured preview")}:{" "}
@@ -983,7 +988,7 @@ export default function DecisionModelSection({
               )}
             </p>
           </div>
-          <DecisionPolicyFields t={t} draft={draft} update={update} />
+          {draft.decider !== "systemone" && <DecisionPolicyFields t={t} draft={draft} update={update} />}
         </div>
       </details>
       <details className="mt-3 rounded border border-border p-3">

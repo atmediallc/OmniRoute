@@ -35,6 +35,7 @@ import {
   validatedDecisionProbabilities,
   buildSemanticRanking,
   phaseDecisionInstructions,
+  effectiveDecisionConfig,
 } from "../decision/policy.ts";
 import { analyzeTaskPhase, type TaskPhaseSignal } from "../decision/taskPhase.ts";
 import { decisionDepth } from "../decision/scope.ts";
@@ -208,7 +209,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
       const rejected = decisionRejectionReason(result, options, config.minConfidence, config);
       if (rejected) {
         const detail = result.ok
-          ? `confidence=${formatScore((result as DecisionChoiceSuccess).confidence)}; minimum=${config.minConfidence}`
+          ? `choice=${JSON.stringify((result as DecisionChoiceSuccess).choice)}; confidence=${formatScore((result as DecisionChoiceSuccess).confidence)}; minimum=${config.minConfidence ?? "none"}; probabilities=${JSON.stringify(validatedDecisionProbabilities(result as DecisionChoiceSuccess, options) ?? {})}`
           : undefined;
         if (result.ok && rejected === "low_confidence") {
           recordDecisionMetric(metricName, {
@@ -326,13 +327,12 @@ export class DecisionStrategyImpl implements RouterStrategy {
     const decision = context.decision;
     const resolved = decision?.config;
     if (!decision || !resolved?.valid) return { skip: "not_configured" };
-    const { config } = resolved;
+    const config = effectiveDecisionConfig(resolved.config);
     const turn = extractDecisionUserTurn(decision.body ?? { messages: context.messages }, (text) =>
       opaqueTokenFingerprint(text, { key: this.taskKeySecret })
     );
     if (!turn) return { skip: "no_user_text", kind: config.decider };
-    const effectiveConfig = config;
-    const phase = effectiveConfig.phaseAware
+    const phase = config.phaseAware
       ? analyzeTaskPhase(decision.body ?? { messages: context.messages }, turn)
       : undefined;
     const menu = buildDecisionMenu(candidates, config.maxCandidates);
@@ -344,7 +344,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
       config.includeModelCosts
     );
     return {
-      config: effectiveConfig,
+      config,
       decision,
       options,
       turn,

@@ -63,13 +63,15 @@ function toolPhase(raw: unknown): TaskPhase {
   const call = record(raw);
   const fn = record(call.function);
   const name =
-    typeof (fn.name ?? call.name) === "string" ? String(fn.name ?? call.name).toLowerCase() : "";
+    typeof (fn.name ?? call.name) === "string"
+      ? String(fn.name ?? call.name).toLowerCase().split(".").pop() ?? ""
+      : "";
   if (/^(read|glob|grep|read_file|list_files|search_files|websearch|webfetch)$/.test(name))
     return "research";
-  if (/^(edit|write|multiedit|apply_patch|write_file|edit_file|replace_in_file)$/.test(name))
+  if (/^(edit|write|multiedit|apply_patch|write_file|edit_file|replace_in_file|str_replace)$/.test(name))
     return "implementation";
   if (/^(test|run_tests|run_test)$/.test(name)) return "testing";
-  if (/^(plan|enterplanmode|exitplanmode)$/.test(name)) return "planning";
+  if (/^(plan|update_plan|enterplanmode|exitplanmode)$/.test(name)) return "planning";
   if (/^(bash|shell|exec_command|run_shell|terminal)$/.test(name)) {
     // Inspect only a bounded local prefix; do not log or return it.
     let args = call.input ?? call.arguments ?? fn.arguments;

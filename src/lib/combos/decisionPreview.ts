@@ -35,6 +35,7 @@ import { getDecisionOnlyModels } from "@omniroute/open-sse/services/decision/mod
 import {
   buildSemanticRanking,
   phaseDecisionInstructions,
+  effectiveDecisionConfig,
   decisionRejectionReason,
   validatedDecisionProbabilities,
 } from "@omniroute/open-sse/services/decision/policy.ts";
@@ -138,7 +139,7 @@ export async function buildDecisionPreview(
       : ("unknown" as const),
   }));
   const scenario = input.scenario;
-  const config = input.decision;
+  const config = input.decision ? effectiveDecisionConfig(input.decision) : undefined;
   const state = extractDecisionUserText({ input: input.prompt ?? "" }) ?? "";
   const phase = config?.phaseAware && state ? classifyTaskPhase(state) : undefined;
   const weights = normalizeScoringWeights(resolveModePackWeights(input.modePack, input.weights));
