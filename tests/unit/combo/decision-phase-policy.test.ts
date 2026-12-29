@@ -167,3 +167,14 @@ test("native guidance exposes visual requirements independently of text classifi
   assert.match(instructions ?? "", /Visual input present: yes/);
   assert.match(instructions ?? "", /Tool calling required: yes/);
 });
+
+test("compound or oversized shell commands never become routine activity hints", () => {
+  for (const command of [
+    "git status " + " ".repeat(200) + "&& git push",
+    "git status $(git push)",
+    "git status " + "x".repeat(5000),
+  ]) {
+    const body = { messages: [{ role: "user", content: "Review architecture" }, ...call("Bash", { command })] };
+    assert.equal(analyzeTaskPhase(body, undefined, true).phase, "unknown");
+  }
+});

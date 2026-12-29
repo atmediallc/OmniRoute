@@ -41,7 +41,8 @@ export function decisionRejectionReason(
 ): string | null {
   if (!result.ok) return (result as DecisionChoiceFailure).reason;
   const answer = result as DecisionChoiceSuccess;
-  if (!Object.prototype.hasOwnProperty.call(options, answer.choice)) return "out_of_menu";
+  if (typeof answer.choice !== "string") return "invalid_response";
+  if (!Object.hasOwn(options, answer.choice)) return "out_of_menu";
   if (!Number.isFinite(answer.confidence) || answer.confidence < 0 || answer.confidence > 1) {
     return "invalid_response";
   }
@@ -82,7 +83,11 @@ export function validatedDecisionProbabilities(
   answer: DecisionChoiceSuccess,
   options: Record<string, string>
 ): Record<string, number> | undefined {
-  const entries = Object.entries(answer.probabilities ?? {});
+  const probabilities = answer.probabilities;
+  if (!probabilities || typeof probabilities !== "object" || Array.isArray(probabilities)) {
+    return undefined;
+  }
+  const entries = Object.entries(probabilities);
   if (
     entries.length !== Object.keys(options).length ||
     entries.some(
@@ -107,7 +112,7 @@ export function buildSemanticRanking(
   if (Object.values(probabilities).filter((value) => value > 0).length < 2) return [];
   const unique = new Map<string, { provider: string; model: string }>();
   for (const { provider, model } of candidates) {
-    if ((probabilities[model] ?? 0) > 0) {
+    if (Object.hasOwn(probabilities, model) && probabilities[model] > 0) {
       unique.set(JSON.stringify([provider, model]), { provider, model });
     }
   }

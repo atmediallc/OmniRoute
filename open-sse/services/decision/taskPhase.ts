@@ -84,8 +84,11 @@ function toolPhase(raw: unknown): TaskPhase {
     }
     const command = record(args).command ?? record(args).cmd;
     if (typeof command !== "string") return "unknown";
+    // Never infer routine activity from a truncated or compound command.
+    if (command.length > 4096 || /[;&|\n\r`]/.test(command) || command.includes("$(")) {
+      return "unknown";
+    }
     const prefix = command.slice(0, 160).trim();
-    if (/[;&|\n]/.test(prefix)) return "unknown";
     if (
       /^(?:npm|pnpm|bun|yarn)\s+(?:run\s+)?(?:test|typecheck|lint)(?:\s|$)|^(?:pytest|vitest|tsc|cargo test|go test)\b/.test(
         prefix
@@ -119,8 +122,12 @@ function phasesForMessage(value: unknown): TaskPhase[] {
     const commands = action.commands;
     if (Array.isArray(commands) && commands.length === 1 && typeof commands[0] === "string")
       return [toolPhase({ name: "shell", input: { command: commands[0] } })];
-    if (Array.isArray(action.command) && action.command.length > 0 &&
-        action.command.every((part) => typeof part === "string"))
+    if (
+      Array.isArray(action.command) &&
+      action.command.length > 0 &&
+      action.command.length <= 64 &&
+      action.command.every((part) => typeof part === "string" && part.length <= 160)
+    )
       return [toolPhase({ name: "shell", input: { command: action.command.join(" ") } })];
     return ["unknown"];
   } else if (item.type === "computer_call") {

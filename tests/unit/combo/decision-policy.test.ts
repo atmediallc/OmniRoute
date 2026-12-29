@@ -154,3 +154,21 @@ test("native settings ignore legacy tuning without mutating saved config", () =>
   assert.equal(decisionRejectionReason({ ...weak, probabilities: { capable: 1 } }, options, undefined, config), "invalid_response");
   assert.equal(decisionRejectionReason({ ...weak, confidence: NaN }, options, undefined, config), "invalid_response");
 });
+
+test("native validation rejects array distributions and non-string choices", () => {
+  const config = { decider: "systemone" as const };
+  const numericMenu = { "0": "first", "1": "second" };
+  const malformed = {
+    ...answer, choice: "0",
+    probabilities: [0.8, 0.2] as unknown as Record<string, number>,
+  };
+  assert.equal(decisionRejectionReason(malformed, numericMenu, undefined, config), "invalid_response");
+  assert.equal(decisionRejectionReason({ ...answer, choice: 0 as unknown as string }, numericMenu, undefined, config), "invalid_response");
+  assert.deepEqual(buildSemanticRanking([
+    { provider: "p", model: "constructor" },
+    { provider: "p", model: "cheap" },
+    { provider: "p", model: "capable" },
+  ], { cheap: 0.4, capable: 0.6 }), [
+    { provider: "p", model: "capable" }, { provider: "p", model: "cheap" },
+  ]);
+});
