@@ -17,13 +17,11 @@ const NO_PRICING_FALLBACK = 1;
 export interface TokenPricing {
   input: number;
   output?: number;
-  cached?: number;
-  reasoning?: number;
 }
 export type PricingLookup = (
   provider: string,
   model: string
-) => Promise<{ input?: unknown; output?: unknown; cached?: unknown; reasoning?: unknown } | null | undefined>;
+) => Promise<{ input?: unknown; output?: unknown } | null | undefined>;
 
 export interface CostKey {
   provider: string;
@@ -40,19 +38,14 @@ function rate(value: unknown): number | undefined {
 function parsePricing(pricing: Awaited<ReturnType<PricingLookup>>): TokenPricing | undefined {
   const input = rate(pricing?.input);
   if (input === undefined) return undefined;
-  return {
-    input,
-    output: rate(pricing?.output),
-    cached: rate(pricing?.cached),
-    reasoning: rate(pricing?.reasoning),
-  };
+  return { input, output: rate(pricing?.output) };
 }
 function blend(pricing: TokenPricing): number {
   return pricing.output === undefined
     ? pricing.input
     : pricing.input * (1 - OUTPUT_TOKEN_RATIO) + pricing.output * OUTPUT_TOKEN_RATIO;
 }
-export async function lookupCandidatePricing(
+async function lookupCandidatePricing(
   provider: string,
   model: string,
   getPricing: PricingLookup
@@ -75,25 +68,6 @@ export async function lookupBlendedCandidateCost(
   return pricing ? blend(pricing) : null;
 }
 
-/** Estimate an uncached request without inventing a cache hit or output rate. */
-export function estimateCatalogRequestCost(
-  pricing: TokenPricing | undefined,
-  inputTokens: number,
-  outputTokens: number
-): number | undefined {
-  if (
-    !pricing || pricing.output === undefined ||
-    !Number.isFinite(inputTokens) || inputTokens <= 0 ||
-    !Number.isFinite(outputTokens) || outputTokens < 0
-  ) return undefined;
-  const input = rate(pricing.input);
-  const output = rate(pricing.output);
-  if (input === undefined || output === undefined) return undefined;
-  // Conservative treatment of unknown reasoning breakdown.
-  const usd = (inputTokens * input + outputTokens * Math.max(output, rate(pricing.reasoning) ?? output)) / 1_000_000;
-  return Number.isFinite(usd) ? usd : undefined;
-}
-
 function median(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
@@ -109,13 +83,11 @@ export async function resolvePoolCosts(
   const unique = new Map<string, CostKey>();
   for (const item of items) unique.set(costKey(item.provider, item.model), item);
   const entries = await Promise.all(
-    [...unique.entries()].map(
-      async ([key, item]) => {
-        const pricing = await lookupCandidatePricing(item.provider, item.model, getPricing);
-        if (pricing) profiles?.set(key, pricing);
-        return [key, pricing ? blend(pricing) : null] as const;
-      }
-    )
+    [...unique.entries()].map(async ([key, item]) => {
+      const pricing = await lookupCandidatePricing(item.provider, item.model, getPricing);
+      if (pricing) profiles?.set(key, pricing);
+      return [key, pricing ? blend(pricing) : null] as const;
+    })
   );
   const priced = entries.filter((e): e is readonly [string, number] => e[1] !== null);
   const neutral = priced.length > 0 ? median(priced.map((e) => e[1])) : NO_PRICING_FALLBACK;

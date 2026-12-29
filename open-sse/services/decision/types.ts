@@ -36,8 +36,6 @@ export interface DecisionChoiceRequest {
   /** Menu: model id → description sent to the decider. */
   options: Record<string, string>;
   instructions?: string;
-  /** Native System One only; bounded local phase and candidate descriptions. */
-  assessment?: { phase?: string; structured?: boolean; estimatedInputTokens?: number; requestHasTools?: boolean };
   signal?: AbortSignal | null;
 }
 
@@ -51,27 +49,7 @@ export type DecisionChoiceSuccess = {
   backendModel?: string;
   latencyMs: number;
   usage?: { inputTokens: number; outputTokens: number };
-  assessment?: JevAssessment;
-  /** Advisory local comparison. It never authorizes or vetoes the original Choice. */
-  composite?: {
-    mode: "shadow" | "multi";
-    selected?: string;
-    risk: "routine" | "elevated" | "unknown";
-    scores: Record<string, number>;
-    abstention?: "missing_assessment" | "invalid_choice_distribution" | "no_qualified_candidates" | "close_scores";
-  };
 };
-export interface JevScore {
-  score: number;
-  confidence: number;
-}
-export interface JevAssessment {
-  intent: string;
-  complexity: JevScore;
-  risk: JevScore;
-  advanced: number;
-  models: Record<string, { adequacy: number; fit: JevScore }>;
-}
 
 export type DecisionChoiceFailure = {
   ok: false;

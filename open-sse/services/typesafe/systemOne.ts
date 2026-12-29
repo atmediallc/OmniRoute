@@ -8,8 +8,6 @@
  * Docs: https://docs.typesafe.ai/api
  */
 
-import { buildJevQuestions, parseJevAssessment, MAX_ASSESSED_MODELS } from "../decision/jevAssessment.ts";
-import type { JevAssessment } from "../decision/types.ts";
 import { sanitizeErrorMessage } from "../../utils/error.ts";
 import {
   postDecisionJson,
@@ -41,7 +39,6 @@ export type SystemOneChoiceSuccess = {
   model: string | null;
   inputTokens: number | null;
   outputTokens: number | null;
-  assessment?: JevAssessment;
 };
 
 export type SystemOneUnavailableReason =
@@ -66,7 +63,6 @@ export type EvaluateSystemOneChoiceOptions = {
   apiKey: string | null | undefined;
   state: string;
   criteria: SystemOneChoiceCriteria;
-  assessment?: { phase?: string; structured?: boolean; estimatedInputTokens?: number; requestHasTools?: boolean };
   /** Defaults to a routing-oriented instruction. */
   instructions?: string;
   model?: string;
@@ -99,7 +95,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function toFiniteNumber(value: unknown): number | null {
-  const n = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN;
+  const n =
+    typeof value === "number"
+      ? value
+      : typeof value === "string" && value.trim()
+        ? Number(value)
+        : NaN;
   return Number.isFinite(n) ? n : null;
 }
 
@@ -253,23 +254,14 @@ export async function evaluateSystemOneChoice(
         })
     : undefined;
 
-  const modelCount = Object.keys(criteria).length;
-  const assessment = modelCount >= 2 && modelCount <= MAX_ASSESSED_MODELS ? options.assessment : undefined;
   const result = await postDecisionJson({
     url: `${baseUrl}${TYPESAFE_SYSTEM_ONE_PATH}`,
     headers: { Authorization: `Bearer ${apiKey}` },
     body: {
       model,
-      state: assessment?.structured ? {
-        task: state,
-        localPhaseHint: assessment.phase ?? "unknown",
-        ...(typeof assessment.estimatedInputTokens === "number" && Number.isFinite(assessment.estimatedInputTokens)
-          ? { estimatedInputTokens: Math.max(0, Math.round(assessment.estimatedInputTokens)) } : {}),
-        ...(typeof assessment.requestHasTools === "boolean" ? { toolCallingRequired: assessment.requestHasTools } : {}),
-      } : state,
+      state,
       questions: {
         route: { type: "choice", instructions, criteria },
-        ...(assessment ? buildJevQuestions(criteria, assessment.phase) : {}),
       },
     },
     timeoutMs,
@@ -277,14 +269,7 @@ export async function evaluateSystemOneChoice(
     transport,
   });
 
-  if (result.ok) {
-    const parsed = parseSystemOneChoiceResponse(result.data);
-    if (parsed.ok && assessment) {
-      const evidence = parseJevAssessment(result.data, Object.keys(criteria));
-      if (evidence) parsed.assessment = evidence;
-    }
-    return parsed;
-  }
+  if (result.ok) return parseSystemOneChoiceResponse(result.data);
   // `strict: false` does not narrow the `ok` union, so name the failure variant.
   const failure = result as DecisionPostFailure;
   // Status only. Upstream bodies can echo the state or the key.

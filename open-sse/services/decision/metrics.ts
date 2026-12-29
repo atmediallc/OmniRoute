@@ -19,7 +19,6 @@ export interface DecisionMetrics {
   executedByPhase?: Record<string, number>;
   decisionInputTokens?: number;
   decisionOutputTokens?: number;
-  comparisons?: Record<string, number>;
 }
 
 type Event =
@@ -30,7 +29,6 @@ type Event =
   | { kind: "phase"; phase: string }
   | { kind: "executedPhase"; phase: string; model: string }
   | { kind: "usage"; inputTokens: number; outputTokens: number }
-  | { kind: "comparison"; outcome: "agree" | "differ" | "abstain" }
   | { kind: "reused" | "coalesced" | "recovery" | "matchedExecutions" | "changedExecutions" };
 
 const entries = new Map<string, DecisionMetrics>();
@@ -47,23 +45,28 @@ export function recordDecisionMetric(name: string | undefined, event: Event): vo
     if (oldest !== undefined) entries.delete(oldest);
   }
   const entry: DecisionMetrics = entries.get(name) ?? {
-    fresh: 0, coalesced: 0, reused: 0, accepted: 0, fallback: 0, recovery: 0,
-    matchedExecutions: 0, changedExecutions: 0,
-    totalDecisionLatencyMs: 0, totalConfidence: 0,
+    fresh: 0,
+    coalesced: 0,
+    reused: 0,
+    accepted: 0,
+    fallback: 0,
+    recovery: 0,
+    matchedExecutions: 0,
+    changedExecutions: 0,
+    totalDecisionLatencyMs: 0,
+    totalConfidence: 0,
     selected: Object.create(null) as Record<string, number>,
     fallbackReasons: Object.create(null) as Record<string, number>,
   };
   if (event.kind === "usage") {
     entry.decisionInputTokens = (entry.decisionInputTokens ?? 0) + event.inputTokens;
     entry.decisionOutputTokens = (entry.decisionOutputTokens ?? 0) + event.outputTokens;
-  } else if (event.kind === "comparison") {
-    increment(entry.comparisons ??= Object.create(null), event.outcome);
   } else if (event.kind === "rejectedChoice") {
-    increment(entry.rejectedChoices ??= Object.create(null), event.model);
+    increment((entry.rejectedChoices ??= Object.create(null)), event.model);
   } else if (event.kind === "phase") {
-    increment(entry.phases ??= Object.create(null), event.phase);
+    increment((entry.phases ??= Object.create(null)), event.phase);
   } else if (event.kind === "executedPhase") {
-    increment(entry.executedByPhase ??= Object.create(null), `${event.phase} · ${event.model}`);
+    increment((entry.executedByPhase ??= Object.create(null)), `${event.phase} · ${event.model}`);
   } else {
     entry[event.kind]++;
   }
@@ -78,7 +81,16 @@ export function recordDecisionMetric(name: string | undefined, event: Event): vo
 
 export function getDecisionMetrics(name: string): DecisionMetrics | undefined {
   const entry = entries.get(name);
-  return entry && { ...entry, selected: { ...entry.selected }, fallbackReasons: { ...entry.fallbackReasons }, ...(entry.rejectedChoices && { rejectedChoices: { ...entry.rejectedChoices } }), ...(entry.phases && { phases: { ...entry.phases } }), ...(entry.executedByPhase && { executedByPhase: { ...entry.executedByPhase } }), ...(entry.comparisons && { comparisons: { ...entry.comparisons } }) };
+  return (
+    entry && {
+      ...entry,
+      selected: { ...entry.selected },
+      fallbackReasons: { ...entry.fallbackReasons },
+      ...(entry.rejectedChoices && { rejectedChoices: { ...entry.rejectedChoices } }),
+      ...(entry.phases && { phases: { ...entry.phases } }),
+      ...(entry.executedByPhase && { executedByPhase: { ...entry.executedByPhase } }),
+    }
+  );
 }
 
 export function resetDecisionMetrics(name?: string): void {

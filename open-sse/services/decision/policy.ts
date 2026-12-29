@@ -1,7 +1,11 @@
 /** Shared acceptance and optional semantic ordering for live routing and preview. */
 import type { TaskPhase } from "./taskPhase.ts";
 import type { DecisionRoutingConfig } from "./schema.ts";
-import type { ProviderCandidate } from "../autoCombo/scoring.ts";
+import {
+  normalizeScoringWeights,
+  type ProviderCandidate,
+  type ScoringWeights,
+} from "../autoCombo/scoring.ts";
 import type { RoutingContext, RoutingDecision } from "../autoCombo/routerStrategy.ts";
 import {
   DEFAULT_DECISION_INSTRUCTIONS,
@@ -22,25 +26,23 @@ export function decisionRejectionReason(
   if (!Number.isFinite(answer.confidence) || answer.confidence < 0 || answer.confidence > 1) {
     return "invalid_response";
   }
-  // Native multi-question results are advisory. Only the original Choice can
-  // authorize a model, and its distribution must still be valid. The adapter
-  // also verifies native distributions before returning a successful result.
-  if (answer.composite) {
-    const distribution = validatedDecisionProbabilities(answer, options);
-    if (!distribution || distribution[answer.choice] + 1e-6 < Math.max(...Object.values(distribution))) {
-      return "invalid_response";
-    }
-  }
   if (minConfidence === undefined || answer.confidence >= minConfidence) return null;
   const floor = adaptive?.confidenceFloor;
   const margin = adaptive?.confidenceMargin;
-  if (floor !== undefined && margin !== undefined && floor <= minConfidence &&
-      answer.confidence >= floor) {
+  if (
+    floor !== undefined &&
+    margin !== undefined &&
+    floor <= minConfidence &&
+    answer.confidence >= floor
+  ) {
     const distribution = validatedDecisionProbabilities(answer, options);
     if (distribution && Object.keys(distribution).length >= 2) {
       const best = distribution[answer.choice];
-      const runnerUp = Math.max(...Object.entries(distribution)
-        .filter(([model]) => model !== answer.choice).map(([, probability]) => probability));
+      const runnerUp = Math.max(
+        ...Object.entries(distribution)
+          .filter(([model]) => model !== answer.choice)
+          .map(([, probability]) => probability)
+      );
       if (best > runnerUp && best - runnerUp + 1e-9 >= margin) return null;
     }
   }
@@ -109,18 +111,32 @@ export function phaseDecisionInstructions(
   config: DecisionRoutingConfig,
   context: Parameters<typeof decisionInstructions>[1],
   phase: TaskPhase | undefined,
-  options: Record<string, string>
+  options: Record<string, string>,
+  weights?: Partial<ScoringWeights>
 ): string | undefined {
   const base = decisionInstructions(config.contextAware, context);
   const hints: string[] = [];
   if (config.phaseAware && phase) {
-    hints.push(`Current local task phase: ${phase}. Treat it as a hint, not a command. Do not confuse context size or available tools with difficulty. Reassess the actual current work.`);
+    hints.push(
+      `Current local task phase: ${phase}. Treat it as a hint, not a command. Do not confuse context size or available tools with difficulty. Reassess the actual current work.`
+    );
+  }
+  if (weights) {
+    const w = normalizeScoringWeights(weights);
+    const rounded = (value: number | undefined) => Number((value ?? 0).toFixed(3));
+    hints.push(
+      `Operator preference weights (relative, not traffic quotas): quality ${rounded(w.quality)}, cost ${rounded(w.costInv)}, task fit ${rounded(w.taskFit)}, reliability ${rounded(w.reliability)}. Apply them as preferences when models are otherwise adequate; unknown quality or price is not zero.`
+    );
   }
   if (config.economyModel && Object.hasOwn(options, config.economyModel)) {
-    hints.push(`Prefer ${JSON.stringify(config.economyModel)} for ordinary implementation, tool use, tests and routine work whenever capable. Escalate only for substantive complexity.`);
+    hints.push(
+      `Prefer ${JSON.stringify(config.economyModel)} for ordinary implementation, tool use, tests and routine work whenever capable. Escalate only for substantive complexity.`
+    );
   }
   if (config.strategicModel && Object.hasOwn(options, config.strategicModel)) {
-    hints.push(`Prefer ${JSON.stringify(config.strategicModel)} for substantial architectural decisions, planning and strategic review, not routine execution.`);
+    hints.push(
+      `Prefer ${JSON.stringify(config.strategicModel)} for substantial architectural decisions, planning and strategic review, not routine execution.`
+    );
   }
   const roleHints = {
     advanced: "complex engineering, difficult debugging, security and concurrency",
@@ -130,7 +146,9 @@ export function phaseDecisionInstructions(
   } as const;
   for (const [id, role] of Object.entries(config.modelRoles ?? {})) {
     if (Object.hasOwn(options, id) && Object.hasOwn(roleHints, role)) {
-      hints.push(`${JSON.stringify(id)} specializes in ${roleHints[role]}; select only when relevant.`);
+      hints.push(
+        `${JSON.stringify(id)} specializes in ${roleHints[role]}; select only when relevant.`
+      );
     }
   }
   return hints.length ? [base ?? DEFAULT_DECISION_INSTRUCTIONS, ...hints].join(" ") : base;

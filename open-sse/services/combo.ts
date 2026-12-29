@@ -27,7 +27,7 @@ import {
   accountPreferenceRank,
   accountPreferenceAttemptConfig,
 } from "./combo/accountPreferences.ts";
-import { parseAutoConfig } from "./combo/autoConfig.ts";
+import { parseAutoConfig, usesNativeDecision } from "./combo/autoConfig.ts";
 import {
   resolveComboQueueDepth,
   isComboCooldownWaitEligible,
@@ -49,7 +49,6 @@ import { parseModel } from "./model.ts";
 import { rejectRetiredAutoComboCandidates } from "./modelLifecycle.ts";
 import { createComboContext } from "./combo/context.ts";
 import { phaseComboSetup } from "./combo/comboSetup.ts";
-import { decisionMethod } from "./decision/compositeRouting.ts";
 import { withComboServiceTier } from "./combo/comboServiceTier.ts";
 
 import { projectAccountTier, type ProviderCandidate } from "./autoCombo/scoring.ts";
@@ -651,8 +650,7 @@ export async function buildAutoCandidates(
         quotaTotal: 100,
         circuitBreakerState,
         costPer1MTokens,
-        pricingSource: tokenPricing ? "catalog" as const : "unknown" as const,
-        tokenPricing,
+        pricingSource: tokenPricing ? ("catalog" as const) : ("unknown" as const),
         p95LatencyMs,
         latencyStdDev,
         errorRate,
@@ -919,15 +917,18 @@ async function handleComboChatInner({
   body = comboCtx.body;
   const autoConfig = strategy === "auto" ? parseAutoConfig(combo, []) : null;
   const hasAccountPreferences = Object.keys(autoConfig?.accountPreferences ?? {}).length > 0;
-  const decisionOnly = autoConfig?.routingStrategy === "decision"
-    ? getDecisionOnlyModels(autoConfig.decisionConfig)
-    : new Set<string>();
+  const decisionOnly =
+    autoConfig?.routingStrategy === "decision"
+      ? getDecisionOnlyModels(autoConfig.decisionConfig)
+      : new Set<string>();
   const hasDecisionOnlyPolicy = decisionOnly.size > 0;
+  const nativeDecision = usesNativeDecision(autoConfig);
+  const decisionBypassBlocked = hasDecisionOnlyPolicy || nativeDecision;
   const preserveDecisionOrder =
-    autoConfig?.routingStrategy === "decision" &&
-    autoConfig.decisionConfig?.valid &&
-    (autoConfig.decisionConfig.config.preserveDecisionOrder === true ||
-      decisionMethod(autoConfig.decisionConfig.config) === "multi");
+    nativeDecision ||
+    (autoConfig?.routingStrategy === "decision" &&
+      autoConfig.decisionConfig?.valid &&
+      autoConfig.decisionConfig.config.preserveDecisionOrder === true);
   const config = accountPreferenceAttemptConfig(
     disableFallbackCompression ? { ...setupConfig, fallbackCompressionMode: "off" } : setupConfig,
     hasAccountPreferences
@@ -986,8 +987,9 @@ async function handleComboChatInner({
   }
 
   const cfg = config as Record<string, unknown>;
-  const fusionDispatch =
-    hasDecisionOnlyPolicy ? null : await tryFusionDispatch({
+  const fusionDispatch = decisionBypassBlocked
+    ? null
+    : await tryFusionDispatch({
         body,
         combo,
         cfg,
@@ -1027,47 +1029,50 @@ async function handleComboChatInner({
       ? createChaosHeaderBarrier(handleSingleModelWithTimeout, perTargetAdmission, signal)
       : null;
   const chaosBudget = autoConfig && resolveCandidateBudget(autoConfig, relayOptions);
-  const chaosDispatch = hasAccountPreferences || hasDecisionOnlyPolicy
-    ? null
-    : dispatchChaosFromCombo({
-        cfg,
-        comboModels: resolveComboTargets(
-          combo,
-          allCombos,
-          clampComboDepth(config.maxComboDepth),
-          hiddenModelsByProvider
-        ).map((target) => target.modelStr),
-        comboName: combo.name,
-        body,
-        strictBudgetCap:
-          chaosBudget?.budgetFallback === "strict" ? chaosBudget.budgetCap : undefined,
-        handleSingleModel: chaosHeaders?.handleSingleModel ?? handleSingleModelWithTimeout,
-        log,
-        perTargetAdmission: chaosHeaders?.perTargetAdmission ?? perTargetAdmission,
-      });
+  const chaosDispatch =
+    hasAccountPreferences || decisionBypassBlocked
+      ? null
+      : dispatchChaosFromCombo({
+          cfg,
+          comboModels: resolveComboTargets(
+            combo,
+            allCombos,
+            clampComboDepth(config.maxComboDepth),
+            hiddenModelsByProvider
+          ).map((target) => target.modelStr),
+          comboName: combo.name,
+          body,
+          strictBudgetCap:
+            chaosBudget?.budgetFallback === "strict" ? chaosBudget.budgetCap : undefined,
+          handleSingleModel: chaosHeaders?.handleSingleModel ?? handleSingleModelWithTimeout,
+          log,
+          perTargetAdmission: chaosHeaders?.perTargetAdmission ?? perTargetAdmission,
+        });
   if (chaosDispatch) {
     const response = await chaosDispatch;
     await chaosHeaders?.wait();
     return response;
   }
 
-  const pipelineDispatch = hasAccountPreferences || hasDecisionOnlyPolicy
-    ? null
-    : await tryPipelineDispatch({
-        body,
-        combo,
-        config,
-        strategy,
-        settings,
-        apiKeyAllowedConnections,
-        allCombos,
-        handleSingleModelWithTimeout,
-        log,
-        hiddenModelsByProvider,
-      });
+  const pipelineDispatch =
+    hasAccountPreferences || decisionBypassBlocked
+      ? null
+      : await tryPipelineDispatch({
+          body,
+          combo,
+          config,
+          strategy,
+          settings,
+          apiKeyAllowedConnections,
+          allCombos,
+          handleSingleModelWithTimeout,
+          log,
+          hiddenModelsByProvider,
+        });
   if (pipelineDispatch) return pipelineDispatch;
-  const runtimeUnitDispatch =
-    hasDecisionOnlyPolicy ? null : await tryRuntimeUnitDispatch({
+  const runtimeUnitDispatch = decisionBypassBlocked
+    ? null
+    : await tryRuntimeUnitDispatch({
         invocationId: traceInvocationId,
         body,
         combo,
@@ -1355,7 +1360,7 @@ async function handleComboChatInner({
       );
     }
 
-    if (!hasAccountPreferences && !hasDecisionOnlyPolicy)
+    if (!hasAccountPreferences && !decisionBypassBlocked)
       scheduleShadowRouting(
         combo,
         config,

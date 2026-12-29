@@ -9,8 +9,10 @@ import Input from "@/shared/components/Input";
 import NumberInput from "@/shared/components/NumberInput";
 import Select from "@/shared/components/Select";
 import Textarea from "@/shared/components/Textarea";
-import { normalizeIntelligentRoutingConfig, type IntelligentRoutingWeights } from "@/lib/combos/intelligentRouting";
-import { isAdaptiveCodingPack } from "@omniroute/open-sse/services/autoCombo/modePacks.ts";
+import {
+  normalizeIntelligentRoutingConfig,
+  type IntelligentRoutingWeights,
+} from "@/lib/combos/intelligentRouting";
 import {
   DECISION_DECIDERS,
   MAX_DECISION_DESCRIPTIONS,
@@ -31,7 +33,11 @@ import {
   type DecisionWireOption,
 } from "@/lib/combos/decisionModelDraft";
 import { MAX_DECISION_MENU_ITEMS } from "@omniroute/open-sse/services/decision/types.ts";
-import type { DecisionPreviewResult, DecisionPreviewTest, DecisionSimulation } from "@/lib/combos/decisionPreview";
+import type {
+  DecisionPreviewResult,
+  DecisionPreviewTest,
+  DecisionSimulation,
+} from "@/lib/combos/decisionPreview";
 
 /** Translate `key` when the message exists; otherwise (or on ICU errors) return `fallback`. */
 function getI18nOrFallback(t: any, key: string, fallback: string) {
@@ -92,36 +98,30 @@ function TestResult({ t, result }: { t: any; result: DecisionPreviewTest }) {
             → <span className="font-mono font-semibold">{result.choice}</span>
           </>
         ) : (
-          <span className="font-semibold">{getI18nOrFallback(t, "decisionNotSelected", "No model accepted")}</span>
+          <span className="font-semibold">
+            {getI18nOrFallback(t, "decisionNotSelected", "No model accepted")}
+          </span>
         )}
         <span className="text-text-muted">
           {"  "}
-          {result.composite ? getI18nOrFallback(t, "decisionRawConfidence", "Raw Choice confidence") : getI18nOrFallback(t, "decisionTestConfidence", "confidence")}{" "}
+          {getI18nOrFallback(t, "decisionTestConfidence", "confidence")}{" "}
           {formatScore(result.confidence)} · {result.latencyMs} ms
           {result.backendModel ? ` · ${result.backendModel}` : ""}
         </span>
       </p>
-      {result.composite && (
-        <div className="mt-2 space-y-1 text-text-muted">
-          <p>{getI18nOrFallback(t, "decisionRawChoice", "Jev Choice")}: {result.rawChoice}</p>
-          <p>{getI18nOrFallback(t, "decisionWeightedRecommendation", "Weighted recommendation (advisory)")}: {result.composite.selected ?? getI18nOrFallback(t, "decisionAbstained", "Abstain")}</p>
-          <p>{getI18nOrFallback(t, "decisionRisk", "Risk")}: {result.composite.risk}</p>
-          {result.composite.abstention && <p>{getI18nOrFallback(t, "decisionComparisonReason", "Comparison abstention")}: {result.composite.abstention}</p>}
-          {result.assessment && (
-            <p>{getI18nOrFallback(t, "decisionSemanticIntent", "Semantic intent")}: {result.assessment.intent} · {getI18nOrFallback(t, "decisionComplexity", "Complexity")}: {formatScore(result.assessment.complexity.score)} · {getI18nOrFallback(t, "decisionAdvancedReasoning", "Advanced reasoning")}: {formatScore(result.assessment.advanced)}</p>
-          )}
-          <ul className="space-y-0.5">
-            {Object.entries(result.composite.scores).sort((a, b) => b[1] - a[1]).map(([id, score]) => (
-              <li key={id} className="flex justify-between gap-3 font-mono"><span className="truncate">{id}</span><span>{formatScore(score)}</span></li>
-            ))}
-          </ul>
-          <p>{getI18nOrFallback(t, "decisionScoreHint", "Weighted scores are not probabilities of success.")}</p>
-        </div>
+      {result.usage && (
+        <p className="mt-1 text-text-muted">
+          {getI18nOrFallback(t, "decisionUsage", "Decider tokens")}: {result.usage.inputTokens} in ·{" "}
+          {result.usage.outputTokens} out
+        </p>
       )}
-      {result.usage && <p className="mt-1 text-text-muted">{getI18nOrFallback(t, "decisionUsage", "Decider tokens")}: {result.usage.inputTokens} in · {result.usage.outputTokens} out</p>}
       {result.reason === "low_confidence" && (
         <p className="mt-1 text-warning">
-          {getI18nOrFallback(t, "decisionTestLowConfidence", "Below minimum confidence; live routing would use Rules fallback.")}
+          {getI18nOrFallback(
+            t,
+            "decisionTestLowConfidence",
+            "Below minimum confidence; live routing would use Rules fallback."
+          )}
         </p>
       )}
       {probabilities.length > 0 && (
@@ -212,27 +212,13 @@ function DecisionPolicyFields({
   t,
   draft,
   update,
-  adaptive = false,
 }: {
   t: Parameters<typeof getI18nOrFallback>[0];
   draft: DecisionDraft;
   update: UpdateDraft;
-  adaptive?: boolean;
 }) {
   return (
     <div className="space-y-3">
-      {draft.decider === "systemone" && (
-        <Select native
-          label={getI18nOrFallback(t, "decisionMethod", "Decision method")}
-          value={draft.decisionMethod ?? "choice"}
-          options={[
-            { value: "choice", label: getI18nOrFallback(t, "decisionMethodChoice", "Choice (existing)") },
-            { value: "shadow", label: getI18nOrFallback(t, "decisionMethodShadow", "Multi-question (compare only)") },
-            { value: "multi", label: getI18nOrFallback(t, "decisionMethodJevPriority", "Multi-question (Jev priority)") },
-          ]}
-          onChange={(event) => update({ decisionMethod: event.target.value as DecisionDraft["decisionMethod"] })}
-        />
-      )}
       <div className="grid gap-2 md:grid-cols-2">
         <Checkbox
           label={getI18nOrFallback(t, "decisionPreserveOrder", "Preserve decision order")}
@@ -240,24 +226,40 @@ function DecisionPolicyFields({
           onChange={(event) => update({ preserveDecisionOrder: event.target.checked })}
         />
         <Checkbox
-          label={getI18nOrFallback(t, "decisionSemanticFailover", "Rank fallbacks by decision probabilities")}
+          label={getI18nOrFallback(
+            t,
+            "decisionSemanticFailover",
+            "Rank fallbacks by decision probabilities"
+          )}
           checked={draft.semanticFailover ?? false}
           onChange={(event) => update({ semanticFailover: event.target.checked })}
         />
         <Checkbox
-          label={getI18nOrFallback(t, "decisionContextAware", "Include context size and tool requirements")}
+          label={getI18nOrFallback(
+            t,
+            "decisionContextAware",
+            "Include context size and tool requirements"
+          )}
           checked={draft.contextAware ?? false}
           onChange={(event) => update({ contextAware: event.target.checked })}
         />
         <Checkbox
-          label={getI18nOrFallback(t, "decisionIncludeModelCosts", "Include catalog costs with custom descriptions")}
-          checked={draft.includeModelCosts ?? adaptive}
+          label={getI18nOrFallback(
+            t,
+            "decisionIncludeModelCosts",
+            "Include catalog costs with custom descriptions"
+          )}
+          checked={draft.includeModelCosts ?? false}
           onChange={(event) => update({ includeModelCosts: event.target.checked })}
         />
       </div>
       <div className="grid gap-3 md:grid-cols-2">
         <NumberInput
-          label={getI18nOrFallback(t, "decisionConfidenceFloor", "Adaptive confidence floor (optional)")}
+          label={getI18nOrFallback(
+            t,
+            "decisionConfidenceFloor",
+            "Adaptive confidence floor (optional)"
+          )}
           min={0}
           max={1}
           step={0.01}
@@ -265,7 +267,11 @@ function DecisionPolicyFields({
           onValueChange={(value) => update({ confidenceFloor: value ?? undefined })}
         />
         <NumberInput
-          label={getI18nOrFallback(t, "decisionConfidenceMargin", "Adaptive top-two probability margin (optional)")}
+          label={getI18nOrFallback(
+            t,
+            "decisionConfidenceMargin",
+            "Adaptive top-two probability margin (optional)"
+          )}
           min={0.01}
           max={1}
           step={0.01}
@@ -274,7 +280,11 @@ function DecisionPolicyFields({
         />
       </div>
       <p className="text-xs text-text-muted">
-        {getI18nOrFallback(t, "decisionAdaptiveHint", "Both adaptive fields must be set. Below the normal minimum, a decision requires the floor and a complete probability distribution with the chosen model ahead by the configured margin. Economy fallback must be eligible and not decision-only.")}
+        {getI18nOrFallback(
+          t,
+          "decisionAdaptiveHint",
+          "Both adaptive fields must be set. Below the normal minimum, a decision requires the floor and a complete probability distribution with the chosen model ahead by the configured margin."
+        )}
       </p>
       <NumberInput
         label={getI18nOrFallback(t, "decisionTaskCacheMinutes", "Task decision cache (minutes)")}
@@ -286,7 +296,11 @@ function DecisionPolicyFields({
         onValueChange={(value) => update({ taskCacheMinutes: value ?? undefined })}
       />
       <p className="text-xs text-text-muted">
-        {getI18nOrFallback(t, "decisionPolicyHint", "Preserve order skips competing soft session, evaluation and family preferences. Capability, account and budget gates still apply. Set cache to 0 to disable reuse. Context hints contain no tool output.")}
+        {getI18nOrFallback(
+          t,
+          "decisionPolicyHint",
+          "Preserve order skips competing soft session, evaluation and family preferences. Capability, account and budget gates still apply. Set cache to 0 to disable reuse. Context hints contain no tool output."
+        )}
       </p>
     </div>
   );
@@ -334,7 +348,11 @@ function DecisionSettingsFields({
 }
 
 /** Credential and tuning settings are secondary to model roles. */
-function DecisionConnectionFields({ t, draft, update }: {
+function DecisionConnectionFields({
+  t,
+  draft,
+  update,
+}: {
   t: any;
   draft: DecisionDraft;
   update: UpdateDraft;
@@ -428,36 +446,74 @@ function DescriptionRow({
           native
           aria-label={`${rowKey}: ${getI18nOrFallback(t, "decisionRoleLabel", "Model role")}`}
           value={role}
-          onChange={(event) => onChange(setDecisionModelRole(draft, rowKey, event.target.value as DecisionModelRole))}
+          onChange={(event) =>
+            onChange(setDecisionModelRole(draft, rowKey, event.target.value as DecisionModelRole))
+          }
           options={[
             { value: "standard", label: getI18nOrFallback(t, "decisionRoleStandard", "Standard") },
-            { value: "economy", label: getI18nOrFallback(t, "decisionRoleEconomy", "Economy"), disabled: !inMenu && role !== "economy" },
-            { value: "strategic", label: getI18nOrFallback(t, "decisionRoleStrategic", "Strategic"), disabled: !inMenu && role !== "strategic" },
+            {
+              value: "economy",
+              label: getI18nOrFallback(t, "decisionRoleEconomy", "Economy"),
+              disabled: !inMenu && role !== "economy",
+            },
+            {
+              value: "strategic",
+              label: getI18nOrFallback(t, "decisionRoleStrategic", "Strategic"),
+              disabled: !inMenu && role !== "strategic",
+            },
             ...SPECIALIST_ROLES.map((value) => ({
               value,
-              label: getI18nOrFallback(t, `decisionRole_${value}`, {
-                advanced: "Advanced", "large-scale": "Large-scale", specialist: "Specialist", research: "Research",
-              }[value]),
+              label: getI18nOrFallback(
+                t,
+                `decisionRole_${value}`,
+                {
+                  advanced: "Advanced",
+                  "large-scale": "Large-scale",
+                  specialist: "Specialist",
+                  research: "Research",
+                }[value]
+              ),
               disabled: !inMenu && role !== value,
             })),
-            ...(role === "both" ? [{ value: "both", label: getI18nOrFallback(t, "decisionRoleBoth", "Economy + strategic") }] : []),
+            ...(role === "both"
+              ? [
+                  {
+                    value: "both",
+                    label: getI18nOrFallback(t, "decisionRoleBoth", "Economy + strategic"),
+                  },
+                ]
+              : []),
           ]}
         />
       )}
       {(inMenu || decisionOnly || role !== "standard") && (
         <div className="md:col-start-2 md:col-span-2 flex flex-wrap items-center gap-x-3 gap-y-1">
           <Checkbox
-            label={getI18nOrFallback(t, "decisionOnlyModelLabel", "Decision only (no automatic fallback)")}
+            label={getI18nOrFallback(
+              t,
+              "decisionOnlyModelLabel",
+              "Decision only (no automatic fallback)"
+            )}
             aria-label={`${rowKey}: ${getI18nOrFallback(t, "decisionOnlyModelLabel", "Decision only (no automatic fallback)")}`}
             checked={decisionOnly}
             disabled={isEconomy && !decisionOnly}
-            onChange={(event) => onChange(setDecisionOnlyModel(draft, rowKey, event.target.checked))}
+            onChange={(event) =>
+              onChange(setDecisionOnlyModel(draft, rowKey, event.target.checked))
+            }
           />
           {isEconomy && (
             <span className={`text-xs ${decisionOnly ? "text-warning" : "text-text-muted"}`}>
               {decisionOnly
-                ? getI18nOrFallback(t, "decisionEconomyConflict", "Uncheck decision only to enable economy fallback.")
-                : getI18nOrFallback(t, "decisionEconomyFallbackHint", "Preferred ordinary fallback when eligible.")}
+                ? getI18nOrFallback(
+                    t,
+                    "decisionEconomyConflict",
+                    "Uncheck decision only to enable economy fallback."
+                  )
+                : getI18nOrFallback(
+                    t,
+                    "decisionEconomyFallbackHint",
+                    "Preferred ordinary fallback when eligible."
+                  )}
             </span>
           )}
         </div>
@@ -536,7 +592,13 @@ function DecisionDescriptions({
   };
   const removeKey = (key: string) => {
     setPendingKeys((keys) => keys.filter((entry) => entry !== key));
-    onChange(setDecisionModelRole(setDecisionOnlyModel(setDecisionDescription(draft, key, ""), key, false), key, "standard"));
+    onChange(
+      setDecisionModelRole(
+        setDecisionOnlyModel(setDecisionDescription(draft, key, ""), key, false),
+        key,
+        "standard"
+      )
+    );
   };
 
   return (
@@ -557,7 +619,11 @@ function DecisionDescriptions({
         )}
       </p>
       <p className="mt-1 text-xs text-text-muted">
-        {getI18nOrFallback(t, "decisionRoleHint", "Choose Economy for routine work and Strategic for decisions. Advanced, Large-scale, Specialist and Research are reusable role hints. Economy enables ordinary fallback; Decision only remains independent.")}
+        {getI18nOrFallback(
+          t,
+          "decisionRoleHint",
+          "Choose Economy for routine work and Strategic for decisions. Advanced, Large-scale, Specialist and Research are reusable role hints. Economy enables ordinary fallback; Decision only remains independent."
+        )}
       </p>
       <div className="mt-2 flex flex-col gap-2">
         {rows.map(({ key, inMenu }) => (
@@ -593,30 +659,50 @@ function DecisionDescriptions({
   );
 }
 
-function SimulationResult({ t, simulation }: { t: Parameters<typeof getI18nOrFallback>[0]; simulation: DecisionSimulation }) {
+function SimulationResult({
+  t,
+  simulation,
+}: {
+  t: Parameters<typeof getI18nOrFallback>[0];
+  simulation: DecisionSimulation;
+}) {
   return (
     <div className="mt-3 rounded border border-border p-3 text-xs">
-      <p className="font-semibold text-text-main">{getI18nOrFallback(t, "decisionSimCandidates", "Simulated candidates")}</p>
-      {simulation.taskPhase && <p className="text-text-muted">Task phase: {simulation.taskPhase}</p>}
-      {simulation.taskRisk && <p className="text-text-muted">Task risk: {simulation.taskRisk} · Static comparison; live accounts and cost history not included.</p>}
+      <p className="font-semibold text-text-main">
+        {getI18nOrFallback(t, "decisionSimCandidates", "Simulated candidates")}
+      </p>
+      {simulation.taskPhase && (
+        <p className="text-text-muted">Task phase: {simulation.taskPhase}</p>
+      )}
       <ul className="mt-2 space-y-1">
         {simulation.candidates.map((candidate, index) => (
-          <li key={`${candidate.modelStr}-${index}`} className="flex flex-wrap justify-between gap-2">
+          <li
+            key={`${candidate.modelStr}-${index}`}
+            className="flex flex-wrap justify-between gap-2"
+          >
             <span className="font-mono break-all">{candidate.modelStr}</span>
             <span className={candidate.excluded.length ? "text-warning" : "text-text-muted"}>
-              {candidate.excluded.length ? candidate.excluded.join(", ") : getI18nOrFallback(t, "decisionSimEligible", "Eligible (static)")}
-              {candidate.contextLimit !== null ? ` · ${candidate.contextLimit.toLocaleString()} context` : ""}
+              {candidate.excluded.length
+                ? candidate.excluded.join(", ")
+                : getI18nOrFallback(t, "decisionSimEligible", "Eligible (static)")}
+              {candidate.contextLimit !== null
+                ? ` · ${candidate.contextLimit.toLocaleString()} context`
+                : ""}
               {candidate.decisionOnly ? " · Decision only" : ""}
               {candidate.pricingSource === "unknown"
                 ? ` · ${getI18nOrFallback(t, "decisionPriceUnknown", "catalog price unknown")}`
                 : ` · ~$${candidate.estimatedCost.toFixed(4)}`}
-              {candidate.localScore !== undefined && ` · Policy ${candidate.localScore.toFixed(3)}`}
-              {candidate.policyScores && <span className="block">{Object.entries(candidate.policyScores).map(([pack, score]) => `${pack.replace("quality-cost-", "")}: ${score.toFixed(3)}`).join(" · ")}</span>}
             </span>
           </li>
         ))}
       </ul>
-      <p className="mt-3 text-text-muted">{getI18nOrFallback(t, "decisionSimOrder", "Admissible model order (live Rules may reorder):")}</p>
+      <p className="mt-3 text-text-muted">
+        {getI18nOrFallback(
+          t,
+          "decisionSimOrder",
+          "Admissible model order (live Rules may reorder):"
+        )}
+      </p>
       <p className="break-words font-mono">{simulation.fallbackOrder.join(" → ") || "—"}</p>
     </div>
   );
@@ -651,7 +737,21 @@ function DecisionTestPanel({
     setSimulation(null);
     setTestedMenu(null);
     try {
-      const result = await postPreview({ models: stepModels, decision: draft, prompt, ...policy, ...(simulate ? { scenario: { estimatedInputTokens: tokens, requiresTools: tools, ...(budget !== null ? { budgetCap: budget } : {}) } } : {}) });
+      const result = await postPreview({
+        models: stepModels,
+        decision: draft,
+        prompt,
+        ...policy,
+        ...(simulate
+          ? {
+              scenario: {
+                estimatedInputTokens: tokens,
+                requiresTools: tools,
+                ...(budget !== null ? { budgetCap: budget } : {}),
+              },
+            }
+          : {}),
+      });
       setSimulation(result.simulation ?? null);
       setTestedMenu(result.menu);
       setTestResult(result.test ?? null);
@@ -672,13 +772,44 @@ function DecisionTestPanel({
         )}
       </p>
       <div className="mt-3 space-y-2">
-        <Checkbox label={getI18nOrFallback(t, "decisionSimulate", "Simulate request requirements")} checked={simulate} onChange={(event) => setSimulate(event.target.checked)} />
+        <Checkbox
+          label={getI18nOrFallback(t, "decisionSimulate", "Simulate request requirements")}
+          checked={simulate}
+          onChange={(event) => setSimulate(event.target.checked)}
+        />
         {simulate && (
           <div className="grid gap-2 md:grid-cols-2">
-            <NumberInput label={getI18nOrFallback(t, "decisionSimTokens", "Estimated input tokens")} min={1} max={10000000} value={tokens} onValueChange={setTokens} />
-            <NumberInput label={getI18nOrFallback(t, "decisionSimBudget", "Estimated budget cap (USD, optional)")} min={0.000001} max={10000} step={0.01} value={budget} onValueChange={setBudget} />
-            <Checkbox label={getI18nOrFallback(t, "decisionSimTools", "Requires tool calling")} checked={tools} onChange={(event) => setTools(event.target.checked)} />
-            <p className="text-xs text-text-muted">{getI18nOrFallback(t, "decisionSimHint", "Dry run: static context, tools and estimated budget checks. Live accounts, quotas and transport gates are not evaluated. Only the decider may be called.")}</p>
+            <NumberInput
+              label={getI18nOrFallback(t, "decisionSimTokens", "Estimated input tokens")}
+              min={1}
+              max={10000000}
+              value={tokens}
+              onValueChange={setTokens}
+            />
+            <NumberInput
+              label={getI18nOrFallback(
+                t,
+                "decisionSimBudget",
+                "Estimated budget cap (USD, optional)"
+              )}
+              min={0.000001}
+              max={10000}
+              step={0.01}
+              value={budget}
+              onValueChange={setBudget}
+            />
+            <Checkbox
+              label={getI18nOrFallback(t, "decisionSimTools", "Requires tool calling")}
+              checked={tools}
+              onChange={(event) => setTools(event.target.checked)}
+            />
+            <p className="text-xs text-text-muted">
+              {getI18nOrFallback(
+                t,
+                "decisionSimHint",
+                "Dry run: static context, tools and estimated budget checks. Live accounts, quotas and transport gates are not evaluated. Only the decider may be called."
+              )}
+            </p>
           </div>
         )}
       </div>
@@ -691,7 +822,20 @@ function DecisionTestPanel({
           onChange={(event) => setPrompt(event.target.value)}
           className="flex-1"
         />
-        <Button size="sm" onClick={runTest} loading={testing} disabled={testing || !prompt.trim() || (simulate && (!tokens || !Number.isInteger(tokens) || tokens > 10000000 || (budget !== null && (budget <= 0 || budget > 10000))))}>
+        <Button
+          size="sm"
+          onClick={runTest}
+          loading={testing}
+          disabled={
+            testing ||
+            !prompt.trim() ||
+            (simulate &&
+              (!tokens ||
+                !Number.isInteger(tokens) ||
+                tokens > 10000000 ||
+                (budget !== null && (budget <= 0 || budget > 10000))))
+          }
+        >
           {getI18nOrFallback(t, "decisionTestButton", "Test")}
         </Button>
       </div>
@@ -755,8 +899,8 @@ export default function DecisionModelSection({
   const routing = normalizeIntelligentRoutingConfig(config);
   // Pass the saved pack name (not the UI default) so the preview resolves the
   // same weights as parseAutoConfig for combos without an explicit modePack.
-  const savedModePack = typeof config.modePack === "string" && config.modePack.trim() ? config.modePack : undefined;
-  const adaptive = isAdaptiveCodingPack(savedModePack);
+  const savedModePack =
+    typeof config.modePack === "string" && config.modePack.trim() ? config.modePack : undefined;
   const preview = useDecisionPreview(stepModels);
   const update: UpdateDraft = (patch) => onChange(patchDecisionDraft(draft, patch));
 
@@ -777,15 +921,24 @@ export default function DecisionModelSection({
       <DecisionSettingsFields t={t} draft={draft} update={update} />
       <div className="mt-3">
         <Checkbox
-          label={getI18nOrFallback(t, "decisionPhaseAware", "Reevaluate on agentic task phase changes")}
-          checked={draft.phaseAware ?? (adaptive || (draft.decider === "systemone" && draft.decisionMethod === "multi"))}
+          label={getI18nOrFallback(
+            t,
+            "decisionPhaseAware",
+            "Reevaluate on agentic task phase changes"
+          )}
+          checked={draft.phaseAware ?? false}
           onChange={(event) => update({ phaseAware: event.target.checked })}
         />
         {preview && (
           <p className="mt-1 text-xs text-text-muted">
-            {getI18nOrFallback(t, "decisionCandidateConfigured", "Models in configured preview")}: {preview.menu.length}
+            {getI18nOrFallback(t, "decisionCandidateConfigured", "Models in configured preview")}:{" "}
+            {preview.menu.length}
             {" · "}
-            {getI18nOrFallback(t, "decisionCandidatePreviewLimit", "Maximum in decision preview")}: {Math.min(preview.menu.length, draft.maxCandidates ?? MAX_DECISION_MENU_ITEMS)}
+            {getI18nOrFallback(
+              t,
+              "decisionCandidatePreviewLimit",
+              "Maximum in decision preview"
+            )}: {Math.min(preview.menu.length, draft.maxCandidates ?? MAX_DECISION_MENU_ITEMS)}
           </p>
         )}
       </div>
@@ -799,10 +952,17 @@ export default function DecisionModelSection({
           <div>
             <Select
               native
-              label={getI18nOrFallback(t, "decisionCandidateLimit", "Decision candidate limit (models)")}
+              label={getI18nOrFallback(
+                t,
+                "decisionCandidateLimit",
+                "Decision candidate limit (models)"
+              )}
               value={draft.maxCandidates === undefined ? "auto" : String(draft.maxCandidates)}
               onChange={(event) =>
-                update({ maxCandidates: event.target.value === "auto" ? undefined : Number(event.target.value) })
+                update({
+                  maxCandidates:
+                    event.target.value === "auto" ? undefined : Number(event.target.value),
+                })
               }
               options={[
                 {
@@ -819,18 +979,26 @@ export default function DecisionModelSection({
               {getI18nOrFallback(
                 t,
                 "decisionCandidateLimitHint",
-                "Maximum unique model IDs after eligibility checks. Weighted multi-question routing retains role diversity and assesses at most 12 models. Other ordinary models can still be used for fallback."
+                "Maximum unique model IDs after eligibility checks. Other ordinary models can still be used for fallback."
               )}
             </p>
           </div>
-          <DecisionPolicyFields t={t} draft={draft} update={update} adaptive={adaptive} />
+          <DecisionPolicyFields t={t} draft={draft} update={update} />
         </div>
       </details>
       <details className="mt-3 rounded border border-border p-3">
         <summary className="cursor-pointer text-sm font-medium text-text-main">
           {getI18nOrFallback(t, "decisionTestTitle", "Test decision")}
         </summary>
-        <DecisionTestPanel t={t} draft={draft} stepModels={stepModels} policy={adaptive || (draft.decider === "systemone" && draft.decisionMethod && draft.decisionMethod !== "choice") ? { ...(savedModePack ? { modePack: savedModePack } : {}), weights: routing.weights } : undefined} />
+        <DecisionTestPanel
+          t={t}
+          draft={draft}
+          stepModels={stepModels}
+          policy={{
+            ...(savedModePack ? { modePack: savedModePack } : {}),
+            weights: routing.weights,
+          }}
+        />
       </details>
     </Card.Section>
   );

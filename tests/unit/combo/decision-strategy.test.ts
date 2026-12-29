@@ -13,14 +13,16 @@ import {
   listStrategies,
   selectWithStrategyAsync,
 } from "../../../open-sse/services/autoCombo/routerStrategy.ts";
-import { normalizeScoringWeights, type ProviderCandidate } from "../../../open-sse/services/autoCombo/scoring.ts";
+import {
+  normalizeScoringWeights,
+  type ProviderCandidate,
+} from "../../../open-sse/services/autoCombo/scoring.ts";
 import { resolveDecisionRoutingConfig } from "../../../open-sse/services/decision/schema.ts";
 import { buildDecisionRoutingContext } from "../../../open-sse/services/decision/factory.ts";
 import { runInDecisionScope } from "../../../open-sse/services/decision/scope.ts";
 import { DECISION_API_KEY_ENV } from "../../../open-sse/services/decision/credentials.ts";
 import type { Decider, DecisionChoiceRequest } from "../../../open-sse/services/decision/types.ts";
 import { AUTO_ROUTING_STRATEGY_VALUES } from "../../../src/shared/constants/routingStrategies.ts";
-import { resetQualityTracker, setSemanticQuality } from "../../../open-sse/services/routing/quality.ts";
 
 const FLAG = "COMBO_DECISION_ROUTER_ENABLED";
 
@@ -276,7 +278,10 @@ test("agentic tool continuations reuse the semantic choice but a new human task 
   const next = await strategy.selectAsync(
     pool,
     scopedTaskContext({
-      messages: [...continuedTaskBody.messages, { role: "user", content: "write a commit message" }],
+      messages: [
+        ...continuedTaskBody.messages,
+        { role: "user", content: "write a commit message" },
+      ],
     })
   );
   assert.equal(next.model, "cheap");
@@ -325,7 +330,10 @@ test("task decisions are isolated by caller, conversation, combo, configuration 
     })
   );
   assert.doesNotMatch(changedConfig.reason, /task decision reused/);
-  const changedPool = await strategy.selectAsync(pool.slice(0, 2), scopedTaskContext(continuedTaskBody));
+  const changedPool = await strategy.selectAsync(
+    pool.slice(0, 2),
+    scopedTaskContext(continuedTaskBody)
+  );
   assert.equal(changedPool.connectionId, "b1");
   assert.doesNotMatch(changedPool.reason, /task decision reused/);
   assert.equal(spy.requests.length, 6);
@@ -413,17 +421,32 @@ test("the routing context carries the allowlist and request seams, and is absent
   assert.equal(built?.config, config);
 });
 
-test("low-confidence ambiguity uses Rules among plausible models, not an unrelated cheap model", async () => {
+test("low confidence falls back to ordinary Rules candidates with the reason", async () => {
   const three = [...pool, { ...pool[0], model: "other", connectionId: "c1" }];
-  const spy = spyDecider({ ok: true, choice: "capable", confidence: 0.42,
-    probabilities: { capable: 0.52, cheap: 0.01, other: 0.47 }, latencyMs: 3 });
-  const strategy = new DecisionStrategyImpl({ fallback: rules, isEnabled: () => true, createDecider: spy.createDecider });
-  const result = await strategy.selectAsync(three, context({ decider: "systemone", minConfidence: 0.65 }));
+  const spy = spyDecider({
+    ok: true,
+    choice: "capable",
+    confidence: 0.42,
+    probabilities: { capable: 0.52, cheap: 0.01, other: 0.47 },
+    latencyMs: 3,
+  });
+  const strategy = new DecisionStrategyImpl({
+    fallback: rules,
+    isEnabled: () => true,
+    createDecider: spy.createDecider,
+  });
+  const result = await strategy.selectAsync(
+    three,
+    context({ decider: "systemone", minConfidence: 0.65 })
+  );
   assert.match(result.reason, /fallback \(low_confidence\)/);
-  assert.match(result.reason, /confidence=0.42; minimum=0.65; shortlist=2\/3/);
-  assert.deepEqual([...new Set(fallbackPools.at(-1)?.map((item) => item.model))], ["capable", "other"]);
+  assert.match(result.reason, /confidence=0.42; minimum=0.65/);
+  assert.deepEqual(
+    [...new Set(fallbackPools.at(-1)?.map((item) => item.model))],
+    ["cheap", "capable", "other"]
+  );
+  assert.equal(result.acceptedDecisionModel, undefined);
 });
-
 
 test("task recovery preserves a successful alternative temporarily after two failures", async (t) => {
   let now = 1000;
@@ -461,17 +484,27 @@ test("recovery feedback cannot cross task or caller boundaries or overwrite a fr
   const fresh = await strategy.selectAsync(pool, scopedTaskContext(firstTaskBody));
   assert.equal(first.recordTaskRecovery?.({ provider: "p", model: "cheap" }, 2), false);
   assert.equal(fresh.recordTaskRecovery?.({ provider: "p", model: "cheap" }, 2), true);
-  const isolated = await strategy.selectAsync(pool, scopedTaskContext(continuedTaskBody, {
-    ...taskScope, apiKeyId: "another-key",
-  }));
+  const isolated = await strategy.selectAsync(
+    pool,
+    scopedTaskContext(continuedTaskBody, {
+      ...taskScope,
+      apiKeyId: "another-key",
+    })
+  );
   assert.equal(isolated.model, "capable");
   const changed = await strategy.selectAsync(pool.slice(1), scopedTaskContext(continuedTaskBody));
   assert.equal(changed.model, "capable");
-  const next = await strategy.selectAsync(pool, scopedTaskContext({
-    messages: [...continuedTaskBody.messages, { role: "user", content: "new task" }],
-  }));
+  const next = await strategy.selectAsync(
+    pool,
+    scopedTaskContext({
+      messages: [...continuedTaskBody.messages, { role: "user", content: "new task" }],
+    })
+  );
   assert.equal(next.model, "capable");
-  const unscoped = await strategy.selectAsync(pool, context({ decider: "systemone" }, firstTaskBody));
+  const unscoped = await strategy.selectAsync(
+    pool,
+    context({ decider: "systemone" }, firstTaskBody)
+  );
   assert.equal(unscoped.recordTaskRecovery, undefined);
 });
 
@@ -493,7 +526,10 @@ test("opt-in semantic ranking survives task reuse and keeps the accepted decisio
     const result = await strategy.selectAsync(pool, scopedTaskContext(body, taskScope, config));
     assert.equal(result.model, "capable");
     assert.equal(result.preserveDecisionOrder, true);
-    assert.deepEqual(result.ranking?.map((item) => item.model), ["capable", "capable", "cheap"]);
+    assert.deepEqual(
+      result.ranking?.map((item) => item.model),
+      ["capable", "capable", "cheap"]
+    );
   }
   assert.equal(spy.requests.length, 1);
 });
@@ -524,17 +560,25 @@ test("a rejected fresh decision invalidates the old accepted task entry", async 
   });
   const config = { decider: "systemone", minConfidence: 0.65 };
   await strategy.selectAsync(pool, scopedTaskContext(firstTaskBody, taskScope, config));
-  const rejected = await strategy.selectAsync(pool, scopedTaskContext(firstTaskBody, taskScope, config));
+  const rejected = await strategy.selectAsync(
+    pool,
+    scopedTaskContext(firstTaskBody, taskScope, config)
+  );
   assert.match(rejected.reason, /low_confidence/);
-  const continued = await strategy.selectAsync(pool, scopedTaskContext(continuedTaskBody, taskScope, config));
+  const continued = await strategy.selectAsync(
+    pool,
+    scopedTaskContext(continuedTaskBody, taskScope, config)
+  );
   assert.equal(continued.model, "cheap");
   assert.equal(calls, 3);
 });
 
-
 test("decision-only models cannot be selected by Rules on disabled or rejected decisions", async () => {
   const config = { decider: "systemone", minConfidence: 0.65, decisionOnlyModels: ["capable"] };
-  for (const [enabled, confidence] of [[false, 0.9], [true, 0.2]] as const) {
+  for (const [enabled, confidence] of [
+    [false, 0.9],
+    [true, 0.2],
+  ] as const) {
     const spy = spyDecider(picked("capable", confidence));
     const strategy = new DecisionStrategyImpl({
       fallback: rules,
@@ -554,7 +598,10 @@ test("an accepted decision can select a protected model, but task recovery canno
     isEnabled: () => true,
     createDecider: spyDecider(picked("capable")).createDecider,
   });
-  const result = await accepted.selectAsync(pool, scopedTaskContext(firstTaskBody, taskScope, config));
+  const result = await accepted.selectAsync(
+    pool,
+    scopedTaskContext(firstTaskBody, taskScope, config)
+  );
   assert.equal(result.model, "capable");
   assert.equal(result.acceptedDecisionModel, "capable");
 
@@ -563,7 +610,10 @@ test("an accepted decision can select a protected model, but task recovery canno
     isEnabled: () => true,
     createDecider: spyDecider(picked("cheap")).createDecider,
   });
-  const first = await ordinary.selectAsync(pool, scopedTaskContext(firstTaskBody, taskScope, config));
+  const first = await ordinary.selectAsync(
+    pool,
+    scopedTaskContext(firstTaskBody, taskScope, config)
+  );
   assert.ok(first.recordTaskRecovery);
   assert.equal(first.recordTaskRecovery({ provider: "q", model: "capable" }, 2), false);
 });
@@ -575,24 +625,35 @@ test("a decision-only pool fails closed when the decider is disabled", async () 
     createDecider: spyDecider(picked("capable")).createDecider,
   });
   await assert.rejects(
-    strategy.selectAsync(pool, context({ decider: "systemone", decisionOnlyModels: ["cheap", "capable"] })),
+    strategy.selectAsync(
+      pool,
+      context({ decider: "systemone", decisionOnlyModels: ["cheap", "capable"] })
+    ),
     /decision-only/i
   );
 });
 
-
 test("concurrent scoped external decisions coalesce, but independent tasks do not", async () => {
   let calls = 0;
   let release: () => void = () => {};
-  const barrier = new Promise<void>((resolve) => { release = resolve; });
+  const barrier = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   const strategy = new DecisionStrategyImpl({
     fallback: rules,
     isEnabled: () => true,
-    createDecider: () => async () => { calls++; await barrier; return picked("capable"); },
+    createDecider: () => async () => {
+      calls++;
+      await barrier;
+      return picked("capable");
+    },
   });
   const a = strategy.selectAsync(pool, scopedTaskContext(firstTaskBody));
   const b = strategy.selectAsync(pool, scopedTaskContext(continuedTaskBody));
-  const c = strategy.selectAsync(pool, scopedTaskContext(firstTaskBody, { ...taskScope, apiKeyId: "other" }));
+  const c = strategy.selectAsync(
+    pool,
+    scopedTaskContext(firstTaskBody, { ...taskScope, apiKeyId: "other" })
+  );
   await Promise.resolve();
   release();
   const results = await Promise.all([a, b, c]);
@@ -603,21 +664,37 @@ test("concurrent scoped external decisions coalesce, but independent tasks do no
 
 test("a retained message ID survives compaction; a new human turn still reclassifies", async () => {
   const spy = spyDecider(picked("capable"));
-  const strategy = new DecisionStrategyImpl({ fallback: rules, isEnabled: () => true, createDecider: spy.createDecider });
+  const strategy = new DecisionStrategyImpl({
+    fallback: rules,
+    isEnabled: () => true,
+    createDecider: spy.createDecider,
+  });
   const human = { id: "turn-1", role: "user", content: "implement the cache" };
-  await strategy.selectAsync(pool, scopedTaskContext({ messages: [{ role: "user", content: "old" }, human] }));
-  const continued = await strategy.selectAsync(pool, scopedTaskContext({ messages: [human, { role: "tool", content: "result" }] }));
+  await strategy.selectAsync(
+    pool,
+    scopedTaskContext({ messages: [{ role: "user", content: "old" }, human] })
+  );
+  const continued = await strategy.selectAsync(
+    pool,
+    scopedTaskContext({ messages: [human, { role: "tool", content: "result" }] })
+  );
   assert.match(continued.reason, /task decision reused/);
   await strategy.selectAsync(pool, scopedTaskContext({ messages: [{ ...human, id: "turn-2" }] }));
   assert.equal(spy.requests.length, 2);
 });
 
-
 test("a sibling account change keeps a semantic decision but selects a current account", async () => {
   const spy = spyDecider(picked("capable"));
-  const strategy = new DecisionStrategyImpl({ fallback: rules, isEnabled: () => true, createDecider: spy.createDecider });
+  const strategy = new DecisionStrategyImpl({
+    fallback: rules,
+    isEnabled: () => true,
+    createDecider: spy.createDecider,
+  });
   await strategy.selectAsync(pool, scopedTaskContext(firstTaskBody));
-  const changedAccounts = pool.map((candidate) => ({ ...candidate, connectionId: candidate.connectionId + "-new" }));
+  const changedAccounts = pool.map((candidate) => ({
+    ...candidate,
+    connectionId: candidate.connectionId + "-new",
+  }));
   const result = await strategy.selectAsync(changedAccounts, scopedTaskContext(continuedTaskBody));
   assert.equal(result.connectionId, "b2-new");
   assert.match(result.reason, /task decision reused/);
@@ -627,12 +704,19 @@ test("a sibling account change keeps a semantic decision but selects a current a
 test("a late older classification cannot overwrite a newer generation", async () => {
   const pending: Array<(value: Awaited<ReturnType<Decider>>) => void> = [];
   const strategy = new DecisionStrategyImpl({
-    fallback: rules, isEnabled: () => true,
+    fallback: rules,
+    isEnabled: () => true,
     createDecider: () => async () => new Promise((resolve) => pending.push(resolve)),
   });
   const config = { decider: "systemone", contextAware: true };
-  const contextA = { ...scopedTaskContext(firstTaskBody, taskScope, config), estimatedInputTokens: 1000 };
-  const contextB = { ...scopedTaskContext(firstTaskBody, taskScope, config), estimatedInputTokens: 2000 };
+  const contextA = {
+    ...scopedTaskContext(firstTaskBody, taskScope, config),
+    estimatedInputTokens: 1000,
+  };
+  const contextB = {
+    ...scopedTaskContext(firstTaskBody, taskScope, config),
+    estimatedInputTokens: 2000,
+  };
   const first = strategy.selectAsync(pool, contextA);
   const second = strategy.selectAsync(pool, contextB);
   await Promise.resolve();
@@ -641,11 +725,13 @@ test("a late older classification cannot overwrite a newer generation", async ()
   await second;
   pending[0](picked("capable"));
   await first;
-  const result = await strategy.selectAsync(pool, scopedTaskContext(continuedTaskBody, taskScope, config));
+  const result = await strategy.selectAsync(
+    pool,
+    scopedTaskContext(continuedTaskBody, taskScope, config)
+  );
   assert.equal(result.model, "cheap");
   assert.match(result.reason, /task decision reused/);
 });
-
 
 test("decision menu cap excludes extra model IDs from Jev but not ordinary Rules fallback", async () => {
   const expanded = [...pool, { ...pool[0], model: "extra", connectionId: "extra-1" }];
@@ -665,19 +751,32 @@ test("decision menu cap excludes extra model IDs from Jev but not ordinary Rules
   assert.equal(result.model, "extra");
 });
 
-
 test("phase-aware cache reuses a phase but reevaluates when the agent switches operations", async () => {
   const spy = spyDecider(picked("capable"));
-  const strategy = new DecisionStrategyImpl({ fallback: rules, isEnabled: () => true, createDecider: spy.createDecider });
+  const strategy = new DecisionStrategyImpl({
+    fallback: rules,
+    isEnabled: () => true,
+    createDecider: spy.createDecider,
+  });
   const messages: unknown[] = [{ role: "user", content: "Design architecture and implement" }];
   const makeContext = () => {
-    const ctx = context({ decider: "systemone", phaseAware: true, taskCacheMinutes: 5 }, { messages });
-    return { ...ctx, decision: { ...ctx.decision, taskScope: { apiKeyId: "key", conversationId: "session", comboId: "combo" } } };
+    const ctx = context(
+      { decider: "systemone", phaseAware: true, taskCacheMinutes: 5 },
+      { messages }
+    );
+    return {
+      ...ctx,
+      decision: {
+        ...ctx.decision,
+        taskScope: { apiKeyId: "key", conversationId: "session", comboId: "combo" },
+      },
+    };
   };
-  const append = (name: string) => messages.push(
-    { role: "assistant", content: [{ type: "tool_use", name, input: {} }] },
-    { role: "user", content: [{ type: "tool_result", content: "private" }] },
-  );
+  const append = (name: string) =>
+    messages.push(
+      { role: "assistant", content: [{ type: "tool_use", name, input: {} }] },
+      { role: "user", content: [{ type: "tool_result", content: "private" }] }
+    );
   await strategy.selectAsync(pool, makeContext());
   append("Read");
   await strategy.selectAsync(pool, makeContext());
@@ -697,32 +796,57 @@ test("phase-aware cache reuses a phase but reevaluates when the agent switches o
   assert.match(spy.requests[2].instructions ?? "", /phase: testing/);
 });
 
-test("economy fallback is explicit and never selects a decision-only model", async () => {
+test("model roles are prompt hints; ordinary fallback still excludes decision-only models", async () => {
   const spy = spyDecider(picked("capable", 0.2));
-  const strategy = new DecisionStrategyImpl({ fallback: rules, isEnabled: () => true, createDecider: spy.createDecider });
-  const settings = { decider: "systemone", economyModel: "cheap", minConfidence: 0.5 };
+  const strategy = new DecisionStrategyImpl({
+    fallback: rules,
+    isEnabled: () => true,
+    createDecider: spy.createDecider,
+  });
+  const settings = {
+    decider: "systemone",
+    economyModel: "cheap",
+    strategicModel: "capable",
+    minConfidence: 0.5,
+  };
   const fallback = await strategy.selectAsync(pool, context(settings));
-  assert.equal(fallback.model, "cheap");
-  assert.equal(fallback.preserveDecisionOrder, true);
-  const protectedFallback = await strategy.selectAsync(pool, context({ ...settings, decisionOnlyModels: ["cheap"] }));
-  assert.equal(protectedFallback.model, "capable");
-  const closedFallback = await strategy.selectAsync(pool.map((c) => c.model === "cheap" ? { ...c, circuitBreakerState: "OPEN" as const } : c), context(settings));
-  assert.equal(closedFallback.model, "capable");
+  assert.equal(fallback.model, "capable");
+  assert.match(spy.requests[0].instructions ?? "", /Prefer "cheap"/);
+  assert.match(spy.requests[0].instructions ?? "", /Prefer "capable"/);
+  fallbackPools.length = 0;
+  await strategy.selectAsync(pool, context({ ...settings, decisionOnlyModels: ["cheap"] }));
+  assert.equal(
+    fallbackPools.at(-1)?.some((item) => item.model === "cheap"),
+    false
+  );
 });
 
-test("adaptive fallback respects protected strategic model even on elevated risk", async () => {
+test("timeout falls back through Rules without local risk-driven selection", async () => {
   const spy = spyDecider({ ok: false, reason: "timeout" });
-  const strategy = new DecisionStrategyImpl({ fallback: rules, isEnabled: () => true, createDecider: spy.createDecider });
-  const ctx = { ...context({
-    decider: "systemone", economyModel: "cheap", strategicModel: "capable", decisionOnlyModels: ["capable"],
-  }, { messages: [{ role: "user", content: "Design the architecture" }] }), modePack: "quality-cost-balanced" };
-  const result = await strategy.selectAsync(pool, ctx);
+  const strategy = new DecisionStrategyImpl({
+    fallback: rules,
+    isEnabled: () => true,
+    createDecider: spy.createDecider,
+  });
+  const result = await strategy.selectAsync(
+    pool,
+    context(
+      {
+        decider: "systemone",
+        economyModel: "cheap",
+        strategicModel: "capable",
+        decisionOnlyModels: ["capable"],
+      },
+      { messages: [{ role: "user", content: "Design the architecture" }] }
+    )
+  );
   assert.equal(result.model, "cheap");
-  assert.match(result.reason, /quality-cost risk=elevated/);
-  assert.match(spy.requests[0].instructions ?? "", /Task risk: elevated/);
+  assert.match(result.reason, /fallback \(timeout\)/);
+  assert.doesNotMatch(result.reason, /quality-cost risk/);
+  assert.doesNotMatch(spy.requests[0].instructions ?? "", /Task risk:/);
 });
 
-test("shadow comparison keeps Choice instructions and fallback policy unchanged", async () => {
+test("legacy shadow method sends one Choice and uses ordinary low-confidence fallback", async () => {
   const expanded = [...pool, { ...pool[0], model: "other", connectionId: "c1" }];
   const spy = spyDecider({
     ok: true,
@@ -741,86 +865,50 @@ test("shadow comparison keeps Choice instructions and fallback policy unchanged"
     expanded,
     context({ decider: "systemone", decisionMethod: "shadow", minConfidence: 0.65 })
   );
+  assert.deepEqual(
+    Object.keys(spy.requests[0]).filter((key) => key === "assessment"),
+    []
+  );
   assert.doesNotMatch(spy.requests[0].instructions ?? "", /Quality\/cost policy/);
   assert.match(result.reason, /fallback \(low_confidence\)/);
-  assert.equal(fallbackPools[0]?.some((item) => item.model === "cheap"), false);
+  assert.equal(
+    fallbackPools[0]?.some((item) => item.model === "cheap"),
+    true
+  );
 });
 
-test("weighted mode owns execution order without an explicit preserve flag", async () => {
-  const spy = spyDecider({
-    ok: true,
-    choice: "capable",
-    confidence: 0.9,
-    probabilities: { cheap: 0.2, capable: 0.8 },
-    latencyMs: 1,
-    assessment: {
-      intent: "routine",
-      complexity: { score: 0, confidence: 1 },
-      risk: { score: 0, confidence: 1 },
-      advanced: 0,
-      models: {
-        cheap: { adequacy: 0.9, fit: { score: 0.9, confidence: 0.9 } },
-        capable: { adequacy: 0.99, fit: { score: 1, confidence: 0.9 } },
-      },
-    },
-  });
+test("task cache invalidates when operator weights sent to Jev change", async () => {
+  const spy = spyDecider(picked("capable"));
   const strategy = new DecisionStrategyImpl({
     fallback: rules,
     isEnabled: () => true,
     createDecider: spy.createDecider,
   });
-  const result = await strategy.selectAsync(
-    pool,
-    context({ decider: "systemone", decisionMethod: "multi", economyModel: "cheap" })
-  );
-  assert.equal(result.preserveDecisionOrder, true);
-  assert.equal(result.acceptedDecisionModel, "capable");
-});
-
-test("adaptive task cache invalidates on material semantic evidence changes", async () => {
-  resetQualityTracker();
-  try {
-    const spy = spyDecider(picked("capable"));
-    const strategy = new DecisionStrategyImpl({
-      fallback: rules,
-      isEnabled: () => true,
-      createDecider: spy.createDecider,
-    });
-    const config = { decider: "systemone", taskCacheMinutes: 5, phaseAware: false };
-    const adaptiveContext = (body: unknown) => ({
-      ...scopedTaskContext(body, taskScope, config),
-      modePack: "quality-cost-balanced",
-    });
-    await strategy.selectAsync(pool, adaptiveContext(firstTaskBody));
-    await strategy.selectAsync(pool, adaptiveContext(continuedTaskBody));
-    assert.equal(spy.requests.length, 1);
-    setSemanticQuality("p", "cheap", 0.9, 0.8);
-    const result = await strategy.selectAsync(pool, adaptiveContext(continuedTaskBody));
-    assert.equal(spy.requests.length, 2);
-    assert.doesNotMatch(result.reason, /task decision reused/);
-  } finally {
-    resetQualityTracker();
-  }
+  const config = { decider: "systemone", taskCacheMinutes: 5, phaseAware: false };
+  const weighted = (body: unknown, weights: ReturnType<typeof normalizeScoringWeights>) => ({
+    ...scopedTaskContext(body, taskScope, config),
+    weights,
+  });
+  const costFirst = normalizeScoringWeights({ costInv: 1 });
+  const qualityFirst = normalizeScoringWeights({ quality: 1 });
+  await strategy.selectAsync(pool, weighted(firstTaskBody, costFirst));
+  await strategy.selectAsync(pool, weighted(continuedTaskBody, costFirst));
+  assert.equal(spy.requests.length, 1);
+  const result = await strategy.selectAsync(pool, weighted(continuedTaskBody, qualityFirst));
+  assert.equal(spy.requests.length, 2);
+  assert.doesNotMatch(result.reason, /task decision reused/);
+  assert.match(spy.requests[1].instructions ?? "", /cost 0/);
+  await strategy.selectAsync(pool, weighted(continuedTaskBody, qualityFirst));
+  assert.equal(spy.requests.length, 2);
 });
 
 test("Jev priority keeps native Choice even when the weighted recommendation differs", async () => {
-  const typed = {
-    intent: "implementation",
-    complexity: { score: 0.1, confidence: 0.9 },
-    risk: { score: 0.05, confidence: 0.9 },
-    advanced: 0.1,
-    models: {
-      cheap: { adequacy: 0.95, fit: { score: 0.9, confidence: 0.9 } },
-      capable: { adequacy: 0.95, fit: { score: 0.9, confidence: 0.9 } },
-    },
-  };
   const spy = spyDecider({
     ok: true,
     choice: "capable",
     confidence: 0.8,
     probabilities: { cheap: 0.3, capable: 0.7 },
     latencyMs: 1,
-    assessment: typed,
   });
   const strategy = new DecisionStrategyImpl({
     fallback: rules,
@@ -835,57 +923,59 @@ test("Jev priority keeps native Choice even when the weighted recommendation dif
   assert.equal(result.model, "capable");
   assert.equal(result.acceptedDecisionModel, "capable");
   assert.equal(result.preserveDecisionOrder, true);
-  assert.match(result.reason, /composite=multi; rawChoice="capable"; weighted="cheap"/);
 });
 
-test("shadow evaluates the weighted policy but executes the original accepted Choice", async () => {
-  const typed = {
-    intent: "implementation",
-    complexity: { score: 0.1, confidence: 0.9 },
-    risk: { score: 0.05, confidence: 0.9 },
-    advanced: 0.1,
-    models: {
-      cheap: { adequacy: 0.95, fit: { score: 0.9, confidence: 0.9 } },
-      capable: { adequacy: 0.95, fit: { score: 0.9, confidence: 0.9 } },
-    },
-  };
+test("Jev confidence 0.98 remains accepted without optional assessment, including protected model", async () => {
   const spy = spyDecider({
     ok: true,
     choice: "capable",
-    confidence: 0.8,
-    probabilities: { cheap: 0.3, capable: 0.7 },
+    confidence: 0.98,
+    probabilities: { cheap: 0.02, capable: 0.98 },
     latencyMs: 1,
-    assessment: typed,
   });
   const strategy = new DecisionStrategyImpl({
     fallback: rules,
     isEnabled: () => true,
     createDecider: spy.createDecider,
   });
-  const result = await strategy.selectAsync(pool, {
-    ...context({ decider: "systemone", decisionMethod: "shadow", economyModel: "cheap" }),
-    weights: normalizeScoringWeights({ costInv: 1 }),
-  });
-  assert.equal(result.model, "capable");
-  assert.equal(result.acceptedDecisionModel, "capable");
-  assert.match(result.reason, /composite=shadow; rawChoice="capable"; weighted="cheap"/);
-});
-
-test("Jev confidence 0.98 remains accepted without optional assessment, including protected model", async () => {
-  const spy = spyDecider({ ok: true, choice: "capable", confidence: 0.98, probabilities: { cheap: 0.02, capable: 0.98 }, latencyMs: 1 });
-  const strategy = new DecisionStrategyImpl({ fallback: rules, isEnabled: () => true, createDecider: spy.createDecider });
-  const config = { decider: "systemone", decisionMethod: "multi", minConfidence: 0.5, economyModel: "cheap", decisionOnlyModels: ["capable"], preserveDecisionOrder: false };
+  const config = {
+    decider: "systemone",
+    decisionMethod: "multi",
+    minConfidence: 0.5,
+    economyModel: "cheap",
+    decisionOnlyModels: ["capable"],
+    preserveDecisionOrder: false,
+  };
   const result = await strategy.selectAsync(pool, context(config));
   assert.equal(result.model, "capable");
   assert.equal(result.acceptedDecisionModel, "capable");
   assert.equal(result.preserveDecisionOrder, true);
-  assert.match(result.reason, /comparison=missing_assessment/);
+  assert.equal(Object.hasOwn(spy.requests[0], "assessment"), false);
   assert.doesNotMatch(result.reason, /fallback \(low_confidence\)/);
 });
 test("actual low confidence does not authorize protected Jev Choice", async () => {
-  const spy = spyDecider({ ok: true, choice: "capable", confidence: 0.1, probabilities: { cheap: 0.4, capable: 0.6 }, latencyMs: 1 });
-  const strategy = new DecisionStrategyImpl({ fallback: rules, isEnabled: () => true, createDecider: spy.createDecider });
-  const result = await strategy.selectAsync(pool, context({ decider: "systemone", decisionMethod: "multi", minConfidence: 0.5, economyModel: "cheap", decisionOnlyModels: ["capable"] }));
+  const spy = spyDecider({
+    ok: true,
+    choice: "capable",
+    confidence: 0.1,
+    probabilities: { cheap: 0.4, capable: 0.6 },
+    latencyMs: 1,
+  });
+  const strategy = new DecisionStrategyImpl({
+    fallback: rules,
+    isEnabled: () => true,
+    createDecider: spy.createDecider,
+  });
+  const result = await strategy.selectAsync(
+    pool,
+    context({
+      decider: "systemone",
+      decisionMethod: "multi",
+      minConfidence: 0.5,
+      economyModel: "cheap",
+      decisionOnlyModels: ["capable"],
+    })
+  );
   assert.equal(result.model, "cheap");
   assert.equal(result.acceptedDecisionModel, undefined);
   assert.match(result.reason, /fallback \(low_confidence\)/);

@@ -503,6 +503,20 @@ test("per-request X-OmniRoute-Mode override changes the EFFECTIVE weights used f
   );
 });
 
+test("balanced per-request override uses default weights even when the combo stores a custom pack", async () => {
+  const stored = await resolveAutoStrategyOrder(weightSensitiveDeps({ modePack: "quality-first" }));
+  const overridden = await resolveAutoStrategyOrder(
+    weightSensitiveDeps({ modePack: "quality-first" }, "balanced")
+  );
+  const nativeDefault = await resolveAutoStrategyOrder(weightSensitiveDeps({}));
+  assert.ok("orderedTargets" in stored && "orderedTargets" in overridden && "orderedTargets" in nativeDefault);
+  if (!("orderedTargets" in stored && "orderedTargets" in overridden && "orderedTargets" in nativeDefault)) return;
+  assert.deepEqual(
+    overridden.orderedTargets.map((t) => t.provider),
+    nativeDefault.orderedTargets.map((t) => t.provider)
+  );
+});
+
 // Regression for #13386: `resolveAutoStrategyOrder` used to gate the complexity
 // hint behind `config.complexityAwareRouting === true`, but that flag was
 // orphaned by migration 103 (stripped from every persisted combo config) —

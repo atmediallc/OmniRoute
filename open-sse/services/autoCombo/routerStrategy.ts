@@ -45,8 +45,6 @@ export interface RoutingContext {
   lkgpEnabled?: boolean;
   sla?: SlaRoutingPolicy;
   weights?: ScoringWeights;
-  /** Effective pack, including per-request overrides. */
-  modePack?: string;
   explorationRate?: number;
   /** The candidate already serving this conversation (`score`); see `keepHeldOrBest`. */
   heldCandidate?: HeldCandidate | null;
