@@ -1010,7 +1010,8 @@ test("native Jev reevaluates every continuation despite old cache and confidence
     assert.doesNotMatch(result.reason, /fallback|task decision reused/);
   }
   assert.equal(requests.length, 3);
-  assert.match(requests[1].instructions ?? "", /Most recent observed activity: unknown/);
+  assert.doesNotMatch(requests[1].instructions ?? "", /Most recent observed activity|Recent observed work phase|Current local task phase/);
+  assert.equal(requests[1].instructions, requests[2].instructions);
   assert.match(requests[0].options.cheap, /estimated cost/);
   assert.doesNotMatch(JSON.stringify(requests), /SECRET/);
 });
@@ -1122,35 +1123,56 @@ test("native deadline and thrown decider errors use only ordinary fallback candi
   }
 });
 
-test("native Jev receives recent activity evidence once without leaking tools or overriding Choice", async () => {
-  const spy = spyDecider(picked("capable", 0.39));
-  const strategy = new DecisionStrategyImpl({
-    fallback: rules,
-    isEnabled: () => true,
-    createDecider: spy.createDecider,
-  });
-  const body = {
-    messages: [
-      { role: "user", content: "Implement the cache" },
-      ...["Read", "Grep", "PRIVATE_TOOL"].flatMap((name) => [
-        { role: "assistant", content: [{ type: "tool_use", name, input: { path: "PRIVATE_PATH" } }] },
-        { role: "user", content: [{ type: "tool_result", content: "PRIVATE_OUTPUT" }] },
-      ]),
-    ],
-  };
-  const result = await strategy.selectAsync(pool, context({
+test("native Jev receives identical inputs for opaque, corroborated and absent activity", async () => {
+  const variants = [
+    ["PRIVATE_TOOL"],
+    ["Read", "Grep", "PRIVATE_TOOL"],
+    ["Read", "Grep", "PRIVATE_TOOL", "PRIVATE_TOOL"],
+    ["TaskUpdate"],
+    [],
+  ];
+  const config = {
     decider: "systemone",
     decisionOnlyModels: ["capable"],
-  }, body));
-  assert.equal(spy.requests.length, 1);
-  assert.equal(result.acceptedDecisionModel, "capable");
-  assert.equal(result.model, "capable");
-  assert.match(spy.requests[0].instructions ?? "", /Most recent observed activity: unknown/);
-  assert.match(spy.requests[0].instructions ?? "", /Inferred recent work phase: research/);
-  assert.match(spy.requests[0].instructions ?? "", /source: corroborated/);
-  assert.match(result.reason, /phase=research/);
-  assert.match(result.reason, /latestActivity=unknown/);
-  assert.match(result.reason, /activityReason=unsupported_tool/);
-  assert.doesNotMatch(JSON.stringify(spy.requests), /PRIVATE_/);
-  assert.doesNotMatch(result.reason, /PRIVATE_/);
+    economyModel: "cheap",
+    strategicModel: "capable",
+  };
+  for (const winner of ["cheap", "capable"]) {
+    const spy = spyDecider(picked(winner, 0.39));
+    const strategy = new DecisionStrategyImpl({
+      fallback: rules,
+      isEnabled: () => true,
+      createDecider: spy.createDecider,
+    });
+    let baseline: Pick<DecisionChoiceRequest, "state" | "options" | "instructions"> | undefined;
+    for (const names of variants) {
+      const body = {
+        messages: [
+          { role: "user", content: "Implement the cache" },
+          ...names.flatMap((name) => [
+            { role: "assistant", content: [{ type: "tool_use", name, input: { path: "PRIVATE_PATH" } }] },
+            { role: "user", content: [{ type: "tool_result", content: "PRIVATE_OUTPUT" }] },
+          ]),
+          ...(names.length ? [] : [{ role: "tool", content: "PRIVATE_OUTPUT" }]),
+        ],
+      };
+      const result = await strategy.selectAsync(pool, context(config, body));
+      const { state, options, instructions } = spy.requests[spy.requests.length - 1];
+      const wire = { state, options, instructions };
+      baseline ??= wire;
+      assert.deepEqual(wire, baseline);
+      assert.equal(result.acceptedDecisionModel, winner);
+      assert.equal(result.model, winner);
+      assert.equal(result.preserveDecisionOrder, true);
+      assert.equal(result.recordTaskRecovery, undefined);
+      assert.doesNotMatch(result.reason, /fallback|task decision reused|PRIVATE_/);
+      assert.doesNotMatch(JSON.stringify(wire), /PRIVATE_|corroborated|unsupported_tool|Recent observed work phase|Current local task phase|Most recent observed activity/);
+      if (names.length === 3) {
+        assert.match(result.reason, /phase=research/);
+        assert.match(result.reason, /latestActivity=unknown/);
+        assert.match(result.reason, /activityReason=unsupported_tool/);
+      }
+    }
+    assert.equal(spy.requests.length, variants.length);
+  }
 });
