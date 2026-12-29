@@ -12,6 +12,9 @@ import { resolveEmbeddingSource, embed, withMeasuredDimensions } from "./embeddi
 import type { EmbeddingResolution } from "./embedding/types";
 import { getVectorStore } from "./vectorStore";
 import { getMemorySettings } from "./settings";
+import { checkQdrantHealth, getQdrantConfig, type QdrantConfig } from "./qdrant";
+import { readMemoryForIndex, syncMemoryToQdrant } from "./store";
+import { withMemoryIndexLock } from "./indexOperations";
 import { logger } from "../../../open-sse/utils/logger.ts";
 import { sanitizeErrorMessage } from "../../../open-sse/utils/error.ts";
 
@@ -80,32 +83,34 @@ async function ensureReindexStoreReady(
 async function reindexOneItem(
   item: ReindexItem,
   settings: MemorySettings,
-  vec: VectorStore,
-  probed: Map<string, Float32Array>
-): Promise<"processed" | "error"> {
-  try {
-    const reusable = probed.get(item.id);
-    const embeddingResult = reusable ? { vector: reusable } : await embed(item.content, settings);
-
-    if (!("vector" in embeddingResult)) {
-      log.warn("memory.reindex.embed.fail", {
-        id: item.id,
-        reason: embeddingResult.reason,
-        message: sanitizeErrorMessage(embeddingResult.message),
-      });
+  vec: VectorStore | null,
+  probed: Map<string, Float32Array>,
+  qdrant: QdrantConfig
+): Promise<"processed" | "error" | "deleted"> {
+  return withMemoryIndexLock(item.id, async () => {
+    try {
+      const memory = readMemoryForIndex(item.id);
+      if (!memory) return "deleted";
+      if (vec) {
+        const reusable = memory.content === item.content ? probed.get(item.id) : undefined;
+        const embeddingResult = reusable ? { vector: reusable } : await embed(memory.content, settings);
+        if (!("vector" in embeddingResult)) {
+          log.warn("memory.reindex.embed.fail", {
+            id: item.id, reason: embeddingResult.reason,
+            message: sanitizeErrorMessage(embeddingResult.message),
+          });
+          return "error";
+        }
+        await vec.upsertVector(item.id, embeddingResult.vector);
+      }
+      if (qdrant.enabled && !(await syncMemoryToQdrant(memory, qdrant))) return "error";
+      markMemoryNeedsReindex(item.id, false);
+      return "processed";
+    } catch (err: unknown) {
+      log.warn("memory.reindex.item.fail", { id: item.id, error: errMsg(err) });
       return "error";
     }
-
-    await vec.upsertVector(item.id, embeddingResult.vector);
-    markMemoryNeedsReindex(item.id, false);
-    return "processed";
-  } catch (err: unknown) {
-    log.warn("memory.reindex.item.fail", {
-      id: item.id,
-      error: errMsg(err),
-    });
-    return "error";
-  }
+  });
 }
 
 /**
@@ -125,25 +130,27 @@ export async function runReindexBatch(limit = 100): Promise<{ processed: number;
   const settings = await getMemorySettings();
   const resolution = resolveEmbeddingSource(settings);
 
-  if (!resolution.source) {
-    log.warn("memory.reindex.no_embedding_source", {
-      reason: resolution.reason,
-      pending: queue.length,
-    });
-    return { processed: 0, errors: 0 };
+  const qdrant = await getQdrantConfig();
+  if (qdrant.enabled) {
+    const health = await checkQdrantHealth();
+    if (!health.ok) {
+      log.warn("memory.reindex.qdrant.unavailable", { error: sanitizeErrorMessage(health.error ?? "unknown") });
+      return { processed: 0, errors: queue.length };
+    }
   }
 
-  const vec = getVectorStore();
-  if (!vec) {
-    log.warn("memory.reindex.no_vector_store", { pending: queue.length });
-    return { processed: 0, errors: 0 };
+  const vec = resolution.source ? getVectorStore() : null;
+  const probed = new Map<string, Float32Array>();
+  if (vec) {
+    const probeItem = resolution.dimensions === null ? queue[0] : undefined;
+    const measured = await measureUnknownWidth(resolution, probeItem, settings);
+    if (!(await ensureReindexStoreReady(vec, measured.effective, resolution, queue.length))) {
+      return { processed: 0, errors: 0 };
+    }
+    for (const [id, vector] of measured.probed) probed.set(id, vector);
   }
-
-  const probeItem = resolution.dimensions === null ? queue[0] : undefined;
-  const { effective, probed } = await measureUnknownWidth(resolution, probeItem, settings);
-
-  const ready = await ensureReindexStoreReady(vec, effective, resolution, queue.length);
-  if (!ready) {
+  if (!vec && !qdrant.enabled) {
+    log.warn("memory.reindex.no_vector_store", { pending: queue.length, reason: resolution.reason });
     return { processed: 0, errors: 0 };
   }
 
@@ -151,9 +158,10 @@ export async function runReindexBatch(limit = 100): Promise<{ processed: number;
   let errors = 0;
 
   for (const item of queue) {
-    const outcome = await reindexOneItem(item, settings, vec, probed);
+    const outcome = await reindexOneItem(item, settings, vec, probed, qdrant);
     if (outcome === "processed") processed++;
-    else errors++;
+    else if (outcome === "error") errors++;
+    await new Promise<void>((resolve) => setImmediate(resolve));
   }
 
   log.info("memory.reindex.batch.complete", { processed, errors, batchSize: queue.length });

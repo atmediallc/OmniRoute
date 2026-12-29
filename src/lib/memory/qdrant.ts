@@ -293,8 +293,8 @@ export async function upsertSemanticMemoryPoint(input: {
   metadata: JsonRecord;
   createdAt: string;
   expiresAt: string | null;
-}): Promise<{ ok: boolean; latencyMs: number; error?: string }> {
-  const cfg = await getQdrantConfig();
+}, config?: QdrantConfig): Promise<{ ok: boolean; latencyMs: number; error?: string }> {
+  const cfg = config ?? await getQdrantConfig();
   if (!cfg.enabled || !cfg.host) return { ok: false, latencyMs: 0, error: "not_configured" };
 
   const start = Date.now();
@@ -531,5 +531,45 @@ export async function cleanupSemanticMemoryPoints(input: {
       latencyMs: Date.now() - start,
       error: err instanceof Error ? err.message : String(err),
     };
+  }
+}
+
+/** Explicit write/read/delete probe. Never schedule asynchronous writes for a health check. */
+export async function verifyQdrantPipeline(cfg: QdrantConfig): Promise<void> {
+  if (!cfg.enabled) return;
+  if (!cfg.host) throw new Error("Qdrant enabled but host is missing");
+  const id = crypto.randomUUID();
+  const collection = `/collections/${encodeURIComponent(cfg.collection)}`;
+  const vector = await embedText(cfg, "OmniRoute memory pipeline verification");
+  const name = await ensureCollection(cfg, vector.length);
+  let failed = false;
+  try {
+    const write = await qdrantFetch(cfg, `${collection}/points?wait=true`, {
+      method: "PUT",
+      body: JSON.stringify({ points: [{
+        id, vector: name ? { [name]: vector } : vector,
+        payload: { kind: "omniroute_health_probe" },
+      }] }),
+    });
+    if (!write.ok) throw new Error(`Qdrant verification write HTTP ${write.status}`);
+    const read = await qdrantFetch(cfg, `${collection}/points/${id}`, { method: "GET" });
+    if (!read.ok) throw new Error(`Qdrant verification read HTTP ${read.status}`);
+    const data = await read.json() as { result?: { id?: unknown; payload?: { kind?: unknown } } };
+    if (data.result?.id !== id || data.result.payload?.kind !== "omniroute_health_probe") {
+      throw new Error("Qdrant verification point was not recovered");
+    }
+  } catch (err) {
+    failed = true;
+    throw err;
+  } finally {
+    try {
+      const cleanup = await qdrantFetch(cfg, `${collection}/points/delete?wait=true`, {
+        method: "POST", body: JSON.stringify({ points: [id] }),
+      });
+      if (!cleanup.ok) throw new Error(`Qdrant verification cleanup HTTP ${cleanup.status}`);
+    } catch (err) {
+      // Preserve the original failure when the write/read already failed.
+      if (!failed) throw err;
+    }
   }
 }
