@@ -389,3 +389,32 @@ test("preview passes the override to the decider but retains the generated descr
     latencyMs: 0,
   });
 });
+
+test("native preview classifies a direct implementation goal before architecture nouns", async () => {
+  let instructions = "";
+  const result = await buildDecisionPreview(
+    {
+      models,
+      decision: { decider: "systemone", phaseAware: true },
+      prompt: "Implementa la arquitectura y verifica las pruebas",
+      scenario: { estimatedInputTokens: 1000, requiresTools: false },
+    },
+    {
+      getPricing: pricing,
+      isEnabled: () => true,
+      contextLimit: () => 100000,
+      createDecider: () => async (request) => {
+        instructions = request.instructions ?? "";
+        return {
+          ok: true,
+          choice: "gpt-4o",
+          confidence: 0.8,
+          probabilities: { "gpt-4o": 0.8, "gpt-4o-mini": 0.2 },
+          latencyMs: 1,
+        };
+      },
+    }
+  );
+  assert.equal(result.simulation?.taskPhase, "implementation");
+  assert.match(instructions, /Current local task phase: implementation/);
+});

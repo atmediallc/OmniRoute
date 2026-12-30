@@ -1,4 +1,5 @@
 /** Bounded, process-local semantic decision counters; no prompts or account identities. */
+import type { TaskActivitySignal } from "./taskActivity.ts";
 
 export interface DecisionMetrics {
   fresh: number;
@@ -15,6 +16,13 @@ export interface DecisionMetrics {
   fallbackReasons: Record<string, number>;
   rejectedChoices?: Record<string, number>;
   phases?: Record<string, number>;
+  latestActivities?: Record<string, number>;
+  phaseSources?: Record<string, number>;
+  phaseConfidence?: Record<string, number>;
+  unknownPhaseReasons?: Record<string, number>;
+  activityReasons?: Record<string, number>;
+  /** Counts decisions whose recent activity window contained each unknown reason. */
+  recentUnknownActivityReasons?: Record<string, number>;
   /** Successful execution callbacks, not semantic task completion. */
   executedByPhase?: Record<string, number>;
   decisionInputTokens?: number;
@@ -26,7 +34,7 @@ type Event =
   | { kind: "accepted"; model: string; confidence: number }
   | { kind: "fallback"; reason: string }
   | { kind: "rejectedChoice"; model: string }
-  | { kind: "phase"; phase: string }
+  | { kind: "phase"; phase: string; activity?: TaskActivitySignal }
   | { kind: "executedPhase"; phase: string; model: string }
   | { kind: "usage"; inputTokens: number; outputTokens: number }
   | { kind: "reused" | "coalesced" | "recovery" | "matchedExecutions" | "changedExecutions" };
@@ -65,6 +73,18 @@ export function recordDecisionMetric(name: string | undefined, event: Event): vo
     increment((entry.rejectedChoices ??= Object.create(null)), event.model);
   } else if (event.kind === "phase") {
     increment((entry.phases ??= Object.create(null)), event.phase);
+    if (event.activity) {
+      const activity = event.activity;
+      increment((entry.latestActivities ??= Object.create(null)), activity.latestActivity);
+      increment((entry.phaseSources ??= Object.create(null)), activity.source);
+      increment((entry.phaseConfidence ??= Object.create(null)), activity.confidence);
+      if (activity.unknownReason)
+        increment((entry.unknownPhaseReasons ??= Object.create(null)), activity.unknownReason);
+      if (activity.activityReason)
+        increment((entry.activityReasons ??= Object.create(null)), activity.activityReason);
+      for (const reason of Object.keys(activity.unknownReasons))
+        increment((entry.recentUnknownActivityReasons ??= Object.create(null)), reason);
+    }
   } else if (event.kind === "executedPhase") {
     increment((entry.executedByPhase ??= Object.create(null)), `${event.phase} · ${event.model}`);
   } else {
@@ -88,6 +108,14 @@ export function getDecisionMetrics(name: string): DecisionMetrics | undefined {
       fallbackReasons: { ...entry.fallbackReasons },
       ...(entry.rejectedChoices && { rejectedChoices: { ...entry.rejectedChoices } }),
       ...(entry.phases && { phases: { ...entry.phases } }),
+      ...(entry.latestActivities && { latestActivities: { ...entry.latestActivities } }),
+      ...(entry.phaseSources && { phaseSources: { ...entry.phaseSources } }),
+      ...(entry.phaseConfidence && { phaseConfidence: { ...entry.phaseConfidence } }),
+      ...(entry.unknownPhaseReasons && { unknownPhaseReasons: { ...entry.unknownPhaseReasons } }),
+      ...(entry.activityReasons && { activityReasons: { ...entry.activityReasons } }),
+      ...(entry.recentUnknownActivityReasons && {
+        recentUnknownActivityReasons: { ...entry.recentUnknownActivityReasons },
+      }),
       ...(entry.executedByPhase && { executedByPhase: { ...entry.executedByPhase } }),
     }
   );

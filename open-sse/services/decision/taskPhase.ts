@@ -1,19 +1,19 @@
 /**
  * Local, bounded routing signals. Never transmit tool names, arguments, outputs,
- * assistant text or reasoning. Unknown/mixed operations remain unclassified.
+ * assistant text or reasoning. Legacy deciders retain their phase semantics;
+ * native System One receives bounded evidence and explicit uncertainty.
  */
 import { extractDecisionUserTurn } from "./menu.ts";
+import {
+  resolveTaskActivity,
+  unavailableTaskActivity,
+  type ActivityBatch,
+  type ActivityObservation,
+  type TaskActivitySignal,
+  type TaskPhase,
+} from "./taskActivity.ts";
 
-export type TaskPhase =
-  | "research"
-  | "architecture"
-  | "planning"
-  | "implementation"
-  | "debugging"
-  | "testing"
-  | "review"
-  | "routine"
-  | "unknown";
+export type { TaskPhase } from "./taskActivity.ts";
 
 export interface TaskPhaseSignal {
   phase: TaskPhase;
@@ -21,6 +21,8 @@ export interface TaskPhaseSignal {
   boundary: number;
   /** Earlier recognized activity in this human turn; never implies the next action. */
   lastKnownPhase?: Exclude<TaskPhase, "unknown">;
+  /** Native System One evidence. Absent for legacy deciders and their cache keys. */
+  activity?: TaskActivitySignal;
 }
 
 type RecordValue = Record<string, unknown>;
@@ -62,17 +64,20 @@ export function classifyTaskPhase(text: string): TaskPhase {
 }
 
 /** Split only simple, unambiguous shell lists. This is a classifier, never a shell. */
-function classifyShellActivity(command: string): TaskPhase {
+function classifyShellActivities(command: string, native = false): TaskPhase[] {
   if (command.length > 4096 || /[\x00\x60<>]/.test(command) || command.includes("$(")) {
-    return "unknown";
+    return ["unknown"];
   }
+  // A terminal success guard is common in agent discovery. It is not
+  // evidence of another task; other disjunctions remain unknown.
+  if (native) command = command.replace(/\s*\|\|\s*(?:true|:)\s*$/, "");
   const segments: string[] = [];
   let quote = "";
   let start = 0;
   for (let i = 0; i < command.length; i++) {
     const ch = command[i];
     if (ch === "\\" && quote !== "'") {
-      if (i + 1 >= command.length || /[\r\n]/.test(command[i + 1])) return "unknown";
+      if (i + 1 >= command.length || /[\r\n]/.test(command[i + 1])) return ["unknown"];
       i++;
       continue;
     }
@@ -84,27 +89,35 @@ function classifyShellActivity(command: string): TaskPhase {
       quote = ch;
       continue;
     }
-    if (ch === "#" || ch === "(" || ch === ")" || ch === "{" || ch === "}") return "unknown";
-    if (ch === "&" && command[i + 1] !== "&") return "unknown";
-    if (ch === "|" && command[i + 1] === "|") return "unknown";
+    if (ch === "#" || ch === "(" || ch === ")" || ch === "{" || ch === "}") return ["unknown"];
+    if (ch === "&" && command[i + 1] !== "&") return ["unknown"];
+    if (ch === "|" && command[i + 1] === "|") return ["unknown"];
     if (ch === ";" || ch === "\n" || ch === "\r" || ch === "|" || ch === "&") {
       const segment = command.slice(start, i).trim();
-      if (!segment || segments.length >= 15) return "unknown";
+      if (!segment || segments.length >= 15) return ["unknown"];
       segments.push(segment);
       if (ch === "&") i++;
       start = i + 1;
     }
   }
-  if (quote) return "unknown";
+  if (quote) return ["unknown"];
   const tail = command.slice(start).trim();
-  if (!tail) return "unknown";
+  if (!tail) return ["unknown"];
   segments.push(tail);
 
   const phases: TaskPhase[] = [];
   for (const segment of segments) {
     // A working-directory change is setup, not evidence of implementation.
     if (/^cd\s+/.test(segment) && segments.length > 1 && phases.length === 0) continue;
-    if (/^(?:npm|pnpm|bun|yarn)\s+(?:run\s+)?(?:test|typecheck|lint)(?::[a-zA-Z0-9_-]+)*(?:\s|$)|^(?:pytest|vitest|tsc|cargo test|go test)\b/.test(segment)) {
+    if (native && /^(?:bunx|npx(?:\s+(?:--yes|-y|--no-install))?|pnpm exec|yarn exec|npm exec(?: --)?)\s+(?:vitest|jest|tsc|eslint|playwright test)\b/.test(segment)) {
+      phases.push("testing");
+    } else if (native && /^(?:npm|pnpm|bun|yarn)\s+(?:run\s+)?build(?::[a-zA-Z0-9_-]+)*(?:\s|$)/.test(segment)) {
+      phases.push("testing");
+    } else if (native && /^gh\s+pr\s+(?:view|diff|checks)(?:\s|$)/.test(segment)) {
+      phases.push("review");
+    } else if (native && /^gh\s+(?:issue\s+(?:view|list)|pr\s+list|run\s+(?:view|list))(?:\s|$)/.test(segment)) {
+      phases.push("research");
+    } else if (/^(?:npm|pnpm|bun|yarn)\s+(?:run\s+)?(?:test|typecheck|lint)(?::[a-zA-Z0-9_-]+)*(?:\s|$)|^(?:pytest|vitest|tsc|cargo test|go test)\b/.test(segment)) {
       phases.push("testing");
     } else if (/^git\s+status\b/.test(segment)) {
       phases.push("routine");
@@ -117,19 +130,41 @@ function classifyShellActivity(command: string): TaskPhase {
       phases.push("unknown");
     }
   }
-  return phases.length && phases.every((p) => p === phases[0]) ? phases[0] : "unknown";
+  return phases.length ? phases : ["unknown"];
 }
 
-function toolPhase(raw: unknown): TaskPhase {
+function classifyShellActivity(command: string): TaskPhase {
+  const phases = classifyShellActivities(command);
+  return phases.every((phase) => phase === phases[0]) ? phases[0] : "unknown";
+}
+
+function toolOperation(raw: unknown): string {
   const call = record(raw);
   const fn = record(call.function);
-  const name =
-    typeof (fn.name ?? call.name) === "string"
-      ? String(fn.name ?? call.name).toLowerCase().split(".").pop() ?? ""
-      : "";
-  // Claude Code exposes MCP tools as mcp__<server>__<tool>. Use the
-  // operation name locally; never forward the server, tool identity or arguments.
-  const operation = name.startsWith("mcp__") ? (name.split("__").pop() ?? "") : name;
+  const rawName = fn.name ?? call.name;
+  if (typeof rawName !== "string" || rawName.length > 512) return "";
+  const name = rawName.toLowerCase().split(".").pop() ?? "";
+  // MCP namespace is only used locally, never forwarded.
+  return name.startsWith("mcp__") ? (name.split("__").pop() ?? "") : name;
+}
+
+function toolCommand(raw: unknown): string | undefined {
+  const call = record(raw);
+  const fn = record(call.function);
+  let args = call.input ?? call.arguments ?? fn.arguments;
+  if (typeof args === "string") {
+    if (args.length > 4096) return undefined;
+    try {
+      args = JSON.parse(args);
+    } catch {
+      return undefined;
+    }
+  }
+  const command = record(args).command ?? record(args).cmd;
+  return typeof command === "string" ? command : undefined;
+}
+
+function toolPhase(raw: unknown, operation = toolOperation(raw)): TaskPhase {
   if (
     /^(read|glob|grep|ls|read_file|read_multiple_files|list_files|list_directory|search_files|websearch|webfetch|web_search|web_fetch)$/.test(operation)
   ) return "research";
@@ -141,18 +176,8 @@ function toolPhase(raw: unknown): TaskPhase {
     /^(plan|update_plan|enterplanmode|exitplanmode|todowrite|taskcreate|taskupdate|tasklist|taskget)$/.test(operation)
   ) return "planning";
   if (/^(bash|shell|shell_command|exec_command|run_shell|terminal)$/.test(operation)) {
-    // Inspect only a bounded local prefix; do not log or return it.
-    let args = call.input ?? call.arguments ?? fn.arguments;
-    if (typeof args === "string" && args.length <= 4096) {
-      try {
-        args = JSON.parse(args);
-      } catch {
-        return "unknown";
-      }
-    }
-    const command = record(args).command ?? record(args).cmd;
-    if (typeof command !== "string") return "unknown";
-    return classifyShellActivity(command);
+    const command = toolCommand(raw);
+    return command === undefined ? "unknown" : classifyShellActivity(command);
   }
   return "unknown";
 }
@@ -188,18 +213,170 @@ function phasesForMessage(value: unknown): TaskPhase[] {
   } else if (item.type === "computer_call") {
     return ["unknown"];
   }
-  return calls.map(toolPhase);
+  return calls.map((call) => toolPhase(call));
+}
+
+const MAX_ACTIVITY_ITEMS = 256;
+const MAX_ACTIVITY_BATCHES = 8;
+const MAX_TOOL_CALLS = 32;
+const MAX_CONTENT_PARTS = 64;
+const MAX_NATIVE_COMMANDS = 8;
+
+function nativeGoalPhase(text: string): TaskPhase {
+  const value = text.slice(0, 8000).trim();
+  // A direct action outranks nouns describing its object ("implement the
+  // architecture"). Negation and multi-stage prose remain conservative hints.
+  if (/^(?:do not|don't|never|no|nunca)\b/i.test(value)) return "unknown";
+  if (/^(?:implement(?:a|ar)?|refactor(?:iza|izar)?|migra(?:r|te)?|corrige|fix|develop|desarrolla|crea)\b/i.test(value))
+    return "implementation";
+  if (/^(?:audit(?:a|ar)?|review|revisa(?:r)?)\b/i.test(value)) return "review";
+  if (/^(?:debug|diagnose|diagnostica(?:r)?)\b/i.test(value)) return "debugging";
+  if (/^(?:investig(?:a|ar|ate)|explor(?:a|ar|e)|research)\b/i.test(value)) return "research";
+  if (/^(?:test|verifica(?:r)?|valida(?:r)?|validate)\b/i.test(value)) return "testing";
+  return classifyTaskPhase(value);
+}
+
+function unknownObservation(reason: NonNullable<ActivityObservation["reason"]>): ActivityObservation {
+  return { kind: "unknown", reason };
+}
+
+function observeShell(command: string | undefined): ActivityObservation[] {
+  if (command === undefined) return [unknownObservation("unsupported_shell_command")];
+  return classifyShellActivities(command, true).map((kind) =>
+    kind === "unknown" ? unknownObservation("unsupported_shell_command") : { kind }
+  );
+}
+
+function observeTool(raw: unknown): ActivityObservation[] {
+  const operation = toolOperation(raw).replace(/-/g, "_");
+  if (/^(bash|shell|shell_command|exec_command|run_shell|run_shell_command|terminal|run_command)$/.test(operation))
+    return observeShell(toolCommand(raw));
+  // Task bookkeeping is not evidence that the agent is planning its work.
+  if (/^(todowrite|todo_write|taskcreate|taskupdate|tasklist|taskget|task_create|task_update|task_list|task_get|update_plan|updateplan)$/.test(operation))
+    return [{ kind: "administrative" }];
+  if (/^(readfile|readmultiplefiles|listdirectory|listfiles|searchfiles|get_file_contents|search_code|fetch_file)$/.test(operation))
+    return [{ kind: "research" }];
+  if (/^(applypatch|writefile|editfile|multiedit|replace_file)$/.test(operation))
+    return [{ kind: "implementation" }];
+  if (/^(runtests|runtest|run_test_suite)$/.test(operation)) return [{ kind: "testing" }];
+  const phase = toolPhase(raw, operation);
+  return [phase === "unknown" ? unknownObservation("unsupported_tool") : { kind: phase }];
+}
+
+function observeNativeShell(item: RecordValue): ActivityObservation[] {
+  const action = record(item.action);
+  if (Array.isArray(action.commands)) {
+    const commands = action.commands;
+    if (!commands.length || commands.length > MAX_NATIVE_COMMANDS ||
+        !commands.every((command) => typeof command === "string" && command.length <= 4096))
+      return [unknownObservation("unsupported_shell_command")];
+    return commands.flatMap((command) => observeShell(command as string));
+  }
+  const argv = action.command;
+  if (typeof argv === "string") return observeShell(argv);
+  if (!Array.isArray(argv) || !argv.length || argv.length > 64 ||
+      !argv.every((part) => typeof part === "string" && part.length <= 4096))
+    return [unknownObservation("unsupported_payload")];
+  // Codex local_shell_call can wrap one shell command in an argv vector.
+  if (argv.length === 3 && /^(?:\/(?:usr\/)?bin\/)?(?:bash|sh|zsh)$/.test(argv[0]) &&
+      /^(?:-c|-lc)$/.test(argv[1])) return observeShell(argv[2]);
+  const length = argv.reduce((sum, part) => sum + part.length + 1, 0);
+  return length <= 4096 ? observeShell(argv.join(" ")) : [unknownObservation("unsupported_shell_command")];
+}
+
+function observeMessage(value: unknown): ActivityObservation[] {
+  const item = record(value);
+  switch (item.type) {
+    case "function_call":
+    case "custom_tool_call":
+    case "mcp_call":
+      return observeTool(item);
+    case "apply_patch_call":
+      return [{ kind: "implementation" }];
+    case "shell_call":
+    case "local_shell_call":
+      return observeNativeShell(item);
+    case "web_search_call":
+    case "file_search_call":
+      return [{ kind: "research" }];
+    case "computer_call":
+    case "code_interpreter_call":
+      return [unknownObservation("unsupported_payload")];
+  }
+  if (typeof item.type === "string" && item.type.length <= 64 && item.type.endsWith("_call"))
+    return [unknownObservation("unsupported_payload")];
+  if (item.role !== "assistant") return [];
+  const calls: unknown[] = [];
+  let truncated = false;
+  if (Array.isArray(item.tool_calls)) {
+    truncated ||= item.tool_calls.length > MAX_TOOL_CALLS;
+    calls.push(...item.tool_calls.slice(-MAX_TOOL_CALLS));
+  }
+  if (Array.isArray(item.content)) {
+    truncated ||= item.content.length > MAX_CONTENT_PARTS;
+    calls.push(...item.content.slice(-MAX_CONTENT_PARTS).filter((part) => {
+      const type = record(part).type;
+      return type === "tool_use" || type === "server_tool_use";
+    }));
+  }
+  if (item.function_call) calls.push(item.function_call);
+  truncated ||= calls.length > MAX_TOOL_CALLS;
+  const observations = calls.slice(-MAX_TOOL_CALLS).flatMap(observeTool);
+  if (truncated) observations.push(unknownObservation("batch_truncated"));
+  return observations;
+}
+
+function analyzeNativeTaskPhase(
+  body: unknown,
+  turn: NonNullable<ReturnType<typeof extractDecisionUserTurn>>
+): TaskPhaseSignal {
+  const goal = nativeGoalPhase(turn.state);
+  const items = record(body)[turn.source];
+  const batches: ActivityBatch[] = [];
+  let historyTruncated = false;
+  if (turn.continuation && Array.isArray(items)) {
+    const start = Math.max(turn.index + 1, items.length - MAX_ACTIVITY_ITEMS);
+    historyTruncated = start > turn.index + 1;
+    for (let index = items.length - 1; index >= start; index--) {
+      const observations = observeMessage(items[index]);
+      if (!observations.length) continue;
+      batches.push({ index, observations });
+      if (batches.length >= MAX_ACTIVITY_BATCHES) {
+        historyTruncated ||= index > start;
+        break;
+      }
+    }
+  }
+  const activity = resolveTaskActivity(goal, batches, turn.continuation, historyTruncated);
+  return {
+    phase: activity.activePhase,
+    boundary: batches[0]?.index ?? turn.index,
+    ...(activity.previousActivity && { lastKnownPhase: activity.previousActivity }),
+    activity,
+  };
 }
 
 export function analyzeTaskPhase(
   body: unknown,
-  turn = extractDecisionUserTurn(body),
+  turn?: ReturnType<typeof extractDecisionUserTurn>,
   latestActivity = false
 ): TaskPhaseSignal {
+  if (latestActivity) {
+    // Native phase analysis is advisory only. A classification or extraction
+    // fault here must not bypass Jev or invalidate an accepted model.
+    try {
+      const nativeTurn = turn === undefined ? extractDecisionUserTurn(body) : turn;
+      return nativeTurn
+        ? analyzeNativeTaskPhase(body, nativeTurn)
+        : { phase: "unknown", boundary: -1 };
+    } catch {
+      return { phase: "unknown", boundary: -1, activity: unavailableTaskActivity() };
+    }
+  }
+  turn = turn === undefined ? extractDecisionUserTurn(body) : turn;
   if (!turn) return { phase: "unknown", boundary: -1 };
   let phase = classifyTaskPhase(turn.state);
   let boundary = turn.index;
-  let lastKnownPhase: Exclude<TaskPhase, "unknown"> | undefined;
   if (!turn.continuation) return { phase, boundary };
   const items = record(body)[turn.source];
   if (!Array.isArray(items)) return { phase, boundary };
@@ -214,16 +391,11 @@ export function analyzeTaskPhase(
     if (!phases.length) continue;
     const next = phases.every((p) => p === phases[0]) ? phases[0] : "unknown";
     // Reading files during planning is not itself a transition to implementation.
-    if (!latestActivity && next === "research" && (phase === "architecture" || phase === "planning")) continue;
-    if (next !== "unknown") lastKnownPhase = next;
+    if (next === "research" && (phase === "architecture" || phase === "planning")) continue;
     if (next !== phase) {
       phase = next;
       boundary = i;
     }
   }
-  return {
-    phase,
-    boundary,
-    ...(latestActivity && phase === "unknown" && lastKnownPhase ? { lastKnownPhase } : {}),
-  };
+  return { phase, boundary };
 }

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   buildSemanticRanking,
   decisionInstructions,
+  phaseDecisionInstructions,
   decisionRejectionReason,
   validatedDecisionProbabilities,
   prioritizeDecisionTarget,
@@ -171,4 +172,47 @@ test("native validation rejects array distributions and non-string choices", () 
   ], { cheap: 0.4, capable: 0.6 }), [
     { provider: "p", model: "capable" }, { provider: "p", model: "cheap" },
   ]);
+});
+
+test("unknown and inferred native activity are prompt-neutral, including historical uncertainty", () => {
+  const config = effectiveDecisionConfig({ decider: "systemone", economyModel: "cheap", strategicModel: "capable" });
+  const context = { taskType: "coding", requestHasTools: true, estimatedInputTokens: 1234 };
+  const build = (phase: Parameters<typeof phaseDecisionInstructions>[2], continuation: boolean,
+    activity?: Parameters<typeof phaseDecisionInstructions>[7]) =>
+    phaseDecisionInstructions(config, context, phase, options, undefined, continuation, "research", activity);
+  const baseline = build(undefined, true);
+  const baseActivity = {
+    goalPhase: "implementation" as const,
+    counts: { research: 2, unknown: 1 },
+    unknownReasons: { unsupported_tool: 1 },
+    historyTruncated: true,
+  };
+  assert.equal(build("unknown", true), baseline);
+  assert.equal(build("unknown", true, {
+    ...baseActivity, activePhase: "unknown", latestActivity: "unknown",
+    source: "insufficient", confidence: "low", unknownReason: "unsupported_tool",
+  }), baseline);
+  assert.equal(build("research", true, {
+    ...baseActivity, activePhase: "research", latestActivity: "unknown",
+    source: "corroborated", confidence: "medium", previousActivity: "research",
+  }), baseline);
+  assert.equal(build("research", true, {
+    ...baseActivity, activePhase: "research", latestActivity: "mixed",
+    source: "corroborated", confidence: "medium", activityReason: "mixed_tool_batch",
+  }), baseline);
+  assert.equal(build("research", true, {
+    ...baseActivity, activePhase: "research", latestActivity: "research",
+    source: "observed", confidence: "low",
+  }), baseline);
+  assert.equal(build("unknown", false), build(undefined, false));
+  const observed = {
+    ...baseActivity, activePhase: "implementation" as const, latestActivity: "implementation" as const,
+    source: "observed" as const, confidence: "high" as const,
+  };
+  const clean = build("implementation", true, {
+    ...observed, counts: { implementation: 1 }, unknownReasons: {}, historyTruncated: false,
+  });
+  assert.match(clean ?? "", /Recent observed work phase: implementation/);
+  assert.equal(build("implementation", true, observed), clean);
+  assert.doesNotMatch(clean ?? "", /unsupported_tool|Recent bounded activity counts|local evidence confidence|historyTruncated/);
 });
