@@ -86,6 +86,13 @@ ENV NODE_ENV=production
 # then; every other failure stops the build as before.
 RUN sh scripts/docker/bun-build-retry.sh bun run --quiet build
 
+# Build this worker from its original TypeScript with the target runtime, not
+# by renaming the Node-targeted esbuild bundle. Keep npm dependencies external
+# and preserve the regular Node artifact for other packaging paths.
+RUN --network=none bun build open-sse/services/compression/compressionWorker.ts \
+      --target=bun --format=esm --packages=external \
+      --outfile=.build/next/standalone/open-sse/services/compression/compressionWorker.mjs
+
 # ── Runtime OS (Wolfi) ─────────────────────────────────────────────────────
 # Debian trixie accumulates CVEs awaiting fixes. Wolfi republishes patched packages.
 # Copy Bun from base to keep the builder's pinned version on Wolfi's newer glibc.
@@ -167,6 +174,14 @@ RUN find /app \
       -prune \
       -exec rm -rf '{}' + \
   && test -z "$(find /app -type f -name 'better_sqlite3.node' -print -quit)"
+
+# Probe the Bun-targeted worker in the assembled runtime after removing
+# Node-only SQLite bindings. A failed load must still block image publication.
+COPY --from=builder /app/scripts/build/smoke-compression-worker.mjs /tmp/smoke-compression-worker.mjs
+RUN --network=none smoke_dir="$(mktemp -d)" \
+  && DATA_DIR="$smoke_dir" bun /tmp/smoke-compression-worker.mjs \
+       /app/open-sse/services/compression/compressionWorker.mjs \
+  && rm -rf "$smoke_dir" /tmp/smoke-compression-worker.mjs
 
 RUN chown -R bun:bun /app /app/data
 

@@ -115,7 +115,7 @@ test("#13145 a timeout degrades to the uncompressed body instead of stalling the
   }
 });
 
-test("#13145 a synchronous worker spawn fault falls back to in-process compression", async () => {
+test("#13145 a transient synchronous worker spawn fault falls back to in-process compression", async () => {
   const { applyCompressionAsync } =
     await import("../../open-sse/services/compression/strategySelector.ts");
   const {
@@ -154,9 +154,7 @@ test("#13145 a synchronous worker spawn fault falls back to in-process compressi
   let spawns = 0;
   await __setCompressionWorkerFactoryForTests(() => {
     spawns++;
-    const error = new Error("Cannot find module './compressionWorker.ts'");
-    (error as NodeJS.ErrnoException).code = "MODULE_NOT_FOUND";
-    throw error;
+    throw new Error("temporary resource exhaustion");
   });
   try {
     const result = await applyCompressionAsync(

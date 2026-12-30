@@ -3,7 +3,8 @@
  */
 
 import { getDbInstance } from "../db/core";
-import { upsertSemanticMemoryPoint, deleteSemanticMemoryPoint } from "./qdrant";
+import { upsertSemanticMemoryPoint, deleteSemanticMemoryPoint, getQdrantConfig, sameQdrantIndex, type QdrantConfig } from "./qdrant";
+import { withMemoryIndexLock } from "./indexOperations";
 import { Memory, MemoryType } from "./types";
 import { logger } from "../../../open-sse/utils/logger.ts";
 import { sanitizeErrorMessage } from "../../../open-sse/utils/error.ts";
@@ -119,64 +120,103 @@ function safeMarkNeedsReindex(id: string, needs: boolean): void {
   }
 }
 
-function scheduleVectorUpsert(id: string, content: string): void {
-  setImmediate(async () => {
-    try {
-      // The upsert is fire-and-forget and embeddings are slow (potion loads
-      // lazily). Health-check verification (and user deletes) can remove the
-      // memory before this callback runs — skip quietly instead of spamming
-      // "memory not found" warnings every sweep interval.
-      const db = getDbInstance();
-      const exists = db.prepare("SELECT rowid FROM memories WHERE id = ?").get(id);
-      if (!exists) {
-        log.debug("memory.vec.upsert.skipped_deleted", { id });
-        return;
-      }
+async function upsertLocalVector(id: string, content: string): Promise<void> {
+  try {
+    // The upsert is fire-and-forget and embeddings are slow (potion loads
+    // lazily). Health-check verification (and user deletes) can remove the
+    // memory before this callback runs — skip quietly instead of spamming
+    // "memory not found" warnings every sweep interval.
+    const db = getDbInstance();
+    const exists = db.prepare("SELECT rowid FROM memories WHERE id = ?").get(id);
+    if (!exists) {
+      log.debug("memory.vec.upsert.skipped_deleted", { id });
+      return;
+    }
 
-      const settings = await getMemorySettings();
-      const resolution = resolveEmbeddingSource(settings);
-      if (!resolution.source) return;
+    const settings = await getMemorySettings();
+    const resolution = resolveEmbeddingSource(settings);
+    if (!resolution.source) return;
 
-      // #13601: one retry before giving up — a single transient embed failure
-      // must not skip vectorization. The warn below keeps the cause visible.
-      const embeddingResult = await embedWithRetry(content, settings);
-      if (!("vector" in embeddingResult)) {
-        log.warn("memory.vec.embed.fail", {
-          id,
-          reason: embeddingResult.reason,
-          message: sanitizeErrorMessage(embeddingResult.message),
-        });
-        safeMarkNeedsReindex(id, true);
-        return;
-      }
-
-      const vec = getVectorStore();
-      if (!vec) {
-        safeMarkNeedsReindex(id, true);
-        return;
-      }
-
-      // The vector in hand is the lazy probe the resolution is waiting for: the
-      // registry has no width for a self-hosted endpoint, so without this
-      // ensureReady() never creates vec_memories and every upsert below fails
-      // into the catch, leaving the memory stored but never vectorized (#12154).
-      const ready = await vec.ensureReady(
-        withMeasuredDimensions(resolution, embeddingResult.vector.length)
-      );
-      if (!ready.ready) {
-        log.warn("memory.vec.ensure_ready.skipped", { id, reason: ready.reason });
-        safeMarkNeedsReindex(id, true);
-        return;
-      }
-      await vec.upsertVector(id, embeddingResult.vector);
-      safeMarkNeedsReindex(id, false);
-    } catch (err: unknown) {
-      log.warn("memory.vec.upsert.fail", {
+    // #13601: one retry before giving up — a single transient embed failure
+    // must not skip vectorization. The warn below keeps the cause visible.
+    const embeddingResult = await embedWithRetry(content, settings);
+    if (!("vector" in embeddingResult)) {
+      log.warn("memory.vec.embed.fail", {
         id,
-        error: sanitizeErrorMessage(err instanceof Error ? err.message : String(err)),
+        reason: embeddingResult.reason,
+        message: sanitizeErrorMessage(embeddingResult.message),
       });
       safeMarkNeedsReindex(id, true);
+      return;
     }
+
+    const vec = getVectorStore();
+    if (!vec) {
+      safeMarkNeedsReindex(id, true);
+      return;
+    }
+
+    // The vector in hand is the lazy probe the resolution is waiting for: the
+    // registry has no width for a self-hosted endpoint, so without this
+    // ensureReady() never creates vec_memories and every upsert below fails
+    // into the catch, leaving the memory stored but never vectorized (#12154).
+    const ready = await vec.ensureReady(
+      withMeasuredDimensions(resolution, embeddingResult.vector.length)
+    );
+    if (!ready.ready) {
+      log.warn("memory.vec.ensure_ready.skipped", { id, reason: ready.reason });
+      safeMarkNeedsReindex(id, true);
+      return;
+    }
+    await vec.upsertVector(id, embeddingResult.vector);
+    safeMarkNeedsReindex(id, false);
+  } catch (err: unknown) {
+    log.warn("memory.vec.upsert.fail", {
+      id,
+      error: sanitizeErrorMessage(err instanceof Error ? err.message : String(err)),
+    });
+    safeMarkNeedsReindex(id, true);
+  }
+}
+
+/** Read the authoritative row, not a possibly stale process-local cache. */
+export function readMemoryForIndex(id: string): Memory | null {
+  const row = getDbInstance().prepare("SELECT * FROM memories WHERE id = ?").get(id) as
+    MemoryRow | undefined;
+  return row ? rowToMemory(row) : null;
+}
+
+/** Caller owns the per-memory index lock. */
+export async function syncMemoryToQdrant(memory: Memory, cfg?: QdrantConfig): Promise<boolean> {
+  const config = cfg ?? await getQdrantConfig();
+  if (!config.enabled) return true;
+  if (!config.host) return false;
+  const result = await upsertSemanticMemoryPoint({
+    id: memory.id,
+    apiKeyId: memory.apiKeyId,
+    sessionId: memory.sessionId,
+    key: memory.key,
+    content: memory.content,
+    metadata: memory.metadata,
+    createdAt: memory.createdAt.toISOString(),
+    expiresAt: memory.expiresAt?.toISOString() ?? null,
+  }, config);
+  if (result.ok) return sameQdrantIndex(config, await getQdrantConfig());
+  log.warn("qdrant.upsert.fail", { id: memory.id, error: sanitizeErrorMessage(result.error ?? "unknown") });
+  return false;
+}
+
+function scheduleMemoryIndex(id: string): void {
+  // Register before yielding so deleteMemory cannot overtake a queued upsert.
+  void withMemoryIndexLock(id, async () => {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const memory = readMemoryForIndex(id);
+    if (!memory) return;
+    await upsertLocalVector(id, memory.content);
+    if (!(await syncMemoryToQdrant(memory))) safeMarkNeedsReindex(id, true);
+  }).catch((err: unknown) => {
+    log.warn("memory.index.fail", { id, error: sanitizeErrorMessage(err instanceof Error ? err.message : String(err)) });
+    safeMarkNeedsReindex(id, true);
   });
 }
 
@@ -184,7 +224,8 @@ function scheduleVectorUpsert(id: string, content: string): void {
  * Create a new memory entry (UPSERT: updates existing if same apiKeyId + key)
  */
 export async function createMemory(
-  memory: Omit<Memory, "id" | "createdAt" | "updatedAt" | "accessCount" | "lastAccessedAt">
+  memory: Omit<Memory, "id" | "createdAt" | "updatedAt" | "accessCount" | "lastAccessedAt">,
+  options: { index?: boolean } = {}
 ): Promise<Memory> {
   const db = getDbInstance();
   const now = new Date().toISOString();
@@ -238,26 +279,7 @@ export async function createMemory(
       key: memory.key,
     });
 
-    // Best-effort vector upsert (fire-and-forget — content changed so regenerate)
-    scheduleVectorUpsert(String(existing.id), memory.content);
-
-    // Best-effort re-sync to Qdrant after update
-    upsertSemanticMemoryPoint({
-      id: String(existing.id),
-      apiKeyId: memory.apiKeyId || "",
-      sessionId: memory.sessionId || "",
-      key: memory.key || "",
-      content: memory.content,
-      metadata: updatedMetadata || {},
-      createdAt: String(existing.created_at),
-      expiresAt: memory.expiresAt ? memory.expiresAt.toISOString() : null,
-    })
-      .then((r) => {
-        if (r.ok) log.debug?.("qdrant.upsert.ok", { id: existing.id, latencyMs: r.latencyMs });
-        else if (r.error && r.error !== "not_configured")
-          log.warn?.("qdrant.upsert.fail", { id: existing.id, error: r.error });
-      })
-      .catch((e) => log.warn?.("qdrant.upsert.error", { id: existing.id, error: String(e) }));
+    if (options.index !== false) scheduleMemoryIndex(String(existing.id));
 
     return updatedMemory;
   }
@@ -306,26 +328,7 @@ export async function createMemory(
 
   log.info("memory.stored", { apiKeyId: memory.apiKeyId, type: memory.type, id });
 
-  // Best-effort vector upsert (fire-and-forget)
-  scheduleVectorUpsert(id, memory.content);
-
-  // Best-effort sync to semantic memory store (Qdrant). Failures do not block the SQLite write.
-  upsertSemanticMemoryPoint({
-    id,
-    apiKeyId: memory.apiKeyId || "",
-    sessionId: memory.sessionId || "",
-    key: memory.key || "",
-    content: memory.content,
-    metadata: memory.metadata || {},
-    createdAt: now,
-    expiresAt: memory.expiresAt ? memory.expiresAt.toISOString() : null,
-  })
-    .then((r) => {
-      if (r.ok) log.debug?.("qdrant.upsert.ok", { id, latencyMs: r.latencyMs });
-      else if (r.error && r.error !== "not_configured")
-        log.warn?.("qdrant.upsert.fail", { id, error: r.error });
-    })
-    .catch((e) => log.warn?.("qdrant.upsert.error", { id, error: String(e) }));
+  if (options.index !== false) scheduleMemoryIndex(id);
 
   return createdMemory;
 }
@@ -424,9 +427,10 @@ export async function updateMemory(
   const contentChanged = updates.content !== undefined && updates.content !== currentRow?.content;
   const keyChanged = updates.key !== undefined && updates.key !== currentRow?.key;
 
-  if (contentChanged || keyChanged) {
-    const newContent = updates.content ?? currentRow?.content ?? "";
-    scheduleVectorUpsert(id, newContent);
+  // Qdrant also carries metadata/expiry in its payload, so those changes
+  // must be synchronized even when the text did not change.
+  if (contentChanged || keyChanged || updates.metadata !== undefined || updates.expiresAt !== undefined) {
+    scheduleMemoryIndex(id);
   }
 
   return true;
@@ -437,43 +441,51 @@ export async function updateMemory(
  * D15 (bug #3): MUST call both vec.deleteVector AND deleteSemanticMemoryPoint
  * before the SQLite DELETE to keep all stores in sync.
  */
-export async function deleteMemory(id: string): Promise<boolean> {
+export async function deleteMemory(id: string, options: { index?: boolean } = {}): Promise<boolean> {
   if (!id || typeof id !== "string") return false;
 
-  // 1. Delete from sqlite-vec (best-effort — does not fail if vec not loaded)
-  const vec = getVectorStore();
-  if (vec) {
-    await vec.deleteVector(id).catch((e: unknown) =>
-      log.warn("memory.vec.delete.fail", {
-        id,
-        error: sanitizeErrorMessage(e instanceof Error ? e.message : String(e)),
-      })
-    );
-  }
+  return withMemoryIndexLock(id, async () => {
+    // 1. Delete from sqlite-vec (best-effort — does not fail if vec not loaded)
+    const vec = options.index !== false ? getVectorStore() : null;
+    if (vec) {
+      await vec.deleteVector(id).catch((e: unknown) =>
+        log.warn("memory.vec.delete.fail", {
+          id,
+          error: sanitizeErrorMessage(e instanceof Error ? e.message : String(e)),
+        })
+      );
+    }
 
-  // 2. Delete from Qdrant (best-effort — already existed before plan 21)
-  await deleteSemanticMemoryPoint(id).catch((e: unknown) =>
-    log.warn("memory.qdrant.delete.fail", {
-      id,
-      error: sanitizeErrorMessage(e instanceof Error ? e.message : String(e)),
-    })
-  );
+    // 2. Delete from Qdrant (best-effort — already existed before plan 21)
+    if (options.index !== false) {
+      try {
+        const deleted = await deleteSemanticMemoryPoint(id);
+        if (!deleted.ok && deleted.error !== "not_configured") {
+          log.warn("memory.qdrant.delete.fail", { id, error: sanitizeErrorMessage(deleted.error ?? "unknown") });
+        }
+      } catch (err: unknown) {
+        log.warn("memory.qdrant.delete.fail", {
+          id, error: sanitizeErrorMessage(err instanceof Error ? err.message : String(err)),
+        });
+      }
+    }
 
-  // 3. Delete from SQLite
-  const db = getDbInstance();
-  const stmt = db.prepare("DELETE FROM memories WHERE id = ?");
-  const result = stmt.run(id);
+    // 3. Delete from SQLite
+    const db = getDbInstance();
+    const stmt = db.prepare("DELETE FROM memories WHERE id = ?");
+    const result = stmt.run(id);
 
-  if (result.changes === 0) {
-    return false;
-  }
+    if (result.changes === 0) {
+      return false;
+    }
 
-  // Invalidate cache for this memory
-  invalidateMemoryCache(id);
+    // Invalidate cache for this memory
+    invalidateMemoryCache(id);
 
-  log.info("memory.deleted", { id });
+    log.info("memory.deleted", { id });
 
-  return true;
+    return true;
+  });
 }
 
 /**

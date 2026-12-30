@@ -33,7 +33,10 @@ import { parseModel } from "../model.ts";
 import { getRemainingCooldownMs, isProviderInCooldown } from "../providerCooldownTracker.ts";
 import { orderAccountPreferences } from "./accountPreferences.ts";
 import { placeFamilyFirst } from "./familyPreference.ts";
-import { parseAutoConfig } from "./autoConfig.ts";
+import { restoreNativeRecoveryOrder } from "../decision/nativeRecoveryOrder.ts";
+import { getDecisionOnlyModels } from "../decision/modelPolicy.ts";
+import { isDecisionOnlyTarget } from "./decisionFamilyScope.ts";
+import { parseAutoConfig, usesNativeDecision } from "./autoConfig.ts";
 import {
   classifyTask,
   getConversationCacheKey,
@@ -114,6 +117,7 @@ import type {
 } from "./types.ts";
 import type { ComboFamilyBudget } from "./familyRecoveryBudget.ts";
 import { chargeComboCallBudget } from "./comboCallBudget.ts";
+import type { TaskRecoveryFeedback } from "./attemptLoopTypes.ts";
 import type { NativeTurnPin } from "./nativeCodexTurnPin.ts";
 
 export interface ResolveComboTargetPipelineDeps {
@@ -146,6 +150,8 @@ export interface ResolveComboTargetPipelineDeps {
 }
 
 export interface ResolvedComboTargetPipeline {
+  taskRecoveryFeedback?: TaskRecoveryFeedback;
+  decisionExecutionFeedback?: (winner: ResolvedComboTarget) => void;
   familyRecoveryBudget?: ComboFamilyBudget;
   /** Token owning this execution's candidate bucket (auto strategy); the caller releases it. */
   candidateToken?: number;
@@ -444,7 +450,13 @@ async function dispatchSmartPipeline(
   const { body, combo, strategy, config, settings, signal, log } = deps;
   if (!getStrategyTraits(strategy).smartPipeline) return null;
   // The smart pipeline dispatches model strings, not concrete accounts.
-  if (Object.keys(parseAutoConfig(combo, []).accountPreferences).length > 0) return null;
+  const auto = parseAutoConfig(combo, []);
+  if (Object.keys(auto.accountPreferences).length > 0) return null;
+  if (
+    usesNativeDecision(auto) ||
+    (auto.routingStrategy === "decision" && getDecisionOnlyModels(auto.decisionConfig).size)
+  )
+    return null;
   const autoParsed = parseAutoPrefix(combo.name);
   const autoVariant = autoParsed.valid ? autoParsed.variant : undefined;
   if (autoVariant !== "smart" && !config.pipeline_enabled) return null;
@@ -505,8 +517,14 @@ async function orderByStrategy(
   | {
       orderedTargets: ResolvedComboTarget[];
       autoUsedExplicitRouter: boolean;
+      decisionOwnsOrder?: boolean;
+      authoritativeDecisionModel?: string;
+      nativeModelOrder?: readonly string[];
+      semanticRanking?: boolean;
       primaryTierKeys?: ReadonlySet<string>;
       familyRecoveryBudget?: ComboFamilyBudget;
+      taskRecoveryFeedback?: TaskRecoveryFeedback;
+      decisionExecutionFeedback?: (winner: ResolvedComboTarget) => void;
       quotaShareRelease: (() => void) | null;
       stickyOverride?: ApplyStickinessResult;
       candidateToken?: number;
@@ -703,7 +721,8 @@ async function applyContinuityFilters(
   deps: ResolveComboTargetPipelineDeps,
   initialOrderedTargets: ResolvedComboTarget[],
   stickyOverride?: ApplyStickinessResult,
-  isReserveTarget?: CompatFilterOptions["isReserveTarget"]
+  isReserveTarget?: CompatFilterOptions["isReserveTarget"],
+  decisionOwnsOrder = false
 ): Promise<
   | {
       orderedTargets: ResolvedComboTarget[];
@@ -741,14 +760,17 @@ async function applyContinuityFilters(
   if (disableSessionStickiness) {
     clearStickyBindingsForCombo(combo.name);
   }
-  const sticky = await resolveContinuitySticky(
-    deps,
-    initialOrderedTargets,
-    disableSessionStickiness,
-    stickyOverride
-  );
+  // Semantic preference is opt-in; compatibility and context filters remain authoritative.
+  const sticky = decisionOwnsOrder
+    ? { targets: initialOrderedTargets, messageHash: null, stuck: false }
+    : await resolveContinuitySticky(
+        deps,
+        initialOrderedTargets,
+        disableSessionStickiness,
+        stickyOverride
+      );
   let orderedTargets = jevOwnsOrder ? initialOrderedTargets : sticky.targets;
-  if (!cacheStrategyAffinityApplied && !jevOwnsOrder) {
+  if (!cacheStrategyAffinityApplied && !jevOwnsOrder && !decisionOwnsOrder) {
     orderedTargets = orderTargetsByEvalScores(orderedTargets, config.evalRouting, log);
   }
   // #8488 / #8494: fail closed when hard capability filters empty the pool.
@@ -917,7 +939,8 @@ async function applyPromptCacheStage(
   deps: ResolveComboTargetPipelineDeps,
   orderedTargets: ResolvedComboTarget[],
   stickyStuck: boolean,
-  autoUsedExplicitRouter: boolean
+  autoUsedExplicitRouter: boolean,
+  nativeChoiceOwnsOrder = false
 ): Promise<ResolvedComboTarget[]> {
   const { strategy, body, combo, config, settings, log } = deps;
   const promptCacheAffinityEnabled = isPromptCacheAffinityEnabled(
@@ -949,7 +972,7 @@ async function applyPromptCacheStage(
     promptCacheAffinityTargets,
     body,
     promptCacheAffinityEnabled,
-    getStrategyTraits(strategy).promptCacheAffinityScope,
+    nativeChoiceOwnsOrder ? "model" : getStrategyTraits(strategy).promptCacheAffinityScope,
     resolveOccupancySessionKey(deps.relayOptions)
   );
   // Account expansion is meaningful even when affinity did not reorder targets
@@ -1109,7 +1132,8 @@ export async function resolveComboTargetPipeline(
     deps,
     ordering.orderedTargets,
     ordering.stickyOverride,
-    createZeroWeightReserveCheck(weightedResolution, getWeightedStepKeyForTarget)
+    createZeroWeightReserveCheck(weightedResolution, getWeightedStepKeyForTarget),
+    ordering.decisionOwnsOrder
   );
   if ("earlyResponse" in continuity) {
     // #11371: selection already reserved the winner's in-flight slot; a hard
@@ -1119,32 +1143,56 @@ export async function resolveComboTargetPipeline(
     releaseCandidateToken(ordering.candidateToken);
     return continuity;
   }
-  orderedTargets = applyTaskAwareOrdering(deps, continuity.orderedTargets, autoUsedExplicitRouter);
+  orderedTargets = ordering.semanticRanking
+    ? continuity.orderedTargets
+    : applyTaskAwareOrdering(deps, continuity.orderedTargets, autoUsedExplicitRouter);
   orderedTargets = await applyPromptCacheStage(
     deps,
     orderedTargets,
     continuity.sticky.stuck,
-    autoUsedExplicitRouter
+    autoUsedExplicitRouter,
+    !!ordering.nativeModelOrder
   );
 
   if (strategy === "auto") {
     orderedTargets = orderAccountPreferences(
       orderedTargets,
       parseAutoConfig(combo, orderedTargets).accountPreferences,
-      continuity.sticky.stuck
+      continuity.sticky.stuck || !!ordering.nativeModelOrder
     );
     const { primaryTierKeys } = ordering;
+    if (ordering.nativeModelOrder && primaryTierKeys) {
+      // Restore the semantic ranking only over still-eligible primary routes.
+      // A filtered winner cannot be resurrected; the next ranked survivor wins.
+      orderedTargets = restoreNativeRecoveryOrder(
+        orderedTargets,
+        primaryTierKeys,
+        ordering.nativeModelOrder,
+        (target) => parseModel(target.modelStr).model || target.modelStr
+      ).targets;
+    }
     const lookupConnectionId = deps.relayOptions?.lookupSessionAffinityConnectionId;
     orderedTargets = await preferSessionAccountTarget(
       orderedTargets,
       primaryTierKeys,
       lookupConnectionId
     );
-    orderedTargets = await placeFamilyFirst(combo, orderedTargets, {
-      body,
-      primaryTierKeys,
-      lookupConnectionId,
-    });
+    if (!ordering.decisionOwnsOrder) {
+      orderedTargets = await placeFamilyFirst(combo, orderedTargets, {
+        body,
+        primaryTierKeys,
+        lookupConnectionId,
+      });
+    }
+    if (
+      ordering.decisionOwnsOrder &&
+      ordering.orderedTargets[0]?.modelStr !== orderedTargets[0]?.modelStr
+    ) {
+      log.info(
+        "COMBO",
+        `Decision execution head changed: ${ordering.orderedTargets[0]?.modelStr ?? "none"} -> ${orderedTargets[0]?.modelStr ?? "none"}`
+      );
+    }
   }
 
   quotaShareRelease = transferInflightReservation(
@@ -1173,6 +1221,11 @@ export async function resolveComboTargetPipeline(
       )
     : new Map<string, PreScreenResult>();
 
+  const auto = strategy === "auto" ? parseAutoConfig(combo, []) : undefined;
+  const decisionOnly = getDecisionOnlyModels(
+    auto?.routingStrategy === "decision" ? auto.decisionConfig : undefined
+  );
+
   return {
     orderedTargets,
     stickyWeightedLimit,
@@ -1180,8 +1233,14 @@ export async function resolveComboTargetPipeline(
     sticky: continuity.sticky,
     preScreenMap,
     quotaShareRelease,
-    compatRejectedTargets,
+    compatRejectedTargets: decisionOnly.size
+      ? compatRejectedTargets.filter(
+          (target) => !isDecisionOnlyTarget(target.modelStr, decisionOnly)
+        )
+      : compatRejectedTargets,
     familyRecoveryBudget: ordering.familyRecoveryBudget,
+    taskRecoveryFeedback: ordering.taskRecoveryFeedback,
+    decisionExecutionFeedback: ordering.decisionExecutionFeedback,
     candidateToken: ordering.candidateToken,
     emptyPoolQuotaExhausted: quotaOnlyExclusionVerdict(expansionExclusions),
   };

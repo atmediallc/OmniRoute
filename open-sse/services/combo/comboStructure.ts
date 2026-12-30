@@ -536,7 +536,9 @@ export function hasEstimableContent(value: unknown): boolean {
 
 function estimateRequestInputTokens(body: Record<string, unknown>): number {
   const estimatePayload: Record<string, unknown> = {};
-  for (const key of ["messages", "input", "tools", "functions", "response_format"]) {
+  for (const key of [
+    "messages", "input", "system", "instructions", "developer", "tools", "functions", "response_format", "text",
+  ]) {
     if (hasEstimableContent(body[key])) estimatePayload[key] = body[key];
   }
   return Object.keys(estimatePayload).length > 0 ? estimateTokens(estimatePayload) : 0;
@@ -552,7 +554,8 @@ export function deriveRequestCompatibilityRequirements(
   const estimatedInputTokens = estimateRequestInputTokens(body);
   const requestedOutputTokens = Math.max(
     getPositiveTokenCount(body.max_tokens),
-    getPositiveTokenCount(body.max_completion_tokens)
+    getPositiveTokenCount(body.max_completion_tokens),
+    getPositiveTokenCount(body.max_output_tokens)
   );
   return {
     requiresTools: requestRequiresTools(body),
@@ -826,9 +829,10 @@ export function filterTargetsByRequestCompatibility(
   body: Record<string, unknown>,
   log: ComboLogger,
   label?: string,
-  options?: CompatFilterOptions
+  options?: CompatFilterOptions,
+  precomputed?: RequestCompatibilityRequirements
 ): ResolvedComboTarget[] {
-  return filterTargetsWithCompatibilityDetails(targets, body, log, label, options);
+  return filterTargetsWithCompatibilityDetails(targets, body, log, label, options, undefined, precomputed);
 }
 
 /** Keep the per-target reservation and any automatic fallback decision with the pool. */
@@ -855,13 +859,14 @@ function filterTargetsWithCompatibilityDetails(
   log: ComboLogger,
   label = "Context-aware fallback",
   options?: CompatFilterOptions,
-  details?: RequestCompatibilityDetails
+  details?: RequestCompatibilityDetails,
+  precomputed?: RequestCompatibilityRequirements
 ): ResolvedComboTarget[] {
   if (targets.length === 0) return targets;
   const outputLimitAdvisory = options?.outputLimitAdvisory === true;
   const isHardReason = (reason: string) =>
     HARD_COMPAT_REASONS.has(reason) && !(outputLimitAdvisory && reason === "output_tokens");
-  const requirements = deriveRequestCompatibilityRequirements(body);
+  const requirements = precomputed ?? deriveRequestCompatibilityRequirements(body);
   const needsFiltering =
     requirements.requiresTools ||
     hasMediaRequirements(requirements) ||

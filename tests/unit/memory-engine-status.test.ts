@@ -270,3 +270,16 @@ test("engineStatus(): rerank keeps the full model path after the provider prefix
     reason: "rerank enabled but provider not configured",
   });
 });
+
+
+test("engineStatus(): known embedding-only model is not an available reranker", async (t) => {
+  const { updateSettings } = await import("../../src/lib/db/settings.ts");
+  const { invalidateMemorySettingsCache } = await import("../../src/lib/memory/settings.ts");
+  const { engineStatus } = await import("../../src/lib/memory/retrieval.ts");
+  t.after(invalidateMemorySettingsCache);
+  await updateSettings({ memoryRerankEnabled: true, memoryRerankProviderModel: "gemini/gemini-embedding-2" });
+  invalidateMemorySettingsCache();
+  const status = await engineStatus();
+  assert.equal(status.rerank.available, false);
+  assert.match(status.rerank.reason, /not declared reranking/);
+});

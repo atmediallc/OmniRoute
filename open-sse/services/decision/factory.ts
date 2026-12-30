@@ -13,14 +13,18 @@ import type { Decider } from "./types.ts";
 /** Request-scoped seams the combo pipeline hands to the decision strategy. */
 export interface DecisionRuntime {
   signal?: AbortSignal | null;
+  /** Log-safe operator combo name, for the existing combo metrics view. */
+  comboName?: string;
   /** The combo's `handleSingleModel` (for the `combo-model` decider). */
   dispatch?: HandleSingleModel;
   allCombos?: ComboCollectionLike;
+  /** Authenticated conversation scope for task decisions; absent means no reuse. */
+  taskScope?: { apiKeyId: string; conversationId: string; comboId: string };
 }
 
 export interface DecisionRoutingContext extends DecisionRuntime {
   config?: DecisionConfigResolution;
-  /** The client request body; only the last user text and its wire shape are read. */
+  /** The client request body; only human instruction text and its wire shape are read. */
   body?: Record<string, unknown>;
   apiKeyAllowedConnections?: string[] | null;
 }

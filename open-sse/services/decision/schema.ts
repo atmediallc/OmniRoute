@@ -41,6 +41,35 @@ export const decisionRoutingConfigSchema = z
       .max(MAX_DECISION_TIMEOUT_MS)
       .optional(),
     minConfidence: z.coerce.number().min(0).max(1).optional(),
+    /** Limits unique model IDs sent to the decider, not accounts or execution fallbacks. */
+    maxCandidates: z.number().int().min(2).max(MAX_DECISION_MENU_ITEMS).optional(),
+    semanticFailover: z.boolean().optional(),
+    preserveDecisionOrder: z.boolean().optional(),
+    taskCacheMinutes: z.number().int().min(0).max(60).optional(),
+    contextAware: z.boolean().optional(),
+    /** Opt-in local phase-aware decisions and task-only complexity. */
+    phaseAware: z.boolean().optional(),
+    /** Legacy saved setting. All values use a single native Choice. */
+    decisionMethod: z.enum(["choice", "shadow", "multi"]).optional(),
+    includeModelCosts: z.boolean().optional(),
+    economyModel: z.string().trim().min(1).max(MAX_DECISION_DESCRIPTION_KEY_CHARS).optional(),
+    strategicModel: z.string().trim().min(1).max(MAX_DECISION_DESCRIPTION_KEY_CHARS).optional(),
+    /** Additional reusable specializations; economy/strategic retain their existing fields. */
+    modelRoles: z
+      .record(
+        z.string().trim().min(1).max(MAX_DECISION_DESCRIPTION_KEY_CHARS),
+        z.enum(["advanced", "large-scale", "specialist", "research"])
+      )
+      .refine((roles) => Object.keys(roles).length <= MAX_DECISION_MENU_ITEMS)
+      .optional(),
+    /** Both required for margin-based acceptance below minConfidence. */
+    confidenceFloor: z.number().min(0).max(1).optional(),
+    confidenceMargin: z.number().min(0.01).max(1).optional(),
+    /** Exact decision-menu model ids, never eligible for an ordinary fallback. */
+    decisionOnlyModels: z
+      .array(z.string().trim().min(1).max(MAX_DECISION_DESCRIPTION_KEY_CHARS))
+      .max(MAX_DECISION_MENU_ITEMS)
+      .optional(),
     // Keyed by model id or provider/model; capped like the decision menu.
     descriptions: z
       .record(

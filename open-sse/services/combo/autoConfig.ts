@@ -3,13 +3,23 @@ import {
   normalizeScoringWeights,
   type ScoringWeights,
 } from "../autoCombo/scoring.ts";
-import { getModePack } from "../autoCombo/modePacks.ts";
+import { resolveModePackWeights } from "../autoCombo/modePacks.ts";
 import { resolveNadirRoutingConfig } from "../autoCombo/nadirStrategy.ts";
 import { resolveDecisionRoutingConfig } from "../decision/schema.ts";
 import { isRecord } from "./comboData.ts";
 import { readAccountPreferences } from "./accountPreferences.ts";
 import { resolveAutoResetWindowConfig, resolveSlaRoutingPolicy } from "./quotaScoring.ts";
 import type { ComboLike, ResolvedComboTarget } from "./types.ts";
+import { isRegisteredFeatureFlagEnabled } from "../../utils/registeredFeatureFlag.ts";
+
+export function usesNativeDecision(auto: ReturnType<typeof parseAutoConfig> | null): boolean {
+  return (
+    auto?.routingStrategy === "decision" &&
+    auto.decisionConfig?.valid === true &&
+    auto.decisionConfig.config.decider === "systemone" &&
+    isRegisteredFeatureFlagEnabled("COMBO_DECISION_ROUTER_ENABLED")
+  );
+}
 
 /**
  * Resolve the auto-strategy routing configuration for a combo.
@@ -46,7 +56,7 @@ export function parseAutoConfig(combo: ComboLike, eligibleTargets: ResolvedCombo
   const configuredWeights =
     autoConfigSource.weights && typeof autoConfigSource.weights === "object"
       ? (autoConfigSource.weights as ScoringWeights)
-      : DEFAULT_WEIGHTS;
+      : undefined;
   const explorationRate = Number.isFinite(Number(autoConfigSource.explorationRate))
     ? Number(autoConfigSource.explorationRate)
     : 0.05;
@@ -62,7 +72,7 @@ export function parseAutoConfig(combo: ComboLike, eligibleTargets: ResolvedCombo
   const modePack =
     typeof autoConfigSource.modePack === "string" ? autoConfigSource.modePack : undefined;
   const weights = normalizeScoringWeights(
-    modePack ? getModePack(modePack) || configuredWeights : configuredWeights
+    resolveModePackWeights(modePack, configuredWeights) ?? DEFAULT_WEIGHTS
   );
   const resetWindowConfig = resolveAutoResetWindowConfig(autoConfigSource);
   const slaPolicy = resolveSlaRoutingPolicy(autoConfigSource);
