@@ -10,6 +10,7 @@ import { decisionDepth, runInDecisionScope } from "./scope.ts";
 import { getDecisionOnlyModels } from "./modelPolicy.ts";
 import { parseModel } from "../model.ts";
 import { readBoundedJson } from "./transport.ts";
+import { runAsProbe } from "@/shared/utils/probeOrigin";
 import { collectTaskEvidence, hasRecentTaskEvidence, parseTaskAssessment, taskIntelligenceHint, resolvedIntelligencePhase, TASK_PHASES, DIFFICULTIES, type IntelligencePhase } from "./taskIntelligenceEvidence.ts";
 
 export type TaskIntelligenceStatus = "disabled" | "local" | "classified" | "abstained" | "unavailable" | "timeout" | "cancelled" | "insufficient_evidence" | "invalid_config";
@@ -38,7 +39,7 @@ export async function enrichTaskIntelligence(
     const localResult = (status: TaskIntelligenceStatus) => result(status, local, localPhase);
     if (config.mode === "local" || (config.mode === "hybrid" && localPhase !== "unknown")) return localResult("local");
     // In hybrid mode, do not pay a model to guess from no useful evidence.
-    if (config.mode === "hybrid" && ((evidence.continuation && !hasRecentTaskEvidence(evidence)) ||
+    if (config.mode === "hybrid" && ((evidence.continuation && !hasRecentTaskEvidence(evidence) && evidence.reportedErrors === 0) ||
         (!evidence.continuation && evidence.goalPhase === "unknown" && config.includeGoalText !== true)))
       return localResult("insufficient_evidence");
 
@@ -93,11 +94,13 @@ export async function enrichTaskIntelligence(
           (target.allowedConnectionIds != null && !target.allowedConnectionIds.includes(target.connectionId)))
         return "unavailable" as const;
       const connectionId = target.connectionId;
-      const response = await runInDecisionScope(() => dispatch(body, target.modelStr, {
-        ...target, prompt: undefined, trafficType: "shadow", taskIntelligenceAuxiliary: true,
-        allowedConnectionIds: [connectionId], stickyPreferredConnectionId: undefined, stickyConnection: false,
-        ignoreCachedQuotaExhaustion: false, failoverBeforeRetry: true, modelAbortSignal: controller.signal,
-      }));
+      const response = await runInDecisionScope(() =>
+        runAsProbe(() => dispatch(body, target.modelStr, {
+          ...target, prompt: undefined, trafficType: "shadow", taskIntelligenceAuxiliary: true,
+          allowedConnectionIds: [connectionId], stickyPreferredConnectionId: undefined, stickyConnection: false,
+          ignoreCachedQuotaExhaustion: false, failoverBeforeRetry: true, modelAbortSignal: controller.signal,
+        }), { isolateFailures: true })
+      );
       if (!response.ok || controller.signal.aborted) {
         // Do not wait for a remote cancellation acknowledgement.
         void response.body?.cancel().catch(() => {});

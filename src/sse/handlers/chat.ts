@@ -2996,7 +2996,7 @@ async function handleSingleModelChat(
       // An in-pipeline account rotation rewrites refreshedCredentials, not credentials.
       const servedConnectionId = refreshedCredentials?.connectionId || credentials.connectionId;
       if (result.success) {
-        if (isCodexResponseCurrent(result.response, true)) {
+        if (!runtimeOptions.taskIntelligenceAuxiliary && isCodexResponseCurrent(result.response, true)) {
           settleLockoutsAfterSuccess(provider, servedConnectionId, model, request?.headers);
           // The account just served the model it previously rejected: drop the exact-model
           // rejection (in memory and persisted, so a restart does not re-materialize it) for
@@ -3015,6 +3015,7 @@ async function handleSingleModelChat(
         }
         // Acquired probes were settled inside execute(); other successes settle here or in combo.
         if (
+          !runtimeOptions.taskIntelligenceAuxiliary &&
           !wasProviderProbe &&
           classifyProviderBreakerResult(result, isCombo, forceLiveComboTest, provider) === "success"
         ) {
@@ -3503,7 +3504,12 @@ async function handleSingleModelChat(
         // A direct single-model request carries no cachedSettings; use the settings this
         // handler already resolved for the request (#23005 follow-up).
         const mlSettings = resolveModelLockoutSettings(cachedRuntimeSettings);
-        if (mlSettings.enabled && mlSettings.errorCodes.includes(result.status)) {
+        if (
+          mlSettings.enabled &&
+          mlSettings.errorCodes.includes(result.status) &&
+          !runtimeOptions.taskIntelligenceAuxiliary &&
+          !(await shouldIsolateProbeFailures())
+        ) {
           // Lock until tomorrow 00:00. Antigravity meters per exact model (#8630).
           const lockScope = provider === "antigravity" ? "exact" : undefined;
           const lockResult = recordModelLockoutFailure(

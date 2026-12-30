@@ -46,6 +46,7 @@ export const INTERNAL_CALL_LOG_REQUEST_TYPES = [
   "connection-test",
   "model-test",
   "combo-test",
+  "task-intelligence",
 ] as const;
 
 // Explicit negative predicate — never a `/v1/%` allowlist, so legitimate traffic on

@@ -115,7 +115,9 @@ export function decisionInstructions(
 /** Optional bounded hints; configured model IDs must be in the current menu. */
 export function phaseDecisionInstructions(
   config: DecisionRoutingConfig,
-  context: Parameters<typeof decisionInstructions>[1],
+  context: Parameters<typeof decisionInstructions>[1] & {
+    manifestHint?: Pick<NonNullable<RoutingContext["manifestHint"]>, "specificityLevel" | "recommendedMinTier"> | null;
+  },
   phase: TaskPhase | undefined,
   options: Record<string, string>,
   weights?: Partial<ScoringWeights>,
@@ -126,6 +128,13 @@ export function phaseDecisionInstructions(
   const native = config.decider === "systemone";
   const base = decisionInstructions(config.contextAware, context);
   const hints: string[] = [];
+  if (native && context.manifestHint) {
+    const { specificityLevel, recommendedMinTier } = context.manifestHint;
+    if (["trivial", "simple", "moderate", "complex", "expert"].includes(specificityLevel) &&
+        ["free", "cheap", "premium"].includes(recommendedMinTier)) {
+      hints.push(`Request-level complexity estimate: ${specificityLevel}; recommended tier: ${recommendedMinTier}. This is advisory, not a hard filter; for agent continuations reassess the immediate work because the estimate may reflect the original goal and available tools.`);
+    }
+  }
   if (config.phaseAware && native) {
     const hint = nativePhaseHint(phase, continuation, activity);
     if (hint) hints.push(hint);

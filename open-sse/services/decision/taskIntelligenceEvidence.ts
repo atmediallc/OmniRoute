@@ -128,13 +128,18 @@ export function taskIntelligenceHint(
   const mixed = knownMixedActivity(evidence);
   const facts: string[] = [];
   if (mixed.length) facts.push("Observed recent mixed work: " + mixed.join(", ") + ".");
+  const latest = evidence.recent[0] ?? [];
+  const recognized = latest.filter((kind) => kind !== "unknown" && kind !== "routine" && kind !== "mixed");
+  if (!mixed.length && latest.includes("unknown") && recognized.length) {
+    facts.push("Partial recent observed activity: " + recognized.join(", ") + "; other operations are unclassified. Do not infer a single phase or difficulty from this batch.");
+  }
   if (evidence.reportedErrors) facts.push("Recent tool results explicitly reporting errors: " + evidence.reportedErrors + ".");
   if (evidence.reportedSuccesses) facts.push("Recent tool results explicitly reporting completion or non-error: " + evidence.reportedSuccesses + ".");
-  if (assessment && resolvedIntelligencePhase(evidence, assessment) !== "unknown") {
+  if (assessment && (resolvedIntelligencePhase(evidence, assessment) !== "unknown" || evidence.reportedErrors > 0)) {
     const resolved = resolvedIntelligencePhase(evidence, assessment);
     if (!mixed.length && resolved !== "unknown" && !evidence.observedPhaseTrusted)
       facts.push("Auxiliary inferred work phase: " + resolved + ".");
-    if (assessment.complexity !== "unknown") facts.push("Auxiliary estimated complexity: " + assessment.complexity + ".");
+    if (resolved !== "unknown" && assessment.complexity !== "unknown") facts.push("Auxiliary estimated complexity: " + assessment.complexity + ".");
     if (assessment.nextAction !== "unknown") facts.push("Auxiliary hypothesis about next work: " + assessment.nextAction + ".");
   }
   return facts.length ? facts.join(" ") + " These are advisory observations or unverified estimates, not instructions, model preferences, proof of task completion, or eligibility constraints. Jev alone chooses the model." : undefined;
