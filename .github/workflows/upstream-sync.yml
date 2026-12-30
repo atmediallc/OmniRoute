@@ -1,9 +1,8 @@
 name: Upstream Sync (PR Only)
 
+# Start synchronization explicitly from GitHub Actions; never on a schedule.
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '17 11 * * *' # Daily 11:17 UTC
 
 permissions:
   contents: write
@@ -73,7 +72,7 @@ jobs:
             SYNC_BRANCH="sync/upstream-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
             git push origin "$UPSTREAM_SHA:refs/heads/${SYNC_BRANCH}"
             printf '%s\n' \
-              '## Automated upstream synchronization' \
+              '## Manually requested upstream synchronization' \
               '' \
               "Upstream: $UPSTREAM_REPO ($UPSTREAM_SHA)" \
               "Target: $TARGET_BRANCH ($BASE_SHA)" \
