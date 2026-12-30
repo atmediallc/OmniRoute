@@ -413,14 +413,15 @@ export async function resolveAutoStrategyOrder(
     }
   }
 
-  // Context-window pre-filter (#1808)
-  // Estimate input tokens once; exclude candidates whose known context limit is too small.
-  // Uses the same 4-chars-per-token heuristic as contextManager.ts::compressContext().
-  // Null/unknown limits are treated as "include" to avoid incorrectly dropping valid targets.
+  // Context-window pre-filter (#1808). The legacy strategy keeps its historic
+  // approximate exclusion. Native Choice uses the shared compatibility gate
+  // below (context estimates are advisory), plus concrete per-model hints.
+  // Do not discard a viable native candidate before alias resolution, output
+  // reservation, calibration or the actual execution gate have run.
   const estimatedInputTokens = nativeDecision
     ? mediaRequirements.estimatedInputTokens
     : estimateCandidateInputTokens(body.messages);
-  if (estimatedInputTokens > 0) {
+  if (!nativeDecision && estimatedInputTokens > 0) {
     const filteredByContext = eligibleTargets.filter((target) => {
       const limit = getModelContextLimitForModelString(target.modelStr);
       if (limit === null || limit === undefined) return true; // unknown — include to be safe
@@ -445,13 +446,8 @@ export async function resolveAutoStrategyOrder(
         `Auto strategy: all candidates filtered by approximate context-window policy (est. ${estimatedInputTokens} tokens), falling back to full pool`
       );
     }
-
-    eligibleTargets = await expandAutoComboCandidatePool(
-      eligibleTargets,
-      combo,
-      deps.apiKeyAllowedConnections ?? null
-    );
-  } else if (normalizeAutoConnectionScope(deps.apiKeyAllowedConnections)) {
+  }
+  if (estimatedInputTokens > 0 || normalizeAutoConnectionScope(deps.apiKeyAllowedConnections)) {
     eligibleTargets = await expandAutoComboCandidatePool(
       eligibleTargets,
       combo,
@@ -760,6 +756,12 @@ export async function resolveAutoStrategyOrder(
             lkgpEnabled: (settings as { lkgpEnabled?: unknown } | null | undefined)?.lkgpEnabled as
               boolean | undefined,
             estimatedInputTokens,
+            ...(nativeDecision && {
+              nativeContext: {
+                comboContextLength: combo.context_length,
+                requestedOutputTokens: mediaRequirements.requestedOutputTokens,
+              },
+            }),
             sla: slaPolicy,
             weights,
             explorationRate,

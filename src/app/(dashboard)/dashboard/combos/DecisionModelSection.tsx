@@ -683,12 +683,15 @@ function SimulationResult({
             className="flex flex-wrap justify-between gap-2"
           >
             <span className="font-mono break-all">{candidate.modelStr}</span>
-            <span className={candidate.excluded.length ? "text-warning" : "text-text-muted"}>
+            <span className={candidate.excluded.length || candidate.contextAdvisory === "may_require_compaction" ? "text-warning" : "text-text-muted"}>
               {candidate.excluded.length
                 ? candidate.excluded.join(", ")
                 : getI18nOrFallback(t, "decisionSimEligible", "Eligible (static)")}
               {candidate.contextLimit !== null
                 ? ` · ${candidate.contextLimit.toLocaleString()} context`
+                : ""}
+              {candidate.contextAdvisory === "may_require_compaction"
+                ? ` · ${getI18nOrFallback(t, "decisionSimContextAdvisory", "Estimated context overflow (advisory)")}`
                 : ""}
               {candidate.decisionOnly ? " · Decision only" : ""}
               {candidate.pricingSource === "unknown"

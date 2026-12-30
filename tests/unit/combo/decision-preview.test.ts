@@ -368,7 +368,7 @@ test("preview passes the override to the decider but retains the generated descr
         () =>
         async ({ state, options }) => {
           assert.equal(state, "hello");
-          assert.match(options["gpt-4o"], /^Detailed answers; estimated cost \$10 per 1M tokens/);
+          assert.match(options["gpt-4o"], /^Detailed answers; catalog \$10 per 1M uncached input tokens/);
           return {
             ok: true,
             choice: "gpt-4o",
@@ -417,4 +417,34 @@ test("native preview classifies a direct implementation goal before architecture
   );
   assert.equal(result.simulation?.taskPhase, "implementation");
   assert.match(instructions, /Current local task phase: implementation/);
+});
+
+test("native preview does not exclude a candidate on an approximate context estimate", async () => {
+  let options: Record<string, string> = {};
+  const result = await buildDecisionPreview(
+    {
+      models,
+      decision: { decider: "systemone", decisionOnlyModels: ["gpt-4o"] },
+      prompt: "Audit complex engineering",
+      scenario: { estimatedInputTokens: 120000, requiresTools: false },
+    },
+    {
+      getPricing: pricing,
+      isEnabled: () => true,
+      contextLimit: (model) => model.endsWith("gpt-4o") ? 100000 : 200000,
+      createDecider: () => async (request) => {
+        options = request.options;
+        return {
+          ok: true, choice: "gpt-4o", confidence: 0.4,
+          probabilities: { "gpt-4o": 0.51, "gpt-4o-mini": 0.49 }, latencyMs: 1,
+        };
+      },
+    }
+  );
+  assert.deepEqual(new Set(result.menu), new Set(["gpt-4o", "gpt-4o-mini"]));
+  const strategic = result.simulation?.candidates.find((c) => c.model === "gpt-4o");
+  assert.equal(strategic?.contextAdvisory, "may_require_compaction");
+  assert.ok(!strategic?.excluded.includes("context"));
+  assert.match(options["gpt-4o"], /may require context compaction/);
+  assert.equal(result.test?.choice, "gpt-4o");
 });

@@ -28,6 +28,7 @@ import { NadirStrategyImpl, type NadirRoutingConfig } from "./nadirStrategy.ts";
 import { DecisionStrategyImpl } from "./decisionStrategy.ts";
 import type { DecisionRoutingContext } from "../decision/factory.ts";
 import type { TaskPhase } from "../decision/taskPhase.ts";
+import type { NativeContextRequest } from "../decision/nativeContextEvidence.ts";
 import type { RoutingHint } from "../manifestAdapter.ts";
 
 export interface SlaRoutingPolicy {
@@ -42,6 +43,8 @@ export interface RoutingContext {
   requestHasTools?: boolean;
   requestHasVision?: boolean;
   estimatedInputTokens?: number;
+  /** Native-only advisory context projection; execution gates remain authoritative. */
+  nativeContext?: NativeContextRequest;
   lastKnownGoodProvider?: string;
   lkgpEnabled?: boolean;
   sla?: SlaRoutingPolicy;

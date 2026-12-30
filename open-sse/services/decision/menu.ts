@@ -8,6 +8,7 @@
 import type { ProviderCandidate } from "../autoCombo/scoring.ts";
 import { stripHarnessWrappers } from "../specificityRules.ts";
 import { MAX_DECISION_MENU_ITEMS } from "./types.ts";
+import { describeNativeCatalogRates } from "./nativePricingEvidence.ts";
 
 /** Menu cap shared by every decider (and by the `descriptions` schema). */
 export { MAX_DECISION_MENU_ITEMS } from "./types.ts";
@@ -225,9 +226,13 @@ export function buildDecisionMenu(
  */
 export function describeDecisionMenu(
   menu: string[],
-  candidates: Pick<ProviderCandidate, "provider" | "model" | "costPer1MTokens" | "pricingSource">[],
+  candidates: Pick<
+    ProviderCandidate,
+    "provider" | "model" | "costPer1MTokens" | "pricingSource" | "catalogPricing"
+  >[],
   descriptions: Record<string, string> | undefined,
-  includeModelCosts = false
+  includeModelCosts = false,
+  nativeCatalogRates = false
 ): Record<string, string> {
   const costs = new Map<string, number>();
   for (const item of candidates) {
@@ -250,6 +255,10 @@ export function describeDecisionMenu(
             return descriptions && Object.hasOwn(descriptions, key) ? descriptions[key] : undefined;
           })
           .find(Boolean);
+      if (includeModelCosts && nativeCatalogRates) {
+        const rates = describeNativeCatalogRates(candidates.filter((item) => item.model === id));
+        return [id, `${operator || `Model ${id}`}; ${rates}`];
+      }
       if (operator && !includeModelCosts) return [id, operator];
       const cost = costs.get(id);
       const description = operator || `Model ${id}`;
