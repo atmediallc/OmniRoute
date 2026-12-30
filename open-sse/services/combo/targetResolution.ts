@@ -33,7 +33,7 @@ import { parseModel } from "../model.ts";
 import { getRemainingCooldownMs, isProviderInCooldown } from "../providerCooldownTracker.ts";
 import { orderAccountPreferences } from "./accountPreferences.ts";
 import { placeFamilyFirst } from "./familyPreference.ts";
-import { prioritizeDecisionTarget } from "../decision/policy.ts";
+import { restoreNativeRecoveryOrder } from "../decision/nativeRecoveryOrder.ts";
 import { getDecisionOnlyModels } from "../decision/modelPolicy.ts";
 import { isDecisionOnlyTarget } from "./decisionFamilyScope.ts";
 import { parseAutoConfig, usesNativeDecision } from "./autoConfig.ts";
@@ -518,6 +518,7 @@ async function orderByStrategy(
       autoUsedExplicitRouter: boolean;
       decisionOwnsOrder?: boolean;
       authoritativeDecisionModel?: string;
+      nativeModelOrder?: readonly string[];
       semanticRanking?: boolean;
       primaryTierKeys?: ReadonlySet<string>;
       familyRecoveryBudget?: ComboFamilyBudget;
@@ -937,7 +938,8 @@ async function applyPromptCacheStage(
   deps: ResolveComboTargetPipelineDeps,
   orderedTargets: ResolvedComboTarget[],
   stickyStuck: boolean,
-  autoUsedExplicitRouter: boolean
+  autoUsedExplicitRouter: boolean,
+  nativeChoiceOwnsOrder = false
 ): Promise<ResolvedComboTarget[]> {
   const { strategy, body, combo, config, settings, log } = deps;
   const promptCacheAffinityEnabled = isPromptCacheAffinityEnabled(
@@ -969,7 +971,7 @@ async function applyPromptCacheStage(
     promptCacheAffinityTargets,
     body,
     promptCacheAffinityEnabled,
-    getStrategyTraits(strategy).promptCacheAffinityScope,
+    nativeChoiceOwnsOrder ? "model" : getStrategyTraits(strategy).promptCacheAffinityScope,
     resolveOccupancySessionKey(deps.relayOptions)
   );
   // Account expansion is meaningful even when affinity did not reorder targets
@@ -1147,26 +1149,26 @@ export async function resolveComboTargetPipeline(
     deps,
     orderedTargets,
     continuity.sticky.stuck,
-    autoUsedExplicitRouter
+    autoUsedExplicitRouter,
+    !!ordering.nativeModelOrder
   );
 
   if (strategy === "auto") {
     orderedTargets = orderAccountPreferences(
       orderedTargets,
       parseAutoConfig(combo, orderedTargets).accountPreferences,
-      continuity.sticky.stuck || !!ordering.authoritativeDecisionModel
+      continuity.sticky.stuck || !!ordering.nativeModelOrder
     );
     const { primaryTierKeys } = ordering;
-    if (ordering.authoritativeDecisionModel) {
-      const model = ordering.authoritativeDecisionModel;
-      // Only reorder surviving primary-tier targets; never restore a model or
-      // account removed by a hard eligibility/compatibility filter.
-      orderedTargets = prioritizeDecisionTarget(
+    if (ordering.nativeModelOrder && primaryTierKeys) {
+      // Restore the semantic ranking only over still-eligible primary routes.
+      // A filtered winner cannot be resurrected; the next ranked survivor wins.
+      orderedTargets = restoreNativeRecoveryOrder(
         orderedTargets,
-        (target) =>
-          !!primaryTierKeys?.has(target.executionKey) &&
-          (parseModel(target.modelStr).model || target.modelStr) === model
-      );
+        primaryTierKeys,
+        ordering.nativeModelOrder,
+        (target) => parseModel(target.modelStr).model || target.modelStr
+      ).targets;
     }
     const lookupConnectionId = deps.relayOptions?.lookupSessionAffinityConnectionId;
     orderedTargets = await preferSessionAccountTarget(

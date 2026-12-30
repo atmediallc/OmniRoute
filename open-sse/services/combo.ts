@@ -647,6 +647,7 @@ export async function buildAutoCandidates(
         circuitBreakerState,
         costPer1MTokens,
         pricingSource: tokenPricing ? ("catalog" as const) : ("unknown" as const),
+        ...(tokenPricing && { catalogPricing: tokenPricing }),
         p95LatencyMs,
         latencyAssumed,
         latencyStdDev,

@@ -33,6 +33,14 @@ import {
   describeDecisionMenu,
 } from "@omniroute/open-sse/services/decision/menu.ts";
 import { analyzeTaskPhase } from "@omniroute/open-sse/services/decision/taskPhase.ts";
+import { buildNativeSemanticRanking } from "@omniroute/open-sse/services/decision/choiceMath.ts";
+import {
+  collectNativeContextLimits,
+  contextFit,
+  positiveContextLimit,
+  withNativeContextEvidence,
+  type ContextFit,
+} from "@omniroute/open-sse/services/decision/nativeContextEvidence.ts";
 import { getDecisionOnlyModels } from "@omniroute/open-sse/services/decision/modelPolicy.ts";
 import {
   buildSemanticRanking,
@@ -76,6 +84,7 @@ export interface DecisionSimulation {
     modelStr: string;
     model: string;
     contextLimit: number | null;
+    contextAdvisory?: ContextFit;
     estimatedCost: number;
     excluded: Array<"tools" | "context" | "budget">;
     decisionOnly: boolean;
@@ -139,6 +148,7 @@ export async function buildDecisionPreview(
   const allCandidates = targets.map((target) => ({
     ...target,
     costPer1MTokens: costs.get(costKey(target.provider, target.model)) ?? Number.NaN,
+    catalogPricing: pricingProfiles.get(costKey(target.provider, target.model)),
     pricingSource: pricingProfiles.has(costKey(target.provider, target.model))
       ? ("catalog" as const)
       : ("unknown" as const),
@@ -156,11 +166,29 @@ export async function buildDecisionPreview(
   const phase = phaseSignal?.phase;
   const weights = normalizeScoringWeights(resolveModePackWeights(input.modePack, input.weights));
   const restricted = getDecisionOnlyModels(config ? { valid: true, config } : undefined);
+  // Native preview shares the live projection. It cannot certify translated
+  // payload fit, account capacity or a combo window not supplied in the scenario.
+  const native = config?.decider === "systemone";
+  const nativeLimits = native && scenario
+    ? await collectNativeContextLimits(
+        buildDecisionMenu(allCandidates, input.decision?.maxCandidates),
+        allCandidates,
+        {},
+        deps.contextLimit ? {
+          lookup: async ({ provider, model }) => ({
+            window: positiveContextLimit(deps.contextLimit?.(`${provider}/${model}`)),
+            input: null,
+          }),
+        } : {}
+      )
+    : new Map();
   const simulation: DecisionSimulation | undefined = scenario
     ? {
         candidates: allCandidates.map((candidate) => {
-          const contextLimit =
-            (deps.contextLimit ?? getModelContextLimitForModelString)(candidate.modelStr) ?? null;
+          const declared = nativeLimits.get(candidate.model);
+          const contextLimit = native
+            ? declared?.window ?? null
+            : (deps.contextLimit ?? getModelContextLimitForModelString)(candidate.modelStr) ?? null;
           // Match the runtime's budget estimate, including neutral imputation.
           // pricingSource separately marks unknown catalog prices for display.
           const estimatedCost = estimateCandidateCost(candidate, scenario.estimatedInputTokens);
@@ -171,7 +199,7 @@ export async function buildDecisionPreview(
             !(deps.supportsEmulatedTools ?? providerSupportsEmulatedToolCalling)(candidate.provider)
           )
             excluded.push("tools");
-          if (contextLimit !== null && contextLimit < scenario.estimatedInputTokens)
+          if (!native && contextLimit !== null && contextLimit < scenario.estimatedInputTokens)
             excluded.push("context");
           if (
             scenario.budgetCap !== undefined &&
@@ -182,6 +210,7 @@ export async function buildDecisionPreview(
             modelStr: candidate.modelStr,
             model: candidate.model,
             contextLimit,
+            ...(native && { contextAdvisory: contextFit(declared, scenario.estimatedInputTokens) }),
             estimatedCost,
             excluded,
             decisionOnly: restricted.has(candidate.model),
@@ -228,12 +257,16 @@ export async function buildDecisionPreview(
       config: { valid: true, config },
       apiKeyAllowedConnections: null,
     })(request);
-  const decisionOptions = describeDecisionMenu(
+  const descriptions = describeDecisionMenu(
     menu,
     candidates,
     config.descriptions,
-    config.includeModelCosts
+    config.includeModelCosts,
+    native
   );
+  const decisionOptions = native
+    ? withNativeContextEvidence(descriptions, nativeLimits, scenario?.estimatedInputTokens)
+    : descriptions;
   const instructions = phaseDecisionInstructions(
     config,
     {
@@ -277,7 +310,11 @@ export async function buildDecisionPreview(
       : undefined;
     const ranked = orderByStrategyRanking(
       candidates,
-      probabilities ? buildSemanticRanking(candidates, probabilities) : undefined
+      probabilities
+        ? native
+          ? buildNativeSemanticRanking(candidates, probabilities, selected)
+          : buildSemanticRanking(candidates, probabilities)
+        : undefined
     );
     // Preserve the accepted model as the head. Other protected IDs never enter the tail.
     simulation.fallbackOrder = [

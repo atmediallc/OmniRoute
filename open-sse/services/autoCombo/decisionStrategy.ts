@@ -40,6 +40,15 @@ import {
 } from "../decision/policy.ts";
 import { analyzeTaskPhase, type TaskPhaseSignal } from "../decision/taskPhase.ts";
 import { formatTaskActivityDiagnostics } from "../decision/taskActivity.ts";
+import {
+  collectNativeContextLimits,
+  contextFit,
+  withNativeContextEvidence,
+  type ContextLimitLookup,
+  type ContextLimits,
+} from "../decision/nativeContextEvidence.ts";
+import { buildNativeSemanticRanking, nativeChoiceDiagnostics } from "../decision/choiceMath.ts";
+import { selectNativeChoiceAccount } from "../decision/nativeAccountSelection.ts";
 import { decisionDepth } from "../decision/scope.ts";
 import { getDecisionOnlyModels, ordinaryDecisionCandidates } from "../decision/modelPolicy.ts";
 import { decisionFailure, type Decider, type DecisionChoiceSuccess } from "../decision/types.ts";
@@ -68,6 +77,8 @@ export interface DecisionStrategyOptions {
   isEnabled?: () => boolean;
   /** Decider seam (tests). */
   createDecider?: (config: DecisionRoutingConfig, context: DecisionRoutingContext) => Decider;
+  /** Optional catalog-resolution seam for deterministic tests. */
+  contextLimitLookup?: ContextLimitLookup;
 }
 
 type Prepared =
@@ -95,6 +106,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
   private readonly fallback: RouterStrategy;
   private readonly isEnabled: () => boolean;
   private readonly createDecider: NonNullable<DecisionStrategyOptions["createDecider"]>;
+  private readonly contextLimitLookup?: ContextLimitLookup;
   private readonly taskDecisions = lruMap<CachedTaskDecision>(MAX_TASK_DECISIONS);
   private readonly taskKeySecret = randomBytes(32);
   private readonly flights = new DecisionSingleFlight();
@@ -106,6 +118,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
     this.isEnabled =
       options.isEnabled ?? (() => isRegisteredFeatureFlagEnabled(DECISION_ROUTER_FLAG));
     this.createDecider = options.createDecider ?? createDeciderForConfig;
+    this.contextLimitLookup = options.contextLimitLookup;
   }
 
   select(pool: ProviderCandidate[], context: RoutingContext): RoutingDecision {
@@ -139,6 +152,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
     const reused = !!cached && cached.expiresAt > Date.now();
     let chosen: ChosenModel;
     let joined = false;
+    let nativeContextLimits: ReadonlyMap<string, ContextLimits> | undefined;
     if (reused && cached) {
       chosen = cached.chosen;
       recordDecisionMetric(metricName, { kind: "reused" });
@@ -164,12 +178,36 @@ export class DecisionStrategyImpl implements RouterStrategy {
           const previous = this.taskDecisions.get(taskKey);
           if (previous) this.taskDecisions.set(taskKey, { ...previous, expiresAt: 0 });
         }
+        // Context evidence is optional, bounded and computed inside the existing
+        // native decision flight. It never changes the menu or acceptance policy.
+        let requestOptions = options;
+        if (kind === "systemone" && context.nativeContext) {
+          const limits = await collectNativeContextLimits(
+            Object.keys(options),
+            candidates,
+            context.nativeContext,
+            {
+              signal,
+              lookup: this.contextLimitLookup,
+              timeoutMs: Math.floor(clampDecisionTimeout(config.timeoutMs) / 10),
+            }
+          );
+          if (signal?.aborted) return decisionFailure("refused");
+          nativeContextLimits = limits;
+          requestOptions = withNativeContextEvidence(
+            options,
+            limits,
+            context.estimatedInputTokens,
+            context.nativeContext.requestedOutputTokens
+          );
+        }
+        if (signal?.aborted) return decisionFailure("refused");
         const result = await this.createDecider(
           config,
           decision
         )({
           state: turn.state,
-          options,
+          options: requestOptions,
           instructions,
           signal,
         });
@@ -256,7 +294,9 @@ export class DecisionStrategyImpl implements RouterStrategy {
       : candidates.filter((item) => item.model === chosen.choice);
     if (!matching.length)
       return this.fallbackDecision(candidates, context, "out_of_menu", kind, undefined, phase);
-    const picked = this.fallback.select(matching, context);
+    const picked = kind === "systemone"
+      ? selectNativeChoiceAccount(matching, context, this.fallback)
+      : this.fallback.select(matching, context);
     recordDecisionMetric(metricName, {
       kind: "accepted",
       model: chosen.choice,
@@ -296,6 +336,21 @@ export class DecisionStrategyImpl implements RouterStrategy {
             return true;
           }
         : undefined;
+    // Keep the projection local and log only coverage and an advisory enum.
+    // Unknown metadata must remain visibly unknown, never a fit guarantee.
+    const contextDiagnostics = nativeContextLimits
+      ? `; contextEvidence=${nativeContextLimits.size}/${menuSize}; selectedContextFit=${contextFit(
+          nativeContextLimits.get(chosen.choice),
+          context.estimatedInputTokens,
+          context.nativeContext?.requestedOutputTokens
+        )}`
+      : "";
+    const nativeDiagnostics = kind === "systemone" && chosen.probabilities
+      ? nativeChoiceDiagnostics(chosen.choice, chosen.probabilities)
+      : undefined;
+    const mathDiagnostics = nativeDiagnostics
+      ? `; choiceMargin=${formatScore(nativeDiagnostics.margin)}; choiceEntropy=${formatScore(nativeDiagnostics.entropy)}`
+      : "";
     const activityDiagnostics = phase?.activity
       ? "; " + formatTaskActivityDiagnostics(phase.activity)
       : "";
@@ -313,13 +368,15 @@ export class DecisionStrategyImpl implements RouterStrategy {
       ...(kind === "systemone" && phase && { observedTaskPhase: phase.phase }),
       ranking:
         config.semanticFailover && chosen.probabilities
-          ? buildSemanticRanking(candidates, chosen.probabilities)
+          ? kind === "systemone"
+            ? buildNativeSemanticRanking(candidates, chosen.probabilities, chosen.choice)
+            : buildSemanticRanking(candidates, chosen.probabilities)
           : undefined,
       recordTaskRecovery,
       candidatesConsidered: candidates.length,
       reason: `decision(${kind}): selected ${chosen.choice} from ${menuSize}; confidence ${formatScore(
         chosen.confidence
-      )}${model}${reused ? "; task decision reused" : joined ? "; task decision coalesced" : ""}${recovering ? `; task recovery affinity ${picked.provider}/${picked.model}` : ""}${phase ? `; phase=${phase.phase}${phase.lastKnownPhase ? `; previousActivity=${phase.lastKnownPhase}` : ""}${activityDiagnostics}; probabilities=${JSON.stringify(chosen.probabilities ?? {})}` : ""} (${picked.reason})`,
+      )}${model}${reused ? "; task decision reused" : joined ? "; task decision coalesced" : ""}${recovering ? `; task recovery affinity ${picked.provider}/${picked.model}` : ""}${phase ? `; phase=${phase.phase}${phase.lastKnownPhase ? `; previousActivity=${phase.lastKnownPhase}` : ""}${activityDiagnostics}; probabilities=${JSON.stringify(chosen.probabilities ?? {})}` : ""}${contextDiagnostics}${mathDiagnostics} (${picked.reason})`,
     };
   }
 
@@ -370,7 +427,8 @@ export class DecisionStrategyImpl implements RouterStrategy {
       menu,
       candidates,
       config.descriptions,
-      config.includeModelCosts
+      config.includeModelCosts,
+      config.decider === "systemone"
     );
     return {
       config,

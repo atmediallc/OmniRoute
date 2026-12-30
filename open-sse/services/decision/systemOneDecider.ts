@@ -17,7 +17,7 @@ import {
   DECISION_FAILURE_COOLDOWN_MS,
   type DecisionCooldown,
 } from "./config.ts";
-import { validatedDecisionProbabilities } from "./policy.ts";
+import { validateNativeChoice } from "./choiceMath.ts";
 import { resolveDecisionApiKey } from "./credentials.ts";
 import {
   decisionFailure,
@@ -94,22 +94,8 @@ export function createSystemOneDecider(options: SystemOneDeciderOptions): Decide
     }
     if (request.signal?.aborted) return decisionFailure("refused");
     if (result.ok) {
-      const distribution = validatedDecisionProbabilities(
-        {
-          ok: true,
-          choice: result.choice,
-          confidence: result.confidence,
-          probabilities: result.probabilities,
-          latencyMs: 0,
-        },
-        request.options
-      );
-      if (!Object.hasOwn(request.options, result.choice)) return decisionFailure("out_of_menu");
-      if (
-        !distribution ||
-        distribution[result.choice] + 1e-6 < Math.max(...Object.values(distribution))
-      )
-        return decisionFailure("invalid_response");
+      const rejected = validateNativeChoice(result, request.options);
+      if (rejected) return decisionFailure(rejected);
       return {
         ok: true,
         choice: result.choice,

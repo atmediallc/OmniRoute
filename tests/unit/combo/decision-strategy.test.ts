@@ -406,7 +406,7 @@ test("operator descriptions reach the decider; the user text is the only request
       }
     )
   );
-  assert.match(spy.requests[0].options.cheap, /^Fast drafts; estimated cost/);
+  assert.match(spy.requests[0].options.cheap, /^Fast drafts; catalog input\/output rates incomplete/);
   assert.equal(spy.requests[0].state, "plan a trip");
   assert.doesNotMatch(JSON.stringify(spy.requests[0]), /SECRET/);
 });
@@ -1012,7 +1012,7 @@ test("native Jev reevaluates every continuation despite old cache and confidence
   assert.equal(requests.length, 3);
   assert.doesNotMatch(requests[1].instructions ?? "", /Most recent observed activity|Recent observed work phase|Current local task phase/);
   assert.equal(requests[1].instructions, requests[2].instructions);
-  assert.match(requests[0].options.cheap, /estimated cost/);
+  assert.match(requests[0].options.cheap, /catalog input\/output rates incomplete/);
   assert.doesNotMatch(JSON.stringify(requests), /SECRET/);
 });
 
@@ -1063,6 +1063,7 @@ test("six-model native menu conveys roles, descriptions and cost preferences wit
   const candidates = roles.map(([model], index) => ({
     ...pool[0], model, connectionId: `account-${index}`, costPer1MTokens: index + 1,
     pricingSource: "catalog" as const,
+    catalogPricing: { input: index + 1, output: index + 2 },
   }));
   const config = {
     decider: "systemone",
@@ -1097,7 +1098,7 @@ test("six-model native menu conveys roles, descriptions and cost preferences wit
     assert.deepEqual(Object.keys(spy.requests[0].options), roles.map(([id]) => id));
     for (const [index, [id, description]] of roles.entries()) {
       assert.ok(spy.requests[0].options[id].includes(description));
-      assert.ok(spy.requests[0].options[id].includes(`estimated cost $${index + 1} per 1M tokens`));
+      assert.ok(spy.requests[0].options[id].includes(`${index + 1} per 1M uncached input tokens`));
     }
     const hints = spy.requests[0].instructions ?? "";
     for (const id of roles.map(([model]) => model)) assert.ok(hints.includes(JSON.stringify(id)));
@@ -1210,4 +1211,67 @@ test("native classifier fault cannot veto a valid protected Jev Choice or change
   });
   assert.deepEqual(wire(spy.requests[0]), wire(spy.requests[1]));
   assert.match(second.reason, /unknownReason=analysis_failed/);
+});
+
+test("native Choice receives bounded context and separate price evidence without a local veto", async () => {
+  const spy = spyDecider(picked("capable", 0.39));
+  const lookupCalls: string[] = [];
+  const strategy = new DecisionStrategyImpl({
+    fallback: rules,
+    isEnabled: () => true,
+    createDecider: spy.createDecider,
+    contextLimitLookup: async ({ model }) => {
+      lookupCalls.push(model);
+      return model === "cheap"
+        ? { window: 1000000, input: 1000000 }
+        : { window: 500000, input: 480000 };
+    },
+  });
+  const distinct = pool.slice(0, 2).map((candidate) => ({
+    ...candidate,
+    pricingSource: "catalog" as const,
+    catalogPricing: candidate.model === "cheap" ? { input: 1, output: 2 } : { input: 3, output: 20 },
+  }));
+  const result = await strategy.selectAsync(distinct, {
+    ...context({ decider: "systemone", decisionOnlyModels: ["capable"] }),
+    estimatedInputTokens: 600000,
+    nativeContext: { requestedOutputTokens: 10000 },
+  });
+  assert.equal(spy.requests.length, 1);
+  assert.deepEqual(new Set(lookupCalls), new Set(["cheap", "capable"]));
+  assert.deepEqual(Object.keys(spy.requests[0].options), ["cheap", "capable"]);
+  assert.match(spy.requests[0].options.capable, /\$3 per 1M uncached input tokens/);
+  assert.match(spy.requests[0].options.capable, /\$20 per 1M output tokens/);
+  assert.match(spy.requests[0].options.capable, /may require context compaction/);
+  assert.match(result.reason, /contextEvidence=2\/2; selectedContextFit=may_require_compaction/);
+  assert.equal(result.acceptedDecisionModel, "capable");
+  assert.equal(result.model, "capable");
+  assert.equal(result.preserveDecisionOrder, true);
+});
+
+test("native tie and local account-scoring fault preserve the explicit Jev model", async () => {
+  const spy = spyDecider({
+    ok: true,
+    choice: "capable",
+    probabilities: { cheap: 0.5, capable: 0.5 },
+    confidence: 0,
+    latencyMs: 1,
+  });
+  const strategy = new DecisionStrategyImpl({
+    fallback: {
+      ...rules,
+      select: () => { throw new Error("PRIVATE_SCORING_FAILURE"); },
+    },
+    isEnabled: () => true,
+    createDecider: spy.createDecider,
+  });
+  const result = await strategy.selectAsync(pool, context({ decider: "systemone" }));
+  assert.equal(spy.requests.length, 1);
+  assert.equal(result.acceptedDecisionModel, "capable");
+  assert.equal(result.model, "capable");
+  assert.equal(result.connectionId, "b1");
+  assert.equal(result.preserveDecisionOrder, true);
+  assert.deepEqual(result.ranking?.map(({ model }) => model), ["capable", "capable", "cheap"]);
+  assert.match(result.reason, /choiceMargin=0; choiceEntropy=1/);
+  assert.doesNotMatch(result.reason, /fallback|PRIVATE_SCORING_FAILURE/);
 });

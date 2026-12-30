@@ -215,3 +215,51 @@ test("native classifier failure is a local unknown diagnostic and never throws",
   });
   assert.equal(native(badEnvelope).unknownReason, "analysis_failed");
 });
+
+test("native shell quoting, wrappers and discarded output no longer erase recognized activity", () => {
+  const cases = [
+    ["rg 'interface A<T> { x: string }' src | head -20", "research"],
+    ["rg 'a || true' src", "research"],
+    ["rg router 2>/dev/null || true", "research"],
+    ["/bin/bash -lc 'git diff --stat | head -20'", "review"],
+    ["git -C '/work tree' --no-pager diff", "review"],
+    ["node --test tests/unit/router.test.ts", "testing"],
+    ["git branch --show-current", "research"],
+    ["rg router src | jq -r .", "research"],
+  ] as const;
+  for (const [command, expected] of cases) {
+    const signal = native(body([call("Bash", { command })]));
+    assert.equal(signal.activePhase, expected, command);
+    assert.equal(signal.source, "observed");
+  }
+  // Legacy behavior remains unchanged.
+  assert.equal(analyzeTaskPhase(body([call("Bash", { command: "rg 'A<T>' src" })])).phase, "unknown");
+});
+
+test("native argv is not reinterpreted as a shell fragment", () => {
+  const signal = native({
+    input: [
+      { role: "user", content: "Inspect the repository" },
+      { type: "local_shell_call", action: { command: ["rg", "x; git push > result", "src"] } },
+      { type: "local_shell_call_output", output: "PRIVATE_OUTPUT" },
+    ],
+  });
+  assert.equal(signal.activePhase, "research");
+  assert.doesNotMatch(JSON.stringify(signal), /git push|PRIVATE_OUTPUT/);
+});
+
+test("native shell metadata is bounded separately from the command", () => {
+  const request = {
+    messages: [
+      { role: "user", content: "Inspect the repository" },
+      { role: "assistant", tool_calls: [{ function: {
+        name: "exec_command",
+        arguments: JSON.stringify({ cmd: "rg router src", description: "x".repeat(5000) }),
+      } }] },
+      { role: "tool", content: "PRIVATE_OUTPUT" },
+    ],
+  };
+  assert.equal(native(request).activePhase, "research");
+  assert.equal(analyzeTaskPhase(request).phase, "unknown");
+  assert.equal(native(body([call("Bash", { command: "rg " + "x".repeat(4096) })])).activePhase, "unknown");
+});
