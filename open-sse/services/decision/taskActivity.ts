@@ -24,7 +24,11 @@ export type ActivityReason =
   | "history_truncated"
   | "analysis_failed";
 
+/** Fixed command families, not command names/arguments supplied by a client. */
+export type ShellActivityFamily = "version_control" | "package_manager" | "script_runtime" | "container" | "test_runner" | "file_inspection" | "opaque";
+
 export interface ActivityObservation {
+  shellFamily?: ShellActivityFamily;
   kind: ActivityKind;
   reason?: ActivityReason;
 }

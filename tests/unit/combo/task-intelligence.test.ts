@@ -1,0 +1,71 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { enrichTaskIntelligence } from "../../../open-sse/services/decision/taskIntelligence.ts";
+import { decisionDepth } from "../../../open-sse/services/decision/scope.ts";
+import type { DecisionRoutingContext } from "../../../open-sse/services/decision/factory.ts";
+import type { TaskPhaseSignal } from "../../../open-sse/services/decision/taskPhase.ts";
+
+const target = { kind: "model" as const, stepId: "a", executionKey: "a", modelStr: "openai/cheap",
+  provider: "openai", providerId: null, connectionId: "account-a", weight: 1, label: null };
+const turn = { state: "PRIVATE_GOAL", source: "messages" as const, index: 0, continuation: true };
+const phase: TaskPhaseSignal = { phase: "unknown", boundary: 1, recentActivities: [["unknown"], ["testing"]] };
+const config = { mode: "hybrid" as const, model: target.modelStr, timeoutMs: 500 };
+const response = (value: unknown) => Response.json({ choices: [{ message: { content: JSON.stringify(value) } }] });
+const answer = { phase: "debugging", complexity: "high", nextAction: "testing", confidence: 0.95 };
+
+test("classifier receives only finite evidence by default and cannot return a model", async () => {
+  let calls = 0;
+  const decision: DecisionRoutingContext = {
+    body: { messages: [{ role: "user", content: "PRIVATE_GOAL" }, { role: "tool", content: "PRIVATE_OUTPUT" }] },
+    classifierTargets: [target], apiKeyAllowedConnections: ["account-a"],
+    dispatch: async (body, model, actual) => {
+      calls++;
+      assert.equal(decisionDepth(), 1);
+      assert.equal(model, target.modelStr);
+      assert.equal(actual && "kind" in actual && actual.taskIntelligenceAuxiliary, true);
+      assert.deepEqual(actual && "kind" in actual && actual.allowedConnectionIds, ["account-a"]);
+      assert.equal(body.stream, false);
+      assert.doesNotMatch(JSON.stringify(body), /PRIVATE_GOAL|PRIVATE_OUTPUT/);
+      return response(answer);
+    },
+  };
+  const result = await enrichTaskIntelligence(config, decision, turn, phase);
+  assert.equal(calls, 1);
+  assert.equal(result.status, "classified");
+  assert.equal(result.resolvedPhase, "debugging");
+  assert.match(result.hint!, /Jev alone chooses/);
+});
+
+test("local and known-mixed hybrid do not dispatch; denied accounts fail open to Jev", async () => {
+  const decision: DecisionRoutingContext = { classifierTargets: [target],
+    apiKeyAllowedConnections: ["different"], dispatch: async () => { assert.fail("unexpected dispatch"); } };
+  assert.equal((await enrichTaskIntelligence({ mode: "local" }, decision, turn, phase)).status, "local");
+  const mixed = await enrichTaskIntelligence(config, decision, turn, { ...phase, recentActivities: [["implementation", "testing"]] });
+  assert.equal(mixed.status, "local");
+  assert.equal(mixed.resolvedPhase, "mixed");
+  assert.equal((await enrichTaskIntelligence(config, decision, turn, phase)).status, "unavailable");
+});
+
+test("timeout and cancellation never wait for an uncooperative provider", async () => {
+  let signal: AbortSignal | null | undefined;
+  const decision: DecisionRoutingContext = { classifierTargets: [target],
+    dispatch: async (_body, _model, actual) => {
+      signal = actual?.modelAbortSignal;
+      return new Promise<Response>(() => {});
+    },
+  };
+  const result = await enrichTaskIntelligence(config, decision, turn, phase);
+  assert.equal(result.status, "timeout");
+  assert.equal(signal?.aborted, true);
+  const controller = new AbortController();
+  const pending = enrichTaskIntelligence(config, { ...decision, signal: controller.signal }, turn, phase);
+  controller.abort();
+  assert.equal((await pending).status, "cancelled");
+});
+
+test("invalid, unavailable and protected classifier responses remain non-authoritative", async () => {
+  const decision: DecisionRoutingContext = { classifierTargets: [target], dispatch: async () => response({ ...answer, model: "premium" }) };
+  assert.equal((await enrichTaskIntelligence(config, decision, turn, phase)).status, "abstained");
+  assert.equal((await enrichTaskIntelligence(config, { ...decision, dispatch: async () => { throw Error("PRIVATE"); } }, turn, phase)).status, "unavailable");
+  assert.equal((await enrichTaskIntelligence(config, { ...decision, config: { valid: true, config: { decider: "systemone", decisionOnlyModels: ["cheap"] } } }, turn, phase)).status, "unavailable");
+});

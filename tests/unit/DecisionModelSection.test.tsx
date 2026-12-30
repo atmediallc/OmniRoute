@@ -108,6 +108,19 @@ describe("DecisionModelSection", () => {
     expect(lastDecision(onConfig).maxCandidates).toBeUndefined();
   });
 
+  it("offers a simple native-only task intelligence section and saves an ordinary classifier", () => {
+    const onConfig = vi.fn();
+    render(<Harness initial={{ routerStrategy: "decision", decision: { decider: "systemone", economyModel: "cheap", decisionOnlyModels: ["capable"] } }} onConfig={onConfig} />);
+    expect(screen.getByText("Task Intelligence")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Analysis mode"), { target: { value: "hybrid" } });
+    const classifier = screen.getByLabelText("Analysis model") as HTMLSelectElement;
+    expect([...classifier.options].map((option) => option.value)).toEqual(["", "openai/cheap"]);
+    expect(lastDecision(onConfig).taskIntelligence).toMatchObject({ mode: "hybrid", model: "openai/cheap" });
+    expect(comboRuntimeConfigSchema.safeParse(onConfig.mock.calls.at(-1)?.[0]).success).toBe(true);
+    fireEvent.change(screen.getByLabelText("Decider"), { target: { value: "http" } });
+    expect(screen.queryByText("Task Intelligence")).toBeNull();
+  });
+
   it("offers the three deciders and no API-key field", () => {
     render(<Harness initial={{ routerStrategy: "decision" }} onConfig={() => {}} />);
     expect(screen.getByText("Decision router")).toBeTruthy();

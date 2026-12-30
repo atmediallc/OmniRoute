@@ -6,6 +6,8 @@
  * connection (`connectionId`) or the OMNIROUTE_DECISION_API_KEY environment variable.
  */
 
+import { taskIntelligenceConfigSchema, type TaskIntelligenceConfig } from "@omniroute/open-sse/services/decision/taskIntelligenceConfig.ts";
+
 export const DECISION_ROUTER_STRATEGY = "decision";
 export const DECISION_DECIDERS = ["systemone", "http", "combo-model"] as const;
 export const DECISION_WIRE_OPTIONS = ["systemone", "openai-chat"] as const;
@@ -31,6 +33,7 @@ export interface DecisionDraft {
   taskCacheMinutes?: number;
   contextAware?: boolean;
   phaseAware?: boolean;
+  taskIntelligence?: TaskIntelligenceConfig;
   decisionMethod?: "choice" | "shadow" | "multi";
   includeModelCosts?: boolean;
   economyModel?: string;
@@ -66,6 +69,7 @@ export function readDecisionDraft(config: unknown): DecisionDraft {
   const wire = DECISION_WIRE_OPTIONS.includes(raw.wire as DecisionWireOption)
     ? (raw.wire as DecisionWireOption)
     : undefined;
+  const intelligence = taskIntelligenceConfigSchema.safeParse(raw.taskIntelligence);
   const descriptions = isRecord(raw.descriptions)
     ? Object.fromEntries(
         Object.entries(raw.descriptions).filter(
@@ -88,6 +92,7 @@ export function readDecisionDraft(config: unknown): DecisionDraft {
     taskCacheMinutes: finite(raw.taskCacheMinutes),
     contextAware: typeof raw.contextAware === "boolean" ? raw.contextAware : undefined,
     phaseAware: typeof raw.phaseAware === "boolean" ? raw.phaseAware : undefined,
+    taskIntelligence: intelligence.success ? intelligence.data : undefined,
     decisionMethod: raw.decisionMethod === "choice" || raw.decisionMethod === "shadow" || raw.decisionMethod === "multi" ? raw.decisionMethod : undefined,
     includeModelCosts: typeof raw.includeModelCosts === "boolean" ? raw.includeModelCosts : undefined,
     economyModel: text(raw.economyModel),
@@ -121,6 +126,10 @@ export function patchDecisionDraft(
   };
   keepText("model");
   if (next.decider === "systemone" && next.decisionMethod) cleaned.decisionMethod = next.decisionMethod;
+  if (next.decider === "systemone" && next.taskIntelligence) {
+    const intelligence = taskIntelligenceConfigSchema.safeParse(next.taskIntelligence);
+    if (intelligence.success) cleaned.taskIntelligence = intelligence.data;
+  }
   keepText("economyModel");
   keepText("strategicModel");
   for (const key of ["confidenceFloor", "confidenceMargin"] as const) {

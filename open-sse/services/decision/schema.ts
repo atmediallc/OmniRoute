@@ -15,6 +15,7 @@ import {
   normalizeDecisionBaseUrl,
 } from "./config.ts";
 import { DECIDER_KINDS, DECISION_WIRES } from "./types.ts";
+import { taskIntelligenceConfigSchema } from "./taskIntelligenceConfig.ts";
 
 export const MAX_DECISION_DESCRIPTION_KEY_CHARS = 300;
 export const MAX_DECISION_DESCRIPTION_CHARS = 1_000;
@@ -49,6 +50,7 @@ export const decisionRoutingConfigSchema = z
     contextAware: z.boolean().optional(),
     /** Opt-in local phase-aware decisions and task-only complexity. */
     phaseAware: z.boolean().optional(),
+    taskIntelligence: taskIntelligenceConfigSchema.optional(),
     /** Legacy saved setting. All values use a single native Choice. */
     decisionMethod: z.enum(["choice", "shadow", "multi"]).optional(),
     includeModelCosts: z.boolean().optional(),

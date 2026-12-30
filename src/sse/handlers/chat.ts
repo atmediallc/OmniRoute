@@ -1469,9 +1469,12 @@ async function handleAdmittedChat(
             modelAbortSignal?: AbortSignal | null;
             fallbackAttempts?: number;
             comboFirstOutput?: SingleModelTarget["comboFirstOutput"];
+            taskIntelligenceAuxiliary?: boolean;
           }
       ) =>
-        handleSingleModelChat(
+        target?.taskIntelligenceAuxiliary && managedLease
+          ? Promise.resolve(errorResponse(HTTP_STATUS.BAD_REQUEST, "Task intelligence is unavailable within a managed lease"))
+          : handleSingleModelChat(
           b,
           m,
           clientRawRequest,
@@ -1480,8 +1483,8 @@ async function handleAdmittedChat(
           apiKeyInfo,
           telemetry,
           {
-            sessionId,
-            sessionAffinityKey,
+            sessionId: target?.taskIntelligenceAuxiliary ? "" : sessionId,
+            sessionAffinityKey: target?.taskIntelligenceAuxiliary ? undefined : sessionAffinityKey,
             forceLiveComboTest: isComboLiveTest,
             automatedProbe: isAutomatedProbe,
             ...resolvedPolicy.comboAuthorizationOptions(
@@ -1490,7 +1493,8 @@ async function handleAdmittedChat(
               isVirtualAutoCombo
             ),
             isVirtualAutoCombo,
-            comboNoLog: resolvedPolicy.readComboNoLogFlag(combo),
+            taskIntelligenceAuxiliary: target?.taskIntelligenceAuxiliary,
+            comboNoLog: target?.taskIntelligenceAuxiliary || resolvedPolicy.readComboNoLogFlag(combo),
             ...comboDispatchConnectionOptions(target),
             notePinnedSessionAdmissionBlocked:
               trafficTypeOf(target) === "shadow" ? undefined : notePinnedSessionAdmissionBlocked,
@@ -1502,19 +1506,19 @@ async function handleAdmittedChat(
             skipUpstreamRetry: target?.failoverBeforeRetry ?? false,
             ...comboTargetSelectionOptions(target),
             ignoreCachedQuotaExhaustion: target?.ignoreCachedQuotaExhaustion === true,
-            preselectedCredentials: takeComboPreselectedCredentials(m, target),
+            preselectedCredentials: target?.taskIntelligenceAuxiliary ? undefined : takeComboPreselectedCredentials(m, target),
             cachedSettings: settings,
             providerId: comboTargetCredentialProviderId(target),
             correlationId: reqId,
-            conversationId,
+            conversationId: target?.taskIntelligenceAuxiliary ? undefined : conversationId,
             modelPinned: (target as any)?.modelPinned ?? false,
             reasoningTransportFallback,
-            reasoningDecision,
-            reasoningIntent,
-            reasoningRequestTags: requestRoutingTags.tags,
-            managedLease,
-            videoBridgeLog,
-            requireNativeVision,
+            reasoningDecision: target?.taskIntelligenceAuxiliary ? undefined : reasoningDecision,
+            reasoningIntent: target?.taskIntelligenceAuxiliary ? undefined : reasoningIntent,
+            reasoningRequestTags: target?.taskIntelligenceAuxiliary ? [] : requestRoutingTags.tags,
+            managedLease: target?.taskIntelligenceAuxiliary ? undefined : managedLease,
+            videoBridgeLog: target?.taskIntelligenceAuxiliary ? undefined : videoBridgeLog,
+            requireNativeVision: target?.taskIntelligenceAuxiliary ? false : requireNativeVision,
             // #7360 follow-up: without this, a target dispatch abandoned by
             // targetTimeoutRunner.ts's per-target timeout (comboTargetTimeoutMs)
             // never learns it was abandoned — it only watches the ORIGINAL
@@ -1535,7 +1539,7 @@ async function handleAdmittedChat(
           true
         ).then(async (res: Response) => {
           // Auto-promote the winning combo model to position #1 (opt-in flag).
-          if (res?.ok)
+          if (res?.ok && !target?.taskIntelligenceAuxiliary)
             await promoteSuccessfulComboModel(
               combo,
               m,
@@ -1915,6 +1919,7 @@ async function handleSingleModelChat(
     comboFirstOutput?: SingleModelTarget["comboFirstOutput"];
     /** A shadow target's dispatch: the agent guard decides without recording request state. */
     trafficType?: "production" | "shadow";
+    taskIntelligenceAuxiliary?: boolean;
     /** Carries the trusted live combo test's agent guard exemption alone, without breaker bypass. */
     agentGuardTrustedLiveTest?: boolean;
   } = {},
@@ -1957,6 +1962,7 @@ async function handleSingleModelChat(
   // to combo flow. This handles the case where the auto-fuzzy match in
   // resolveModelOrError found a combo but the main handler's combo lookup missed it.
   if ("combo" in resolved && resolved.combo) {
+    if (runtimeOptions.taskIntelligenceAuxiliary) return errorResponse(HTTP_STATUS.BAD_REQUEST, "Task intelligence requires a direct provider model");
     const redirectCombo = resolved.combo;
     const redirectPolicy = getRedirectComboPolicy(request, apiKeyInfo, modelStr, resolved);
     if (redirectPolicy.rejection) return redirectPolicy.rejection;
@@ -2146,7 +2152,7 @@ async function handleSingleModelChat(
       : "";
   const hasForcedConnection = forcedConnectionId.length > 0;
   // Bounded cached-quota recovery: one upstream call, ordinary accounting, no in-request hop.
-  const singleUpstreamAttempt = runtimeOptions.ignoreCachedQuotaExhaustion === true;
+  const singleUpstreamAttempt = runtimeOptions.ignoreCachedQuotaExhaustion === true || runtimeOptions.taskIntelligenceAuxiliary === true;
   const noInRequestFallback = hasForcedConnection || singleUpstreamAttempt;
   const pinTarget = { ...runtimeOptions, connectionId: forcedConnectionId };
   const restrictions = await resolveScopedConnectionRestrictions(
@@ -2402,7 +2408,7 @@ async function handleSingleModelChat(
             ...comboAdmissionOption,
             ...(agy.on ? { reserveAntigravityLease: true, routingRequestId: agy.requestId } : {}),
             ...comboTargetSelectionAllowances(runtimeOptions),
-            ignoreCachedQuotaExhaustion: singleUpstreamAttempt,
+            ignoreCachedQuotaExhaustion: runtimeOptions.ignoreCachedQuotaExhaustion === true,
             ...(forceLiveComboTest
               ? { allowSuppressedConnections: true, bypassQuotaPolicy: true }
               : {}),
@@ -3397,7 +3403,7 @@ async function handleSingleModelChat(
 
       // Emergency fallback for budget exhaustion (402 / billing / quota keywords):
       // reroute to a free model (default provider/model: nvidia + nvidia/nemotron-3.5-super-vl-120b-a12b) exactly once.
-      if (mayUseEmergencyModel(request, comboName, runtimeOptions)) {
+      if (!runtimeOptions.taskIntelligenceAuxiliary && mayUseEmergencyModel(request, comboName, runtimeOptions)) {
         const fallbackDecision = await resolveEmergencyFallbackDecision(
           Number(result.status || 0),
           String(result.error || ""),

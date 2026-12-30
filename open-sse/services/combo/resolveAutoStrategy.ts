@@ -719,6 +719,20 @@ export async function resolveAutoStrategyOrder(
       : primaryCandidates,
     accountPreferences
   );
+  // Bound classifier work to an ordinary, admitted route; skip all budgeted
+  // requests because their cap does not yet account for an auxiliary leg.
+  const classifierModel = nativeDecision && decisionConfig?.valid &&
+    decisionConfig.config.taskIntelligence?.mode !== "local" &&
+    !(typeof budgetCap === "number" && budgetCap > 0) &&
+    !config.budgetCalls && !config.budgetWindowMs
+      ? decisionConfig.config.taskIntelligence?.model : undefined;
+  const classifierKeys = new Set(classifierModel ? selectionCandidates.filter((candidate) =>
+    candidate.modelStr === classifierModel && candidate.circuitBreakerState === "CLOSED" &&
+    candidate.quotaRemaining > 0 && !candidate.statusPenalty && !candidate.quotaUnreadable &&
+    !decisionOnly.has(candidate.model)).map((candidate) => candidate.executionKey) : []);
+  const classifierTargets = classifierKeys.size ? scoredTargets
+    .filter(({ target }) => classifierKeys.has(target.executionKey))
+    .map(({ target }) => target) : [];
   const heldCandidate = await findHeldCandidate(deps, eligibleTargets, selectionCandidates);
   // G2: Register candidates so chatCore can mark quotaSoftPenalty via setCandidateQuotaSoftPenalty.
   // The token names this execution's bucket: only this request can release it.
@@ -778,6 +792,7 @@ export async function resolveAutoStrategyOrder(
               {
                 ...deps.decisionRuntime,
                 comboName: combo.name,
+                classifierTargets,
                 taskScope:
                   relayOptions?.apiKeyId && relayOptions.conversationId
                     ? {

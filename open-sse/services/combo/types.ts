@@ -305,6 +305,8 @@ export type ResolvedComboTarget = {
   failoverBeforeRetry?: unknown;
   fallbackOnlyOnQuotaExhaustion?: boolean;
   trafficType?: "production" | "shadow";
+  /** Internal auxiliary task classification; never a production winner. */
+  taskIntelligenceAuxiliary?: boolean;
   /**
    * Fingerprint-based account pin resolved from a combo builder composite
    * connectionId (`${rowId}|fp|${fingerprint}`, see
