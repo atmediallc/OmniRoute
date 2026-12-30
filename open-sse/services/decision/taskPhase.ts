@@ -4,6 +4,7 @@
  * native System One receives bounded evidence and explicit uncertainty.
  */
 import { extractDecisionUserTurn } from "./menu.ts";
+import { nativeArgvCommand, splitNativeShellList } from "./nativeShell.ts";
 import {
   resolveTaskActivity,
   unavailableTaskActivity,
@@ -63,21 +64,18 @@ export function classifyTaskPhase(text: string): TaskPhase {
   return "unknown";
 }
 
-/** Split only simple, unambiguous shell lists. This is a classifier, never a shell. */
-function classifyShellActivities(command: string, native = false): TaskPhase[] {
+/** Historical shell splitter for legacy decision modes. */
+function splitLegacyShellList(command: string): string[] | null {
   if (command.length > 4096 || /[\x00\x60<>]/.test(command) || command.includes("$(")) {
-    return ["unknown"];
+    return null;
   }
-  // A terminal success guard is common in agent discovery. It is not
-  // evidence of another task; other disjunctions remain unknown.
-  if (native) command = command.replace(/\s*\|\|\s*(?:true|:)\s*$/, "");
   const segments: string[] = [];
   let quote = "";
   let start = 0;
   for (let i = 0; i < command.length; i++) {
     const ch = command[i];
     if (ch === "\\" && quote !== "'") {
-      if (i + 1 >= command.length || /[\r\n]/.test(command[i + 1])) return ["unknown"];
+      if (i + 1 >= command.length || /[\r\n]/.test(command[i + 1])) return null;
       i++;
       continue;
     }
@@ -89,27 +87,41 @@ function classifyShellActivities(command: string, native = false): TaskPhase[] {
       quote = ch;
       continue;
     }
-    if (ch === "#" || ch === "(" || ch === ")" || ch === "{" || ch === "}") return ["unknown"];
-    if (ch === "&" && command[i + 1] !== "&") return ["unknown"];
-    if (ch === "|" && command[i + 1] === "|") return ["unknown"];
+    if (ch === "#" || ch === "(" || ch === ")" || ch === "{" || ch === "}") return null;
+    if (ch === "&" && command[i + 1] !== "&") return null;
+    if (ch === "|" && command[i + 1] === "|") return null;
     if (ch === ";" || ch === "\n" || ch === "\r" || ch === "|" || ch === "&") {
       const segment = command.slice(start, i).trim();
-      if (!segment || segments.length >= 15) return ["unknown"];
+      if (!segment || segments.length >= 15) return null;
       segments.push(segment);
       if (ch === "&") i++;
       start = i + 1;
     }
   }
-  if (quote) return ["unknown"];
+  if (quote) return null;
   const tail = command.slice(start).trim();
-  if (!tail) return ["unknown"];
+  if (!tail) return null;
   segments.push(tail);
+  return segments;
+}
+
+/** Classify only bounded, recognized operation lists; never execute them. */
+function classifyShellActivities(command: string, native = false): TaskPhase[] {
+  const segments = native ? splitNativeShellList(command) : splitLegacyShellList(command);
+  if (!segments) return ["unknown"];
 
   const phases: TaskPhase[] = [];
-  for (const segment of segments) {
+  for (const rawSegment of segments) {
+    // Normalize only common literal Git options, not arbitrary -c/config or
+    // shell prefixes. The command lexer has already rejected substitutions.
+    const segment = native
+      ? rawSegment.replace(/^git\s+(?:(?:--no-pager|-C\s+(?:'[^']*'|"[^"]*"|[^\s'"]+))\s+)+/, "git ")
+      : rawSegment;
     // A working-directory change is setup, not evidence of implementation.
     if (/^cd\s+/.test(segment) && segments.length > 1 && phases.length === 0) continue;
     if (native && /^(?:bunx|npx(?:\s+(?:--yes|-y|--no-install))?|pnpm exec|yarn exec|npm exec(?: --)?)\s+(?:vitest|jest|tsc|eslint|playwright test)\b/.test(segment)) {
+      phases.push("testing");
+    } else if (native && /^(?:node\s+--test(?:\s|$)|bun\s+test(?:\s|$))/.test(segment)) {
       phases.push("testing");
     } else if (native && /^(?:npm|pnpm|bun|yarn)\s+(?:run\s+)?build(?::[a-zA-Z0-9_-]+)*(?:\s|$)/.test(segment)) {
       phases.push("testing");
@@ -119,6 +131,8 @@ function classifyShellActivities(command: string, native = false): TaskPhase[] {
       phases.push("research");
     } else if (/^(?:npm|pnpm|bun|yarn)\s+(?:run\s+)?(?:test|typecheck|lint)(?::[a-zA-Z0-9_-]+)*(?:\s|$)|^(?:pytest|vitest|tsc|cargo test|go test)\b/.test(segment)) {
       phases.push("testing");
+    } else if (native && /^(?:git\s+(?:branch\s+--show-current|remote\s+-v|ls-tree|rev-list|describe|cat-file)(?:\s|$)|jq(?:\s|$)|stat(?:\s|$)|realpath(?:\s|$)|readlink(?:\s|$))/.test(segment)) {
+      phases.push("research");
     } else if (/^git\s+status\b/.test(segment)) {
       phases.push("routine");
     } else if (/^git\s+(?:diff|show)\b/.test(segment)) {
@@ -148,12 +162,13 @@ function toolOperation(raw: unknown): string {
   return name.startsWith("mcp__") ? (name.split("__").pop() ?? "") : name;
 }
 
-function toolCommand(raw: unknown): string | undefined {
+function toolCommand(raw: unknown, native = false): string | undefined {
   const call = record(raw);
   const fn = record(call.function);
   let args = call.input ?? call.arguments ?? fn.arguments;
   if (typeof args === "string") {
-    if (args.length > 4096) return undefined;
+    // JSON escaping and metadata must not consume the native command's own 4 KiB bound.
+    if (args.length > (native ? 16384 : 4096)) return undefined;
     try {
       args = JSON.parse(args);
     } catch {
@@ -250,7 +265,7 @@ function observeShell(command: string | undefined): ActivityObservation[] {
 function observeTool(raw: unknown): ActivityObservation[] {
   const operation = toolOperation(raw).replace(/-/g, "_");
   if (/^(bash|shell|shell_command|exec_command|run_shell|run_shell_command|terminal|run_command)$/.test(operation))
-    return observeShell(toolCommand(raw));
+    return observeShell(toolCommand(raw, true));
   // Task bookkeeping is not evidence that the agent is planning its work.
   if (/^(todowrite|todo_write|taskcreate|taskupdate|tasklist|taskget|task_create|task_update|task_list|task_get|update_plan|updateplan)$/.test(operation))
     return [{ kind: "administrative" }];
@@ -277,11 +292,7 @@ function observeNativeShell(item: RecordValue): ActivityObservation[] {
   if (!Array.isArray(argv) || !argv.length || argv.length > 64 ||
       !argv.every((part) => typeof part === "string" && part.length <= 4096))
     return [unknownObservation("unsupported_payload")];
-  // Codex local_shell_call can wrap one shell command in an argv vector.
-  if (argv.length === 3 && /^(?:\/(?:usr\/)?bin\/)?(?:bash|sh|zsh)$/.test(argv[0]) &&
-      /^(?:-c|-lc)$/.test(argv[1])) return observeShell(argv[2]);
-  const length = argv.reduce((sum, part) => sum + part.length + 1, 0);
-  return length <= 4096 ? observeShell(argv.join(" ")) : [unknownObservation("unsupported_shell_command")];
+  return observeShell(nativeArgvCommand(argv));
 }
 
 function observeMessage(value: unknown): ActivityObservation[] {

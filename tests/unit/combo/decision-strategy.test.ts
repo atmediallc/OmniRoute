@@ -1243,6 +1243,7 @@ test("native Choice receives bounded context and separate price evidence without
   assert.match(spy.requests[0].options.capable, /\$3 per 1M uncached input tokens/);
   assert.match(spy.requests[0].options.capable, /\$20 per 1M output tokens/);
   assert.match(spy.requests[0].options.capable, /may require context compaction/);
+  assert.match(result.reason, /contextEvidence=2\/2; selectedContextFit=may_require_compaction/);
   assert.equal(result.acceptedDecisionModel, "capable");
   assert.equal(result.model, "capable");
   assert.equal(result.preserveDecisionOrder, true);

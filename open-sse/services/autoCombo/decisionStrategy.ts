@@ -42,8 +42,10 @@ import { analyzeTaskPhase, type TaskPhaseSignal } from "../decision/taskPhase.ts
 import { formatTaskActivityDiagnostics } from "../decision/taskActivity.ts";
 import {
   collectNativeContextLimits,
+  contextFit,
   withNativeContextEvidence,
   type ContextLimitLookup,
+  type ContextLimits,
 } from "../decision/nativeContextEvidence.ts";
 import { decisionDepth } from "../decision/scope.ts";
 import { getDecisionOnlyModels, ordinaryDecisionCandidates } from "../decision/modelPolicy.ts";
@@ -148,6 +150,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
     const reused = !!cached && cached.expiresAt > Date.now();
     let chosen: ChosenModel;
     let joined = false;
+    let nativeContextLimits: ReadonlyMap<string, ContextLimits> | undefined;
     if (reused && cached) {
       chosen = cached.chosen;
       recordDecisionMetric(metricName, { kind: "reused" });
@@ -175,18 +178,27 @@ export class DecisionStrategyImpl implements RouterStrategy {
         }
         // Context evidence is optional, bounded and computed inside the existing
         // native decision flight. It never changes the menu or acceptance policy.
-        const requestOptions = kind === "systemone" && context.nativeContext
-          ? withNativeContextEvidence(
-              options,
-              await collectNativeContextLimits(Object.keys(options), candidates, context.nativeContext, {
-                signal,
-                lookup: this.contextLimitLookup,
-                timeoutMs: Math.floor(clampDecisionTimeout(config.timeoutMs) / 10),
-              }),
-              context.estimatedInputTokens,
-              context.nativeContext.requestedOutputTokens
-            )
-          : options;
+        let requestOptions = options;
+        if (kind === "systemone" && context.nativeContext) {
+          const limits = await collectNativeContextLimits(
+            Object.keys(options),
+            candidates,
+            context.nativeContext,
+            {
+              signal,
+              lookup: this.contextLimitLookup,
+              timeoutMs: Math.floor(clampDecisionTimeout(config.timeoutMs) / 10),
+            }
+          );
+          if (signal?.aborted) return decisionFailure("refused");
+          nativeContextLimits = limits;
+          requestOptions = withNativeContextEvidence(
+            options,
+            limits,
+            context.estimatedInputTokens,
+            context.nativeContext.requestedOutputTokens
+          );
+        }
         if (signal?.aborted) return decisionFailure("refused");
         const result = await this.createDecider(
           config,
@@ -320,6 +332,15 @@ export class DecisionStrategyImpl implements RouterStrategy {
             return true;
           }
         : undefined;
+    // Keep the projection local and log only coverage and an advisory enum.
+    // Unknown metadata must remain visibly unknown, never a fit guarantee.
+    const contextDiagnostics = nativeContextLimits
+      ? `; contextEvidence=${nativeContextLimits.size}/${menuSize}; selectedContextFit=${contextFit(
+          nativeContextLimits.get(chosen.choice),
+          context.estimatedInputTokens,
+          context.nativeContext?.requestedOutputTokens
+        )}`
+      : "";
     const activityDiagnostics = phase?.activity
       ? "; " + formatTaskActivityDiagnostics(phase.activity)
       : "";
@@ -343,7 +364,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
       candidatesConsidered: candidates.length,
       reason: `decision(${kind}): selected ${chosen.choice} from ${menuSize}; confidence ${formatScore(
         chosen.confidence
-      )}${model}${reused ? "; task decision reused" : joined ? "; task decision coalesced" : ""}${recovering ? `; task recovery affinity ${picked.provider}/${picked.model}` : ""}${phase ? `; phase=${phase.phase}${phase.lastKnownPhase ? `; previousActivity=${phase.lastKnownPhase}` : ""}${activityDiagnostics}; probabilities=${JSON.stringify(chosen.probabilities ?? {})}` : ""} (${picked.reason})`,
+      )}${model}${reused ? "; task decision reused" : joined ? "; task decision coalesced" : ""}${recovering ? `; task recovery affinity ${picked.provider}/${picked.model}` : ""}${phase ? `; phase=${phase.phase}${phase.lastKnownPhase ? `; previousActivity=${phase.lastKnownPhase}` : ""}${activityDiagnostics}; probabilities=${JSON.stringify(chosen.probabilities ?? {})}` : ""}${contextDiagnostics} (${picked.reason})`,
     };
   }
 
