@@ -268,3 +268,13 @@ test("native classifier recognizes bounded argv and container inspection without
     assert.doesNotMatch(JSON.stringify(result), /PRIVATE_/);
   }
 });
+
+
+test("native decisions receive the bounded complexity recommendation without enforcing a tier", () => {
+  const context = { manifestHint: { specificityLevel: "expert", recommendedMinTier: "premium" } } as const;
+  const config = { decider: "systemone", phaseAware: true } as const;
+  const hint = phaseDecisionInstructions(config, context, "unknown", { cheap: "routine", strong: "complex" }, undefined, true);
+  assert.match(hint!, /Request-level complexity estimate: expert; recommended tier: premium/);
+  assert.match(hint!, /advisory, not a hard filter/);
+  assert.doesNotMatch(phaseDecisionInstructions({ decider: "http" }, context, undefined, {}) ?? "", /Request-level complexity estimate/);
+});

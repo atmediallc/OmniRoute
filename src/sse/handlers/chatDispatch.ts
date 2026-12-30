@@ -10,6 +10,7 @@
  */
 
 import { executeChatWithBreaker } from "./chatHelpers";
+import { INTERNAL_REQUEST_TYPE_TASK_INTELLIGENCE, runWithCallLogRequestType } from "@/lib/usage/callLogRequestTypeContext";
 import { resolveDispatchClientRawRequest } from "./chat/clientRawRequest.ts";
 import { failoverOnlyConnectionIdsForRequest } from "./chat/failoverOnlyResponse.ts";
 import type { ComboFirstOutputHook } from "@omniroute/open-sse/services/combo/nonStreamFirstOutput.ts";
@@ -107,7 +108,7 @@ export async function dispatchChatWithAffinityEviction(
 
   let dispatched: Awaited<ReturnType<typeof executeChatWithBreaker>>;
   try {
-    dispatched = await executeChatWithBreaker({
+    const execute = () => executeChatWithBreaker({
       ...args,
       taskIntelligenceAuxiliary: runtimeOptions.taskIntelligenceAuxiliary === true,
       usedConnectionIds: failoverOnlyConnectionIdsForRequest(
@@ -119,6 +120,9 @@ export async function dispatchChatWithAffinityEviction(
         runtimeOptions.comboFirstOutput
       ),
     });
+    dispatched = await (runtimeOptions.taskIntelligenceAuxiliary
+      ? runWithCallLogRequestType(INTERNAL_REQUEST_TYPE_TASK_INTELLIGENCE, execute)
+      : execute());
   } catch (dispatchErr) {
     stopStallWatch();
     const evicted = evict();
