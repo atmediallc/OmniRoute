@@ -40,11 +40,17 @@ function parsePricing(pricing: Awaited<ReturnType<PricingLookup>>): TokenPricing
   if (input === undefined) return undefined;
   return { input, output: rate(pricing?.output) };
 }
-function blend(pricing: TokenPricing): number {
+function blendParsedPricing(pricing: TokenPricing): number {
   return pricing.output === undefined
     ? pricing.input
     : pricing.input * (1 - OUTPUT_TOKEN_RATIO) + pricing.output * OUTPUT_TOKEN_RATIO;
 }
+/** Public blended price for upstream opt-in cost sorting; invalid input remains unknown. */
+export function blend(pricing: Awaited<ReturnType<PricingLookup>>): number | null {
+  const parsed = parsePricing(pricing);
+  return parsed ? blendParsedPricing(parsed) : null;
+}
+
 async function lookupCandidatePricing(
   provider: string,
   model: string,
@@ -65,7 +71,7 @@ export async function lookupBlendedCandidateCost(
   getPricing: PricingLookup
 ): Promise<number | null> {
   const pricing = await lookupCandidatePricing(provider, model, getPricing);
-  return pricing ? blend(pricing) : null;
+  return pricing ? blendParsedPricing(pricing) : null;
 }
 
 function median(values: number[]): number {
@@ -86,7 +92,7 @@ export async function resolvePoolCosts(
     [...unique.entries()].map(async ([key, item]) => {
       const pricing = await lookupCandidatePricing(item.provider, item.model, getPricing);
       if (pricing) profiles?.set(key, pricing);
-      return [key, pricing ? blend(pricing) : null] as const;
+      return [key, pricing ? blendParsedPricing(pricing) : null] as const;
     })
   );
   const priced = entries.filter((e): e is readonly [string, number] => e[1] !== null);
