@@ -91,7 +91,7 @@ export default function TaskIntelligenceFields({ t, draft, update, inventoryProv
             <Select native label={getI18nOrFallback(t, "taskIntelligenceTimeout", "Analysis timeout")}
               value={String(current.timeoutMs ?? TASK_INTELLIGENCE_DEFAULTS.timeoutMs)}
               onChange={(event) => patch({ timeoutMs: Number(event.target.value) })}
-              options={[500, 1000, 1500, 2000].map((ms) => ({ value: String(ms), label: ms + " ms" }))} />
+              options={[500, 1000, 1500, 2000, 3000, 5000].map((ms) => ({ value: String(ms), label: ms + " ms" }))} />
           </div>
           <div className="mt-2">
             <Checkbox label={getI18nOrFallback(t, "taskIntelligenceShareGoal", "Share latest human instruction with analysis model")}

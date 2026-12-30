@@ -56,6 +56,7 @@ export function upstreamRetryOptions(
 /** Runtime fields this seam consults; the rest of runtimeOptions is ignored. */
 type DispatchRuntimeOptions = {
   sessionAffinityKey?: string | null;
+  taskIntelligenceAuxiliary?: boolean;
   modelAbortSignal?: AbortSignal | null;
   /** The per-target timer's first-output hook (nonStreamFirstOutput.ts). */
   comboFirstOutput?: ComboFirstOutputHook | null;
@@ -108,6 +109,7 @@ export async function dispatchChatWithAffinityEviction(
   try {
     dispatched = await executeChatWithBreaker({
       ...args,
+      taskIntelligenceAuxiliary: runtimeOptions.taskIntelligenceAuxiliary === true,
       usedConnectionIds: failoverOnlyConnectionIdsForRequest(
         runtimeOptions.revokedCredentialFailoverGuard
       ),

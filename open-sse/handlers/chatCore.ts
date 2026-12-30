@@ -692,6 +692,7 @@ async function handleChatCoreInner({
   isVirtualAutoCombo = false,
   // The serving combo's Logging opt-out, read by the caller off the combo it routed with.
   comboNoLog = false,
+  taskIntelligenceAuxiliary = false,
   routingComboId = null,
   sessionAffinityKey = null,
   comboStepId = null,
@@ -1673,6 +1674,7 @@ async function handleChatCoreInner({
   // Code's classifier turns are excluded (a null owner disables both branches in
   // injectMemoryAndSkills plus extraction). See PRD-2026-06-19-no-memory-header.
   const memoryOwnerId = resolveRequestMemoryOwnerId({
+    taskIntelligenceAuxiliary,
     apiKeyInfo: apiKeyInfo as Record<string, unknown> | null,
     headers: clientRawRequest?.headers ?? null,
     sourceFormat,
