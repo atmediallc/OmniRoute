@@ -1275,3 +1275,35 @@ test("native tie and local account-scoring fault preserve the explicit Jev model
   assert.match(result.reason, /choiceMargin=0; choiceEntropy=1/);
   assert.doesNotMatch(result.reason, /fallback|PRIVATE_SCORING_FAILURE/);
 });
+
+test("task intelligence enriches Jev without selecting or rejecting its winner", async () => {
+  const config = { decider: "systemone", taskIntelligence: { mode: "semantic", model: "p/cheap" } };
+  const input = context(config, { messages: [{ role: "user", content: "Review the architecture" }] });
+  const target = { kind: "model" as const, stepId: "a", executionKey: "a", modelStr: "p/cheap", provider: "p", providerId: null, connectionId: "a1", weight: 1, label: null };
+  let calls = 0;
+  const spy = spyDecider(picked("capable", 0.2));
+  const strategy = new DecisionStrategyImpl({ fallback: rules, isEnabled: () => true, createDecider: spy.createDecider });
+  const result = await strategy.selectAsync(pool, {
+    ...input,
+    decision: { ...input.decision, classifierTargets: [target], dispatch: async () => {
+      calls++;
+      return Response.json({ choices: [{ message: { content: JSON.stringify({ phase: "review", complexity: "high", nextAction: "testing", confidence: 0.95 }) } }] });
+    } },
+  });
+  assert.equal(calls, 1);
+  assert.equal(spy.requests.length, 1);
+  assert.match(spy.requests[0].instructions ?? "", /Auxiliary estimated complexity: high/);
+  assert.equal(result.acceptedDecisionModel, "capable");
+  assert.equal(result.model, "capable");
+});
+
+test("invalid stored Task Intelligence does not suppress a valid native Jev decision", async () => {
+  const spy = spyDecider(picked("capable", 0.2));
+  const strategy = new DecisionStrategyImpl({ fallback: rules, isEnabled: () => true, createDecider: spy.createDecider });
+  const result = await strategy.selectAsync(pool, context({
+    decider: "systemone", taskIntelligence: { mode: "hybrid", timeoutMs: -1 },
+  }));
+  assert.equal(spy.requests.length, 1);
+  assert.equal(result.acceptedDecisionModel, "capable");
+  assert.match(result.reason, /taskIntelligence=invalid_config/);
+});

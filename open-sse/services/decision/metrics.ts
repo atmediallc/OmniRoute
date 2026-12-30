@@ -1,5 +1,6 @@
 /** Bounded, process-local semantic decision counters; no prompts or account identities. */
 import type { TaskActivitySignal } from "./taskActivity.ts";
+import type { TaskIntelligenceStatus } from "./taskIntelligence.ts";
 
 export interface DecisionMetrics {
   fresh: number;
@@ -27,6 +28,9 @@ export interface DecisionMetrics {
   executedByPhase?: Record<string, number>;
   decisionInputTokens?: number;
   decisionOutputTokens?: number;
+  taskIntelligenceStatuses?: Record<string, number>;
+  taskIntelligencePhases?: Record<string, number>;
+  taskIntelligenceLatencyMs?: number;
 }
 
 type Event =
@@ -37,6 +41,7 @@ type Event =
   | { kind: "phase"; phase: string; activity?: TaskActivitySignal }
   | { kind: "executedPhase"; phase: string; model: string }
   | { kind: "usage"; inputTokens: number; outputTokens: number }
+  | { kind: "taskIntelligence"; status: TaskIntelligenceStatus; latencyMs: number; resolvedPhase?: string }
   | { kind: "reused" | "coalesced" | "recovery" | "matchedExecutions" | "changedExecutions" };
 
 const entries = new Map<string, DecisionMetrics>();
@@ -66,7 +71,11 @@ export function recordDecisionMetric(name: string | undefined, event: Event): vo
     selected: Object.create(null) as Record<string, number>,
     fallbackReasons: Object.create(null) as Record<string, number>,
   };
-  if (event.kind === "usage") {
+  if (event.kind === "taskIntelligence") {
+    increment((entry.taskIntelligenceStatuses ??= Object.create(null)), event.status);
+    increment((entry.taskIntelligencePhases ??= Object.create(null)), event.resolvedPhase ?? "unknown");
+    entry.taskIntelligenceLatencyMs = (entry.taskIntelligenceLatencyMs ?? 0) + Math.max(0, event.latencyMs);
+  } else if (event.kind === "usage") {
     entry.decisionInputTokens = (entry.decisionInputTokens ?? 0) + event.inputTokens;
     entry.decisionOutputTokens = (entry.decisionOutputTokens ?? 0) + event.outputTokens;
   } else if (event.kind === "rejectedChoice") {
@@ -105,6 +114,8 @@ export function getDecisionMetrics(name: string): DecisionMetrics | undefined {
     entry && {
       ...entry,
       selected: { ...entry.selected },
+      ...(entry.taskIntelligenceStatuses && { taskIntelligenceStatuses: { ...entry.taskIntelligenceStatuses } }),
+      ...(entry.taskIntelligencePhases && { taskIntelligencePhases: { ...entry.taskIntelligencePhases } }),
       fallbackReasons: { ...entry.fallbackReasons },
       ...(entry.rejectedChoices && { rejectedChoices: { ...entry.rejectedChoices } }),
       ...(entry.phases && { phases: { ...entry.phases } }),

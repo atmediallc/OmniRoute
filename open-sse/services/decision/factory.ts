@@ -2,7 +2,7 @@
  * Builds the decider a combo's decision block names, plus the per-request context the
  * `decision` strategy reads (autoCombo/decisionStrategy.ts).
  */
-import type { ComboCollectionLike, HandleSingleModel } from "../combo/types.ts";
+import type { ComboCollectionLike, HandleSingleModel, ResolvedComboTarget } from "../combo/types.ts";
 import { createComboModelDecider } from "./comboModelDecider.ts";
 import { clampDecisionTimeout } from "./config.ts";
 import { createHttpDecider } from "./httpDecider.ts";
@@ -18,6 +18,10 @@ export interface DecisionRuntime {
   /** The combo's `handleSingleModel` (for the `combo-model` decider). */
   dispatch?: HandleSingleModel;
   allCombos?: ComboCollectionLike;
+  /** Concrete ordinary primary routes admitted for the optional classifier. */
+  classifierTargets?: readonly ResolvedComboTarget[];
+  /** Resolve a separately selected inventory model only if analysis is needed. */
+  classifierResolver?: (signal: AbortSignal) => Promise<ResolvedComboTarget | undefined>;
   /** Authenticated conversation scope for task decisions; absent means no reuse. */
   taskScope?: { apiKeyId: string; conversationId: string; comboId: string };
 }

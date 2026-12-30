@@ -21,6 +21,7 @@
  */
 
 import { isRecord } from "./comboData.ts";
+import { activeAnalysisConnections, admitAnalysisConnections } from "../decision/analysisInventoryAdmission.ts";
 import { logger } from "../../utils/logger.ts";
 import { sanitizeErrorMessage } from "../../utils/error.ts";
 import type {
@@ -810,10 +811,11 @@ async function loadAdmittedSyncedModels(providerId: string) {
 /** Chat-selectable, non-hidden model ids a restricted provider contributes to the pool. */
 async function resolveRestrictedProviderModelIds(
   providerId: string,
-  hiddenModels: ReadonlySet<string> | undefined
+  hiddenModels: ReadonlySet<string> | undefined,
+  admittedSnapshot?: Awaited<ReturnType<typeof loadAdmittedSyncedModels>>
 ): Promise<string[]> {
   const [admitted, customModelsRaw] = await Promise.all([
-    loadAdmittedSyncedModels(providerId),
+    admittedSnapshot ?? loadAdmittedSyncedModels(providerId),
     getCustomModels(providerId),
   ]);
   const syncedModels = filterChatSelectableModels(providerId, admitted.models);
@@ -867,6 +869,64 @@ function pushConnectionBoundTargets(
       });
     }
   }
+}
+
+/**
+ * Resolve a single explicitly configured auxiliary model against the live
+ * provider inventory, not the execution combo's candidate pool. No full-catalog
+ * expansion, and no unbound account fallback.
+ */
+export async function resolveAnalysisInventoryTargets(
+  modelStr: string,
+  protectedModels: ReadonlySet<string>,
+  allowedConnections: string[] | null,
+  signal: AbortSignal
+): Promise<ResolvedComboTarget[]> {
+  if (signal.aborted) return [];
+  const { getModelInfo } = await import("../../../src/sse/services/model.ts");
+  const info = await getModelInfo(modelStr);
+  if (signal.aborted || typeof info?.provider !== "string" || typeof info?.model !== "string") return [];
+  const provider = info.provider;
+  const model = info.model;
+  if (isRetiredAutoProviderId(provider) || protectedModels.has(modelStr) ||
+      protectedModels.has(model) || protectedModels.has(provider + "/" + model) ||
+      isKnownToolCallOnlyModel(provider, model)) return [];
+  const hidden = getHiddenModelsByProvider().get(provider);
+  if (hidden?.has(model)) return [];
+  const raw = await getCachedProviderPoolConnections({ provider, isActive: true });
+  if (signal.aborted || !Array.isArray(raw)) return [];
+  const scope = normalizeAutoConnectionScope(allowedConnections);
+  let connections = activeAnalysisConnections(raw, provider, scope);
+  if (!connections.length) return [];
+  if (hasNativeAutoComboInventory(provider)) {
+    const models = await getNativeAutoComboCandidates(provider, connections, getProviderModels(provider));
+    const admitted = models.find((entry) => entry.modelId === model);
+    if (!admitted || filterChatSelectableModels(provider, [{ id: model }]).length === 0) return [];
+    const ids = new Set(admitted.allowedConnectionIds);
+    connections = connections.filter((connection) => ids.has(connection.id));
+  } else {
+    const [stored, refs] = await Promise.all([
+      getSyncedAvailableModelsByConnection(provider),
+      getActiveConnectionAdmissionRefs(provider),
+    ]);
+    if (signal.aborted) return [];
+    const admitted = admitSyncedModelsByConnection(provider, stored, refs);
+    const models = await resolveRestrictedProviderModelIds(provider, hidden, {
+      models: unionAdmittedModels(admitted),
+      freeOnlyExhausted: admitted.freeOnlyExhausted,
+    });
+    if (!models.includes(model)) return [];
+    connections = admitAnalysisConnections(connections, refs, admitted.byConnection, model);
+  }
+  if (signal.aborted) return [];
+  const targets: ResolvedComboTarget[] = [];
+  pushConnectionBoundTargets(targets, new Set(), provider, [model], connections);
+  return targets.map((target) => ({
+    ...target,
+    // Preserve the selected address, including an explicitly chosen effort.
+    modelStr,
+    expandedConnection: true,
+  }));
 }
 
 /**

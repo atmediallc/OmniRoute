@@ -50,6 +50,7 @@ import {
 import { buildNativeSemanticRanking, nativeChoiceDiagnostics } from "../decision/choiceMath.ts";
 import { selectNativeChoiceAccount } from "../decision/nativeAccountSelection.ts";
 import { decisionDepth } from "../decision/scope.ts";
+import { enrichTaskIntelligence, type TaskIntelligenceResult } from "../decision/taskIntelligence.ts";
 import { getDecisionOnlyModels, ordinaryDecisionCandidates } from "../decision/modelPolicy.ts";
 import { decisionFailure, type Decider, type DecisionChoiceSuccess } from "../decision/types.ts";
 import type { ProviderCandidate } from "./scoring.ts";
@@ -153,11 +154,29 @@ export class DecisionStrategyImpl implements RouterStrategy {
     let chosen: ChosenModel;
     let joined = false;
     let nativeContextLimits: ReadonlyMap<string, ContextLimits> | undefined;
+    let intelligence: TaskIntelligenceResult | undefined;
     if (reused && cached) {
       chosen = cached.chosen;
       recordDecisionMetric(metricName, { kind: "reused" });
     } else {
-      const instructions = phaseDecisionInstructions(
+      // The bounded auxiliary stage precedes the independent Jev flight; it
+      // cannot consume Jev's deadline or return a model selection.
+      if (kind === "systemone") {
+        if (decision.config?.valid && decision.config.taskIntelligenceInvalid) {
+          intelligence = { status: "invalid_config", latencyMs: 0 };
+        } else if (config.taskIntelligence) {
+          intelligence = await enrichTaskIntelligence(config.taskIntelligence, decision, turn, phase);
+        }
+        if (intelligence) {
+          recordDecisionMetric(metricName, {
+            kind: "taskIntelligence",
+            status: intelligence.status,
+            latencyMs: intelligence.latencyMs,
+            resolvedPhase: intelligence.resolvedPhase,
+          });
+        }
+      }
+      const baseInstructions = phaseDecisionInstructions(
         config,
         context,
         phase?.phase,
@@ -167,6 +186,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
         phase?.lastKnownPhase,
         phase?.activity
       );
+      const instructions = [baseInstructions, intelligence?.hint].filter(Boolean).join(" ") || undefined;
       const execute = async (signal: AbortSignal | null | undefined) => {
         if (signal?.aborted) return decisionFailure("refused");
         // The producer owns the generation and cache write, not each waiter.
@@ -351,6 +371,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
     const mathDiagnostics = nativeDiagnostics
       ? `; choiceMargin=${formatScore(nativeDiagnostics.margin)}; choiceEntropy=${formatScore(nativeDiagnostics.entropy)}`
       : "";
+    const intelligenceDiagnostics = intelligence ? `; taskIntelligence=${intelligence.status}; taskIntelligencePhase=${intelligence.resolvedPhase ?? "unknown"}; taskIntelligenceMs=${intelligence.latencyMs}` : "";
     const activityDiagnostics = phase?.activity
       ? "; " + formatTaskActivityDiagnostics(phase.activity)
       : "";
@@ -376,7 +397,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
       candidatesConsidered: candidates.length,
       reason: `decision(${kind}): selected ${chosen.choice} from ${menuSize}; confidence ${formatScore(
         chosen.confidence
-      )}${model}${reused ? "; task decision reused" : joined ? "; task decision coalesced" : ""}${recovering ? `; task recovery affinity ${picked.provider}/${picked.model}` : ""}${phase ? `; phase=${phase.phase}${phase.lastKnownPhase ? `; previousActivity=${phase.lastKnownPhase}` : ""}${activityDiagnostics}; probabilities=${JSON.stringify(chosen.probabilities ?? {})}` : ""}${contextDiagnostics}${mathDiagnostics} (${picked.reason})`,
+      )}${model}${reused ? "; task decision reused" : joined ? "; task decision coalesced" : ""}${recovering ? `; task recovery affinity ${picked.provider}/${picked.model}` : ""}${phase ? `; phase=${phase.phase}${phase.lastKnownPhase ? `; previousActivity=${phase.lastKnownPhase}` : ""}${activityDiagnostics}; probabilities=${JSON.stringify(chosen.probabilities ?? {})}` : ""}${contextDiagnostics}${mathDiagnostics}${intelligenceDiagnostics} (${picked.reason})`,
     };
   }
 

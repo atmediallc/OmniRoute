@@ -12,6 +12,7 @@ import {
   type ActivityObservation,
   type TaskActivitySignal,
   type TaskPhase,
+  type ShellActivityFamily,
 } from "./taskActivity.ts";
 
 export type { TaskPhase } from "./taskActivity.ts";
@@ -24,6 +25,9 @@ export interface TaskPhaseSignal {
   lastKnownPhase?: Exclude<TaskPhase, "unknown">;
   /** Native System One evidence. Absent for legacy deciders and their cache keys. */
   activity?: TaskActivitySignal;
+  /** Bounded categorical activity batches, newest first; never command text. */
+  recentActivities?: ActivityObservation["kind"][][];
+  recentShellFamilies?: ShellActivityFamily[];
 }
 
 type RecordValue = Record<string, unknown>;
@@ -255,11 +259,26 @@ function unknownObservation(reason: NonNullable<ActivityObservation["reason"]>):
   return { kind: "unknown", reason };
 }
 
+function shellFamily(command: string): ShellActivityFamily {
+  // Match only literal leading executables. Never forward the matched text.
+  // A script runtime says nothing about the script's purpose.
+  const first = /^(?:(?:\/usr)?\/bin\/)?([a-zA-Z0-9_.-]+)(?:\s|$)/.exec(command.trim())?.[1];
+  if (first === "git" || first === "gh") return "version_control";
+  if (first && /^(npm|pnpm|bun|bunx|npx|yarn|pip|pip3)$/.test(first)) return "package_manager";
+  if (first && /^(python|python3|node|deno|ruby|perl|bash|sh|zsh)$/.test(first)) return "script_runtime";
+  if (first && /^(docker|podman|kubectl|helm)$/.test(first)) return "container";
+  if (first && /^(pytest|vitest|jest|tsc|eslint|playwright)$/.test(first)) return "test_runner";
+  if (first && /^(rg|grep|find|cat|sed|awk|head|tail|ls|jq|stat)$/.test(first)) return "file_inspection";
+  return "opaque";
+}
+
 function observeShell(command: string | undefined): ActivityObservation[] {
   if (command === undefined) return [unknownObservation("unsupported_shell_command")];
-  return classifyShellActivities(command, true).map((kind) =>
-    kind === "unknown" ? unknownObservation("unsupported_shell_command") : { kind }
-  );
+  const family = shellFamily(command.slice(0, 4096));
+  return classifyShellActivities(command, true).map((kind) => ({
+    ...(kind === "unknown" ? unknownObservation("unsupported_shell_command") : { kind }),
+    shellFamily: family,
+  }));
 }
 
 function observeTool(raw: unknown): ActivityObservation[] {
@@ -364,6 +383,8 @@ function analyzeNativeTaskPhase(
     boundary: batches[0]?.index ?? turn.index,
     ...(activity.previousActivity && { lastKnownPhase: activity.previousActivity }),
     activity,
+    recentActivities: batches.slice(0, 4).map((batch) => [...new Set(batch.observations.map((item) => item.kind))]),
+    recentShellFamilies: [...new Set(batches.slice(0, 4).flatMap((batch) => batch.observations.flatMap((item) => item.shellFamily ? [item.shellFamily] : [])))],
   };
 }
 

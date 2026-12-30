@@ -58,15 +58,23 @@ class DecisionTransportError extends Error {
  */
 export async function readBoundedJson(
   response: Pick<Response, "body">,
-  maxBytes = MAX_DECISION_RESPONSE_BYTES
+  maxBytes = MAX_DECISION_RESPONSE_BYTES,
+  signal?: AbortSignal
 ): Promise<unknown> {
   if (!response.body) throw new Error("invalid_json");
   const reader = response.body.getReader();
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal?.addEventListener("abort", cancel, { once: true });
   const chunks: Uint8Array[] = [];
   let size = 0;
   try {
+    if (signal?.aborted) {
+      cancel();
+      throw new Error("aborted");
+    }
     for (;;) {
       const result = await reader.read();
+      if (signal?.aborted) throw new Error("aborted");
       if (result.done) break;
       size += result.value.byteLength;
       if (size > maxBytes) {
@@ -77,6 +85,7 @@ export async function readBoundedJson(
       chunks.push(result.value);
     }
   } finally {
+    signal?.removeEventListener("abort", cancel);
     reader.releaseLock();
   }
   const bytes = new Uint8Array(size);

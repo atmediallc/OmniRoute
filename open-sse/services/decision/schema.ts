@@ -15,6 +15,7 @@ import {
   normalizeDecisionBaseUrl,
 } from "./config.ts";
 import { DECIDER_KINDS, DECISION_WIRES } from "./types.ts";
+import { taskIntelligenceConfigSchema } from "./taskIntelligenceConfig.ts";
 
 export const MAX_DECISION_DESCRIPTION_KEY_CHARS = 300;
 export const MAX_DECISION_DESCRIPTION_CHARS = 1_000;
@@ -49,6 +50,7 @@ export const decisionRoutingConfigSchema = z
     contextAware: z.boolean().optional(),
     /** Opt-in local phase-aware decisions and task-only complexity. */
     phaseAware: z.boolean().optional(),
+    taskIntelligence: taskIntelligenceConfigSchema.optional(),
     /** Legacy saved setting. All values use a single native Choice. */
     decisionMethod: z.enum(["choice", "shadow", "multi"]).optional(),
     includeModelCosts: z.boolean().optional(),
@@ -86,11 +88,22 @@ export const decisionRoutingConfigSchema = z
 export type DecisionRoutingConfig = z.infer<typeof decisionRoutingConfigSchema>;
 
 export type DecisionConfigResolution =
-  { valid: true; config: DecisionRoutingConfig } | { valid: false };
+  { valid: true; config: DecisionRoutingConfig; taskIntelligenceInvalid?: true } | { valid: false };
 
 /** `undefined` when the combo has no decision block; `{valid:false}` when it fails the schema. */
 export function resolveDecisionRoutingConfig(raw: unknown): DecisionConfigResolution | undefined {
   if (raw === undefined || raw === null) return undefined;
   const parsed = decisionRoutingConfigSchema.safeParse(raw);
-  return parsed.success ? { valid: true, config: parsed.data } : { valid: false };
+  if (parsed.success) return { valid: true, config: parsed.data };
+  // Stored legacy/corrupt auxiliary configuration must not disable native Jev.
+  // The public save schema stays strict, and no other invalid field is ignored.
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const { taskIntelligence, ...rest } = raw as Record<string, unknown>;
+    if (rest.decider === "systemone" && taskIntelligence !== undefined &&
+        !taskIntelligenceConfigSchema.safeParse(taskIntelligence).success) {
+      const core = decisionRoutingConfigSchema.safeParse(rest);
+      if (core.success) return { valid: true, config: core.data, taskIntelligenceInvalid: true };
+    }
+  }
+  return { valid: false };
 }

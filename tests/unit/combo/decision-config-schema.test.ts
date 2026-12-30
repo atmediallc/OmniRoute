@@ -10,7 +10,7 @@ import {
   createComboSchema,
   updateComboSchema,
 } from "../../../src/shared/validation/schemas/combo.ts";
-import { decisionRoutingConfigSchema } from "../../../open-sse/services/decision/schema.ts";
+import { decisionRoutingConfigSchema, resolveDecisionRoutingConfig } from "../../../open-sse/services/decision/schema.ts";
 
 const base = {
   name: "decision-combo",
@@ -156,4 +156,23 @@ test("decision method and extra model roles round-trip and reject invalid shapes
     decisionRoutingConfigSchema.safeParse({ decider: "systemone", modelRoles: tooMany }).success,
     false
   );
+});
+
+test("task intelligence config is optional, bounded and rejects secrets or unexpected fields", () => {
+  const taskIntelligence = { mode: "hybrid", model: "openai/gpt-4o-mini", timeoutMs: 1500, minConfidence: 0.85, includeGoalText: false };
+  const decision = { decider: "systemone", taskIntelligence };
+  assert.deepEqual(createComboSchema.parse({ ...base, config: { decision } }).config?.decision, decision);
+  for (const invalid of [{ timeoutMs: 2001 }, { minConfidence: 1 }, { model: "bare-combo" }, { apiKey: "secret" }, { mode: "invalid" }, { includeGoalText: "yes" }]) {
+    assert.equal(decisionRoutingConfigSchema.safeParse({ decider: "systemone", taskIntelligence: { ...taskIntelligence, ...invalid } }).success, false);
+  }
+});
+
+test("corrupt stored auxiliary settings disable only Task Intelligence, not native Jev", () => {
+  const invalid = { decider: "systemone", model: "jev-1.16.0", taskIntelligence: { mode: "hybrid", timeoutMs: -1 } };
+  assert.equal(decisionRoutingConfigSchema.safeParse(invalid).success, false);
+  assert.deepEqual(resolveDecisionRoutingConfig(invalid), {
+    valid: true, config: { decider: "systemone", model: "jev-1.16.0" }, taskIntelligenceInvalid: true,
+  });
+  assert.deepEqual(resolveDecisionRoutingConfig({ ...invalid, timeoutMs: -1 }), { valid: false });
+  assert.deepEqual(resolveDecisionRoutingConfig({ ...invalid, decider: "http" }), { valid: false });
 });

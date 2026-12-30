@@ -33,6 +33,7 @@ import {
   type DecisionWireOption,
 } from "@/lib/combos/decisionModelDraft";
 import { MAX_DECISION_MENU_ITEMS } from "@omniroute/open-sse/services/decision/types.ts";
+import TaskIntelligenceFields from "./TaskIntelligenceFields";
 import type {
   DecisionPreviewResult,
   DecisionPreviewTest,
@@ -892,12 +893,14 @@ export default function DecisionModelSection({
   t,
   config,
   stepModels,
+  inventoryProviders = [],
   onChange,
 }: {
   t: any;
   config: Record<string, unknown>;
   /** Plain `provider/model` step strings of the combo being edited. */
   stepModels: string[];
+  inventoryProviders?: Parameters<typeof TaskIntelligenceFields>[0]["inventoryProviders"];
   onChange: (decision: DecisionDraft) => void;
 }) {
   const draft = readDecisionDraft(config);
@@ -924,6 +927,7 @@ export default function DecisionModelSection({
         </p>
       </div>
       <DecisionSettingsFields t={t} draft={draft} update={update} />
+      {draft.decider === "systemone" && <TaskIntelligenceFields t={t} draft={draft} update={update} inventoryProviders={inventoryProviders} />}
       {draft.decider === "systemone" && (
         <p className="mt-2 text-xs text-text-muted">
           {getI18nOrFallback(t, "decisionNativeSimpleHint", "Jev chooses an eligible model for each request. Confidence is shown for diagnostics; context, phase and known prices are included automatically. Rules handles unavailable or invalid decisions.")}
