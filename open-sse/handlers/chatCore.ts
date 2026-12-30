@@ -821,7 +821,9 @@ async function handleChatCoreInner({
   // ── Per-endpoint custom system prompt (port of upstream #2063) ──
   // Extracted to chatCore/customSystemPrompt.ts (chatCore slice 2); reads cachedSettings when the
   // combo/chat layer passed it in, so the hot path does no extra DB read.
-  body = applyCustomSystemPrompt(body, cachedSettings ?? (await getCachedSettings()), log);
+  if (!taskIntelligenceAuxiliary) {
+    body = applyCustomSystemPrompt(body, cachedSettings ?? (await getCachedSettings()), log);
+  }
   // ── Plugin onRequest hook ── extracted to chatCore/pluginRequestGate.ts (chatCore slice 2):
   // a block becomes the labelled 403 `plugin_block` result; a rewrite replaces the body.
   const pluginGate = await runPluginRequestGate({
@@ -3074,7 +3076,9 @@ async function handleChatCoreInner({
       // into the client body BEFORE translation so their user-merge /
       // relocation paths carry the global prompt (baseline coverage of the
       // removed pre-translation pass). The gate writes ONE carrier only.
-      translatedBody = injectSystemPromptPreTranslation(translatedBody, { targetFormat });
+      if (!taskIntelligenceAuxiliary) {
+        translatedBody = injectSystemPromptPreTranslation(translatedBody, { targetFormat });
+      }
       translatedBody = translateRequest(
         sourceFormat,
         targetFormat,
@@ -4067,7 +4071,7 @@ async function handleChatCoreInner({
             message: persistentMessage,
             statusCode,
             cooldownMs: COOLDOWN_MS.gcpProjectRequired ?? 24 * 60 * 60 * 1000,
-            skipCooldownForProbe: true,
+            skipCooldownForProbe: taskIntelligenceAuxiliary,
             label: "GCP project required",
             suffix: "routing to other accounts (enter a Project ID to restore)",
           });

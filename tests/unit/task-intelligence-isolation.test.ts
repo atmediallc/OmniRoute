@@ -147,9 +147,12 @@ test("an active classifier account with unreadable quota telemetry is not silent
 
   let classifierCalls = 0;
   let primaryCalls = 0;
-  globalThis.fetch = async (url) => {
+  let jevInstructions = "";
+  globalThis.fetch = async (url, init) => {
     const target = String(url);
     if (target.includes("api.typesafe.ai")) {
+      const decisionRequest = JSON.parse(String(init?.body ?? "{}"));
+      jevInstructions = decisionRequest.questions?.route?.instructions ?? "";
       return Response.json({
         answers: {
           route: {
@@ -168,7 +171,7 @@ test("an active classifier account with unreadable quota telemetry is not silent
         JSON.stringify({
           phase: "debugging",
           complexity: "medium",
-          nextAction: "inspect failing test",
+          nextAction: "testing",
           confidence: 0.9,
         })
       );
@@ -193,6 +196,8 @@ test("an active classifier account with unreadable quota telemetry is not silent
 
   assert.equal(response.status, 200);
   assert.equal(classifierCalls, 1, "explicit classifier runs despite unreadable quota telemetry");
+  assert.match(jevInstructions, /Auxiliary estimated complexity: medium/);
+  assert.match(jevInstructions, /Auxiliary hypothesis about next work: testing/);
   assert.equal(primaryCalls, 1, "Jev target still serves the request");
   const row = harness.core
     .getDbInstance()
