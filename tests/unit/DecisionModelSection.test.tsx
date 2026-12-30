@@ -116,10 +116,12 @@ describe("DecisionModelSection", () => {
     render(<Harness initial={{ routerStrategy: "decision", decision: { decider: "systemone", economyModel: "cheap", decisionOnlyModels: ["capable"] } }} onConfig={onConfig} />);
     expect(screen.getByText("Task Intelligence")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Analysis mode"), { target: { value: "hybrid" } });
-    const classifier = screen.getByLabelText("Analysis model") as HTMLSelectElement;
-    expect([...classifier.options].map((option) => option.value)).toEqual(["", "openai/cheap", "openai/classifier"]);
+    expect((screen.getByRole("button", { name: "Select: Cheap (OpenAI)" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Select: Capable (Anthropic)" })).toBeNull();
     expect(lastDecision(onConfig).taskIntelligence).toMatchObject({ mode: "hybrid", model: "openai/cheap" });
-    fireEvent.change(classifier, { target: { value: "openai/classifier" } });
+    fireEvent.change(screen.getByLabelText("Search model inventory"), { target: { value: "classifier" } });
+    expect(screen.queryByRole("button", { name: "Select: Cheap (OpenAI)" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Select: Classifier (OpenAI)" }));
     expect(lastDecision(onConfig).taskIntelligence).toMatchObject({ mode: "hybrid", model: "openai/classifier" });
     expect(comboRuntimeConfigSchema.safeParse(onConfig.mock.calls.at(-1)?.[0]).success).toBe(true);
     fireEvent.change(screen.getByLabelText("Decider"), { target: { value: "http" } });

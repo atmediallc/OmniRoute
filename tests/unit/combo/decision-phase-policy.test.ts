@@ -253,3 +253,18 @@ test("native unknown activity retains only earlier recognized activity as a sepa
   assert.doesNotMatch(instructions ?? "", /PRIVATE/);
   assert.equal(analyzeTaskPhase({ messages: [...body.messages, { role: "user", content: "New task" }] }, undefined, true).lastKnownPhase, undefined);
 });
+
+
+test("native classifier recognizes bounded argv and container inspection without disclosing arguments", () => {
+  for (const [command, expected] of [
+    [["bun", "test", "PRIVATE_PATH"], "testing"],
+    ["docker compose logs PRIVATE_SERVICE", "research"],
+    ["podman inspect PRIVATE_CONTAINER", "research"],
+    ["docker run PRIVATE_IMAGE", "unknown"],
+  ] as const) {
+    const body = { messages: [{ role: "user", content: "Inspect repository" }, ...call("Bash", { command })] };
+    const result = analyzeTaskPhase(body, undefined, true);
+    assert.equal(result.phase, expected);
+    assert.doesNotMatch(JSON.stringify(result), /PRIVATE_/);
+  }
+});

@@ -73,3 +73,10 @@ test("supporting reads do not contradict a trusted implementation phase", () => 
   assert.equal(resolvedIntelligencePhase(observed, answer), "implementation");
   assert.doesNotMatch(taskIntelligenceHint(observed, answer)!, /Observed recent mixed work/);
 });
+
+
+test("partial mixed evidence reaches Jev without claiming a resolved phase", () => {
+  const partial: TaskEvidence = { ...evidence, recent: [["unknown", "implementation", "testing"]] };
+  assert.equal(resolvedIntelligencePhase(partial), "unknown");
+  assert.match(taskIntelligenceHint(partial)!, /Partial recent observed activity: implementation, testing/);
+});

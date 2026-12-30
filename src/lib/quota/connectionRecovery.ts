@@ -26,6 +26,7 @@ import { cooldownUntilMs } from "@omniroute/open-sse/services/accountFallback.ts
 import { readStoredVerificationUrl } from "@omniroute/open-sse/services/antigravityVerification.ts";
 import { isAutomatedTestProcess } from "@/shared/utils/testProcess";
 import { EXPIRED_REPROBE_BLOCKLIST } from "./expiredReprobeBlocklist";
+import { INVALID_CREDENTIAL_DIAGNOSES } from "@/lib/credentialHealth/cache";
 
 /**
  * The transient-cooldown status written by `markAccountUnavailable()` for a
@@ -155,6 +156,9 @@ export function isRecoverableCooldownConnection(
   // Not stale noise: Google still blocks the account until it is verified, and a passing
   // connection test (which drops the stored link) is what clears this label.
   if (connection.verificationPending === true) return false;
+  // A cooldown is not proof that a missing, rejected or expired credential recovered.
+  const errorType = normalizeStatus(connection.lastErrorType);
+  if (INVALID_CREDENTIAL_DIAGNOSES.has(errorType) || EXPIRED_REPROBE_BLOCKLIST.has(errorType)) return false;
   if (status === RECOVERABLE_COOLDOWN_STATUS) {
     return hasElapsedCooldown(connection.rateLimitedUntil, nowMs);
   }
@@ -404,11 +408,14 @@ export function initConnectionRecoveryScheduler(): void {
     warn: (msg: string) => console.warn(msg),
   };
 
+  let running = false;
   const runTick = () => {
-    runConnectionRecoveryTick({ logger: tickLogger }).catch((err: unknown) => {
+    if (running) return;
+    running = true;
+    void runConnectionRecoveryTick({ logger: tickLogger }).catch((err: unknown) => {
       const msg = err instanceof Error ? err.message : String(err);
       console.warn(`${RECOVERY_LOG_PREFIX} tick error (non-fatal): ${msg}`);
-    });
+    }).finally(() => { running = false; });
   };
 
   console.log(

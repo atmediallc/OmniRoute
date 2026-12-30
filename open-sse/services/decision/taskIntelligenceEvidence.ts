@@ -128,6 +128,11 @@ export function taskIntelligenceHint(
   const mixed = knownMixedActivity(evidence);
   const facts: string[] = [];
   if (mixed.length) facts.push("Observed recent mixed work: " + mixed.join(", ") + ".");
+  const latest = evidence.recent[0] ?? [];
+  const recognized = latest.filter((kind) => kind !== "unknown" && kind !== "routine" && kind !== "mixed");
+  if (!mixed.length && latest.includes("unknown") && recognized.length) {
+    facts.push("Partial recent observed activity: " + recognized.join(", ") + "; other operations are unclassified. Do not infer a single phase or difficulty from this batch.");
+  }
   if (evidence.reportedErrors) facts.push("Recent tool results explicitly reporting errors: " + evidence.reportedErrors + ".");
   if (evidence.reportedSuccesses) facts.push("Recent tool results explicitly reporting completion or non-error: " + evidence.reportedSuccesses + ".");
   if (assessment && resolvedIntelligencePhase(evidence, assessment) !== "unknown") {

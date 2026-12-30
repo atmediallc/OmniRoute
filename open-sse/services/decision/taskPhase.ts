@@ -129,6 +129,12 @@ function classifyShellActivities(command: string, native = false): TaskPhase[] {
       phases.push("testing");
     } else if (native && /^(?:npm|pnpm|bun|yarn)\s+(?:run\s+)?build(?::[a-zA-Z0-9_-]+)*(?:\s|$)/.test(segment)) {
       phases.push("testing");
+    } else if (native && /^(?:docker|podman)\s+(?:ps|logs|inspect|version|info)(?:\s|$)/.test(segment)) {
+      phases.push("research");
+    } else if (native && /^(?:docker|podman)\s+compose\s+(?:ps|logs|config)(?:\s|$)/.test(segment)) {
+      phases.push("research");
+    } else if (native && /^(?:which|file|du|df)(?:\s|$)/.test(segment)) {
+      phases.push("research");
     } else if (native && /^gh\s+pr\s+(?:view|diff|checks)(?:\s|$)/.test(segment)) {
       phases.push("review");
     } else if (native && /^gh\s+(?:issue\s+(?:view|list)|pr\s+list|run\s+(?:view|list))(?:\s|$)/.test(segment)) {
@@ -180,7 +186,7 @@ function toolCommand(raw: unknown, native = false): string | undefined {
     }
   }
   const command = record(args).command ?? record(args).cmd;
-  return typeof command === "string" ? command : undefined;
+  return typeof command === "string" ? command : native && Array.isArray(command) ? nativeArgvCommand(command) : undefined;
 }
 
 function toolPhase(raw: unknown, operation = toolOperation(raw)): TaskPhase {
