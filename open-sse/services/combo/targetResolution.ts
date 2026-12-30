@@ -33,7 +33,7 @@ import { parseModel } from "../model.ts";
 import { getRemainingCooldownMs, isProviderInCooldown } from "../providerCooldownTracker.ts";
 import { orderAccountPreferences } from "./accountPreferences.ts";
 import { placeFamilyFirst } from "./familyPreference.ts";
-import { prioritizeDecisionTarget } from "../decision/policy.ts";
+import { restoreNativeRecoveryOrder } from "../decision/nativeRecoveryOrder.ts";
 import { getDecisionOnlyModels } from "../decision/modelPolicy.ts";
 import { isDecisionOnlyTarget } from "./decisionFamilyScope.ts";
 import { parseAutoConfig, usesNativeDecision } from "./autoConfig.ts";
@@ -518,6 +518,7 @@ async function orderByStrategy(
       autoUsedExplicitRouter: boolean;
       decisionOwnsOrder?: boolean;
       authoritativeDecisionModel?: string;
+      nativeModelOrder?: readonly string[];
       semanticRanking?: boolean;
       primaryTierKeys?: ReadonlySet<string>;
       familyRecoveryBudget?: ComboFamilyBudget;
@@ -1149,26 +1150,25 @@ export async function resolveComboTargetPipeline(
     orderedTargets,
     continuity.sticky.stuck,
     autoUsedExplicitRouter,
-    !!ordering.authoritativeDecisionModel
+    !!ordering.nativeModelOrder
   );
 
   if (strategy === "auto") {
     orderedTargets = orderAccountPreferences(
       orderedTargets,
       parseAutoConfig(combo, orderedTargets).accountPreferences,
-      continuity.sticky.stuck || !!ordering.authoritativeDecisionModel
+      continuity.sticky.stuck || !!ordering.nativeModelOrder
     );
     const { primaryTierKeys } = ordering;
-    if (ordering.authoritativeDecisionModel) {
-      const model = ordering.authoritativeDecisionModel;
-      // Only reorder surviving primary-tier targets; never restore a model or
-      // account removed by a hard eligibility/compatibility filter.
-      orderedTargets = prioritizeDecisionTarget(
+    if (ordering.nativeModelOrder && primaryTierKeys) {
+      // Restore the semantic ranking only over still-eligible primary routes.
+      // A filtered winner cannot be resurrected; the next ranked survivor wins.
+      orderedTargets = restoreNativeRecoveryOrder(
         orderedTargets,
-        (target) =>
-          !!primaryTierKeys?.has(target.executionKey) &&
-          (parseModel(target.modelStr).model || target.modelStr) === model
-      );
+        primaryTierKeys,
+        ordering.nativeModelOrder,
+        (target) => parseModel(target.modelStr).model || target.modelStr
+      ).targets;
     }
     const lookupConnectionId = deps.relayOptions?.lookupSessionAffinityConnectionId;
     orderedTargets = await preferSessionAccountTarget(

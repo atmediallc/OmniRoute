@@ -20,6 +20,7 @@ import { getModePack } from "../autoCombo/modePacks.ts";
 import { recordComboIntent } from "../comboMetrics.ts";
 import { recordDecisionMetric } from "../decision/metrics.ts";
 import { analyzeTaskPhase } from "../decision/taskPhase.ts";
+import { restoreNativeRecoveryOrder } from "../decision/nativeRecoveryOrder.ts";
 import { classifyWithConfig } from "../intentClassifier.ts";
 import type { RoutingHint } from "../manifestAdapter";
 import { parseModel } from "../model.ts";
@@ -136,6 +137,7 @@ export type ResolveAutoStrategyResult =
       autoUsedExplicitRouter: boolean;
       decisionOwnsOrder?: boolean;
       authoritativeDecisionModel?: string;
+      nativeModelOrder?: readonly string[];
       semanticRanking?: boolean;
       primaryTierKeys?: ReadonlySet<string>;
       familyRecoveryBudget?: ComboFamilyBudget;
@@ -346,6 +348,7 @@ export async function resolveAutoStrategyOrder(
   let autoUsedExplicitRouter = false;
   let decisionOwnsOrder = false;
   let authoritativeDecisionModel: string | undefined;
+  let nativeModelOrder: readonly string[] | undefined;
   let semanticRanking = false;
   let primaryTierKeys: ReadonlySet<string> | undefined;
   let taskRecoveryFeedback: TaskRecoveryFeedback | undefined;
@@ -873,6 +876,7 @@ export async function resolveAutoStrategyOrder(
         (!selectedConnectionId || target.connectionId === selectedConnectionId)
       );
     });
+    const semanticModel = acceptedDecisionModel;
     // Native Jev owns the model, not a specific account. A stale account may
     // be replaced only by another eligible account for the accepted model.
     if (
@@ -882,6 +886,7 @@ export async function resolveAutoStrategyOrder(
       acceptedDecisionModel
     ) {
       const primaryKeys = new Set(selectionCandidates.map((candidate) => candidate.executionKey));
+      nativeModelOrder = [...new Set([acceptedDecisionModel, ...(strategyRanking ?? []).map((entry) => entry.model)])];
       const matches = (target: ResolvedComboTarget) =>
         primaryKeys.has(target.executionKey) &&
         (parseModel(target.modelStr).model || target.modelStr) === acceptedDecisionModel;
@@ -890,16 +895,29 @@ export async function resolveAutoStrategyOrder(
       if (chosenTarget) {
         authoritativeDecisionModel = acceptedDecisionModel;
       } else {
-        log.warn("COMBO", "Accepted Jev model no longer eligible; using ordinary fallback");
+        log.warn("COMBO", "Accepted Jev model no longer eligible; checking surviving semantic alternatives");
         recordDecisionMetric(combo.name, {
           kind: "fallback",
           reason: "accepted_model_unavailable",
         });
         acceptedDecisionModel = undefined;
         recordTaskRecovery = undefined;
-        decisionOwnsOrder = false;
-        selectionReason = "decision(systemone): fallback (accepted_model_unavailable)";
-        rankedTargets = rankedTargets.filter(allowsTarget);
+        const recovery = restoreNativeRecoveryOrder(
+          rankedTargets.filter(allowsTarget),
+          primaryKeys,
+          nativeModelOrder,
+          (target) => parseModel(target.modelStr).model || target.modelStr
+        );
+        rankedTargets = recovery.targets;
+        decisionOwnsOrder = recovery.rankedHead;
+        semanticRanking = recovery.rankedHead;
+        if (recovery.rankedHead) {
+          chosenTarget = rankedTargets[0];
+          selectionReason = "decision(systemone): semantic recovery (accepted_model_unavailable)";
+        } else {
+          nativeModelOrder = undefined;
+          selectionReason = "decision(systemone): fallback (accepted_model_unavailable)";
+        }
       }
     }
     const selectedTarget =
@@ -927,8 +945,7 @@ export async function resolveAutoStrategyOrder(
       routingStrategy === "decision" &&
       decisionConfig?.valid === true &&
       (decisionConfig.config.decider === "systemone" || decisionConfig.config.phaseAware === true);
-    if (routingStrategy === "decision" && (acceptedDecisionModel || observePhase)) {
-      const semanticModel = acceptedDecisionModel;
+    if (routingStrategy === "decision" && (semanticModel || observePhase)) {
       // Reuse the native request's classification; do not reclassify an
       // accepted decision for telemetry. Legacy metrics retain their behavior.
       const executedPhase = observePhase
@@ -970,7 +987,7 @@ export async function resolveAutoStrategyOrder(
       };
     }
     const preserveRungOrder =
-      !authoritativeDecisionModel &&
+      !nativeModelOrder &&
       (combo as { autoConfig?: { preserveRungOrder?: unknown } })?.autoConfig?.preserveRungOrder ===
         true;
     // The selector's pool already excludes the quota tail and lower preference
@@ -1003,11 +1020,11 @@ export async function resolveAutoStrategyOrder(
     orderedTargets = orderAccountPreferences(
       orderedTargets,
       accountPreferences,
-      !!authoritativeDecisionModel
+      !!nativeModelOrder
     );
     if (penalisedKeys.size > 0) {
-      const head = authoritativeDecisionModel ? orderedTargets.slice(0, 1) : [];
-      const rest = authoritativeDecisionModel ? orderedTargets.slice(1) : orderedTargets;
+      const head = nativeModelOrder ? orderedTargets.slice(0, 1) : [];
+      const rest = nativeModelOrder ? orderedTargets.slice(1) : orderedTargets;
       orderedTargets = [
         ...head,
         ...rest.filter((target) => !penalisedKeys.has(target.executionKey)),
@@ -1043,6 +1060,7 @@ export async function resolveAutoStrategyOrder(
     autoUsedExplicitRouter,
     decisionOwnsOrder,
     authoritativeDecisionModel,
+    nativeModelOrder,
     semanticRanking,
     primaryTierKeys,
     taskRecoveryFeedback,
