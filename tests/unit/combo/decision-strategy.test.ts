@@ -1248,3 +1248,30 @@ test("native Choice receives bounded context and separate price evidence without
   assert.equal(result.model, "capable");
   assert.equal(result.preserveDecisionOrder, true);
 });
+
+test("native tie and local account-scoring fault preserve the explicit Jev model", async () => {
+  const spy = spyDecider({
+    ok: true,
+    choice: "capable",
+    probabilities: { cheap: 0.5, capable: 0.5 },
+    confidence: 0,
+    latencyMs: 1,
+  });
+  const strategy = new DecisionStrategyImpl({
+    fallback: {
+      ...rules,
+      select: () => { throw new Error("PRIVATE_SCORING_FAILURE"); },
+    },
+    isEnabled: () => true,
+    createDecider: spy.createDecider,
+  });
+  const result = await strategy.selectAsync(pool, context({ decider: "systemone" }));
+  assert.equal(spy.requests.length, 1);
+  assert.equal(result.acceptedDecisionModel, "capable");
+  assert.equal(result.model, "capable");
+  assert.equal(result.connectionId, "b1");
+  assert.equal(result.preserveDecisionOrder, true);
+  assert.deepEqual(result.ranking?.map(({ model }) => model), ["capable", "capable", "cheap"]);
+  assert.match(result.reason, /choiceMargin=0; choiceEntropy=1/);
+  assert.doesNotMatch(result.reason, /fallback|PRIVATE_SCORING_FAILURE/);
+});

@@ -47,6 +47,8 @@ import {
   type ContextLimitLookup,
   type ContextLimits,
 } from "../decision/nativeContextEvidence.ts";
+import { buildNativeSemanticRanking, nativeChoiceDiagnostics } from "../decision/choiceMath.ts";
+import { selectNativeChoiceAccount } from "../decision/nativeAccountSelection.ts";
 import { decisionDepth } from "../decision/scope.ts";
 import { getDecisionOnlyModels, ordinaryDecisionCandidates } from "../decision/modelPolicy.ts";
 import { decisionFailure, type Decider, type DecisionChoiceSuccess } from "../decision/types.ts";
@@ -292,7 +294,9 @@ export class DecisionStrategyImpl implements RouterStrategy {
       : candidates.filter((item) => item.model === chosen.choice);
     if (!matching.length)
       return this.fallbackDecision(candidates, context, "out_of_menu", kind, undefined, phase);
-    const picked = this.fallback.select(matching, context);
+    const picked = kind === "systemone"
+      ? selectNativeChoiceAccount(matching, context, this.fallback)
+      : this.fallback.select(matching, context);
     recordDecisionMetric(metricName, {
       kind: "accepted",
       model: chosen.choice,
@@ -341,6 +345,12 @@ export class DecisionStrategyImpl implements RouterStrategy {
           context.nativeContext?.requestedOutputTokens
         )}`
       : "";
+    const nativeDiagnostics = kind === "systemone" && chosen.probabilities
+      ? nativeChoiceDiagnostics(chosen.choice, chosen.probabilities)
+      : undefined;
+    const mathDiagnostics = nativeDiagnostics
+      ? `; choiceMargin=${formatScore(nativeDiagnostics.margin)}; choiceEntropy=${formatScore(nativeDiagnostics.entropy)}`
+      : "";
     const activityDiagnostics = phase?.activity
       ? "; " + formatTaskActivityDiagnostics(phase.activity)
       : "";
@@ -358,13 +368,15 @@ export class DecisionStrategyImpl implements RouterStrategy {
       ...(kind === "systemone" && phase && { observedTaskPhase: phase.phase }),
       ranking:
         config.semanticFailover && chosen.probabilities
-          ? buildSemanticRanking(candidates, chosen.probabilities)
+          ? kind === "systemone"
+            ? buildNativeSemanticRanking(candidates, chosen.probabilities, chosen.choice)
+            : buildSemanticRanking(candidates, chosen.probabilities)
           : undefined,
       recordTaskRecovery,
       candidatesConsidered: candidates.length,
       reason: `decision(${kind}): selected ${chosen.choice} from ${menuSize}; confidence ${formatScore(
         chosen.confidence
-      )}${model}${reused ? "; task decision reused" : joined ? "; task decision coalesced" : ""}${recovering ? `; task recovery affinity ${picked.provider}/${picked.model}` : ""}${phase ? `; phase=${phase.phase}${phase.lastKnownPhase ? `; previousActivity=${phase.lastKnownPhase}` : ""}${activityDiagnostics}; probabilities=${JSON.stringify(chosen.probabilities ?? {})}` : ""}${contextDiagnostics} (${picked.reason})`,
+      )}${model}${reused ? "; task decision reused" : joined ? "; task decision coalesced" : ""}${recovering ? `; task recovery affinity ${picked.provider}/${picked.model}` : ""}${phase ? `; phase=${phase.phase}${phase.lastKnownPhase ? `; previousActivity=${phase.lastKnownPhase}` : ""}${activityDiagnostics}; probabilities=${JSON.stringify(chosen.probabilities ?? {})}` : ""}${contextDiagnostics}${mathDiagnostics} (${picked.reason})`,
     };
   }
 

@@ -33,6 +33,7 @@ import {
   describeDecisionMenu,
 } from "@omniroute/open-sse/services/decision/menu.ts";
 import { analyzeTaskPhase } from "@omniroute/open-sse/services/decision/taskPhase.ts";
+import { buildNativeSemanticRanking } from "@omniroute/open-sse/services/decision/choiceMath.ts";
 import {
   collectNativeContextLimits,
   contextFit,
@@ -309,7 +310,11 @@ export async function buildDecisionPreview(
       : undefined;
     const ranked = orderByStrategyRanking(
       candidates,
-      probabilities ? buildSemanticRanking(candidates, probabilities) : undefined
+      probabilities
+        ? native
+          ? buildNativeSemanticRanking(candidates, probabilities, selected)
+          : buildSemanticRanking(candidates, probabilities)
+        : undefined
     );
     // Preserve the accepted model as the head. Other protected IDs never enter the tail.
     simulation.fallbackOrder = [

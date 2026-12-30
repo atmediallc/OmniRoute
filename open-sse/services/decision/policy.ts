@@ -2,6 +2,8 @@
 import type { TaskPhase } from "./taskPhase.ts";
 import type { TaskActivitySignal } from "./taskActivity.ts";
 import { nativePhaseHint } from "./nativePhaseHints.ts";
+import { validatedDecisionProbabilities, validateNativeChoice } from "./choiceMath.ts";
+export { validatedDecisionProbabilities } from "./choiceMath.ts";
 import type { DecisionRoutingConfig } from "./schema.ts";
 import {
   normalizeScoringWeights,
@@ -43,22 +45,11 @@ export function decisionRejectionReason(
 ): string | null {
   if (!result.ok) return (result as DecisionChoiceFailure).reason;
   const answer = result as DecisionChoiceSuccess;
+  if (adaptive?.decider === "systemone") return validateNativeChoice(answer, options);
   if (typeof answer.choice !== "string") return "invalid_response";
   if (!Object.hasOwn(options, answer.choice)) return "out_of_menu";
   if (!Number.isFinite(answer.confidence) || answer.confidence < 0 || answer.confidence > 1) {
     return "invalid_response";
-  }
-  if (adaptive?.decider === "systemone") {
-    const distribution = validatedDecisionProbabilities(answer, options);
-    if (
-      !distribution ||
-      distribution[answer.choice] + 1e-6 < Math.max(...Object.values(distribution))
-    ) {
-      return "invalid_response";
-    }
-    // Confidence describes uncertainty, not an eligibility or security constraint.
-    // The native Choice remains authoritative even for a close contest.
-    return null;
   }
   if (minConfidence === undefined || answer.confidence >= minConfidence) return null;
   const floor = adaptive?.confidenceFloor;
@@ -81,32 +72,6 @@ export function decisionRejectionReason(
     }
   }
   return "low_confidence";
-}
-
-/** Partial or malformed distributions must not affect fallback ordering. */
-export function validatedDecisionProbabilities(
-  answer: DecisionChoiceSuccess,
-  options: Record<string, string>
-): Record<string, number> | undefined {
-  const probabilities = answer.probabilities;
-  if (!probabilities || typeof probabilities !== "object" || Array.isArray(probabilities)) {
-    return undefined;
-  }
-  const entries = Object.entries(probabilities);
-  if (
-    entries.length !== Object.keys(options).length ||
-    entries.some(
-      ([model, p]) =>
-        !Object.prototype.hasOwnProperty.call(options, model) ||
-        !Number.isFinite(p) ||
-        p < 0 ||
-        p > 1
-    ) ||
-    Math.abs(entries.reduce((sum, [, p]) => sum + p, 0) - 1) > 0.02
-  ) {
-    return undefined;
-  }
-  return Object.fromEntries(entries);
 }
 
 /** Rank positive-probability model alternatives; unranked targets keep the existing tail. */

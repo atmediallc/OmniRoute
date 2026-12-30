@@ -937,7 +937,8 @@ async function applyPromptCacheStage(
   deps: ResolveComboTargetPipelineDeps,
   orderedTargets: ResolvedComboTarget[],
   stickyStuck: boolean,
-  autoUsedExplicitRouter: boolean
+  autoUsedExplicitRouter: boolean,
+  nativeChoiceOwnsOrder = false
 ): Promise<ResolvedComboTarget[]> {
   const { strategy, body, combo, config, settings, log } = deps;
   const promptCacheAffinityEnabled = isPromptCacheAffinityEnabled(
@@ -969,7 +970,7 @@ async function applyPromptCacheStage(
     promptCacheAffinityTargets,
     body,
     promptCacheAffinityEnabled,
-    getStrategyTraits(strategy).promptCacheAffinityScope,
+    nativeChoiceOwnsOrder ? "model" : getStrategyTraits(strategy).promptCacheAffinityScope,
     resolveOccupancySessionKey(deps.relayOptions)
   );
   // Account expansion is meaningful even when affinity did not reorder targets
@@ -1147,7 +1148,8 @@ export async function resolveComboTargetPipeline(
     deps,
     orderedTargets,
     continuity.sticky.stuck,
-    autoUsedExplicitRouter
+    autoUsedExplicitRouter,
+    !!ordering.authoritativeDecisionModel
   );
 
   if (strategy === "auto") {
