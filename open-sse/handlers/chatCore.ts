@@ -745,6 +745,14 @@ async function handleChatCoreInner({
     modelServiceTier?: ModelServiceTierSelection;
   };
   let { provider, model, extendedContext } = modelInfo;
+  // Auxiliary task-intelligence calls are shadow probes: their rate-limit headers and
+  // bodies must not mutate shared limiter state (learned caps, minTime, 429 eviction).
+  const recordRateLimitHeaders: typeof updateFromHeaders = taskIntelligenceAuxiliary
+    ? () => {}
+    : updateFromHeaders;
+  const recordRateLimitBody: typeof updateFromResponseBody = taskIntelligenceAuxiliary
+    ? () => {}
+    : updateFromResponseBody;
   const getExecutorClientHeaders = () =>
     buildExecutorClientHeaders(clientRawRequest?.headers, userAgent, { provider, body });
   // Keep the selected rule across format conversion, retries and refreshed credentials.
@@ -4059,7 +4067,7 @@ async function handleChatCoreInner({
             message: persistentMessage,
             statusCode,
             cooldownMs: COOLDOWN_MS.gcpProjectRequired ?? 24 * 60 * 60 * 1000,
-            skipCooldownForProbe: false,
+            skipCooldownForProbe: true,
             label: "GCP project required",
             suffix: "routing to other accounts (enter a Project ID to restore)",
           });
@@ -4096,9 +4104,9 @@ async function handleChatCoreInner({
       }
     }
 
-    if (headers) updateFromHeaders(provider, errorConnectionId, headers, statusCode, targetModel);
+    if (headers) recordRateLimitHeaders(provider, errorConnectionId, headers, statusCode, targetModel);
     if (errorConnectionId && upstreamErrorBody !== null && upstreamErrorBody !== undefined) {
-      updateFromResponseBody(
+      recordRateLimitBody(
         provider,
         errorConnectionId,
         upstreamErrorBody,
@@ -4209,6 +4217,9 @@ async function handleChatCoreInner({
       providerResponse,
       providerUrl,
       translatedBody,
+      updateFromHeaders: recordRateLimitHeaders,
+      updateFromResponseBody: recordRateLimitBody,
+      taskIntelligenceAuxiliary,
     });
     if (streamingOutcome) {
       translatedBody = streamingOutcome.carry.translatedBody;
@@ -4356,8 +4367,8 @@ async function handleChatCoreInner({
       translateRequest,
       translatedBody,
       triedModels,
-      updateFromHeaders,
-      updateFromResponseBody,
+      updateFromHeaders: recordRateLimitHeaders,
+      updateFromResponseBody: recordRateLimitBody,
       updatePendingScope,
       updateProviderConnection,
       videoBridgeObserved,

@@ -730,8 +730,11 @@ export async function resolveAutoStrategyOrder(
       ? decisionConfig.config.taskIntelligence?.model : undefined;
   const classifierKeys = new Set(classifierModel ? selectionCandidates.filter((candidate) =>
     candidate.modelStr === classifierModel && candidate.circuitBreakerState === "CLOSED" &&
-    candidate.quotaRemaining > 0 && !candidate.quotaCutoffBlocked && !candidate.statusPenalty &&
-    !candidate.quotaUnreadable && !candidate.quotaSoftPenalty &&
+    // An unreadable quota snapshot is telemetry failure, not exhaustion (#15347);
+    // it must not disable the operator's explicit classifier model.
+    (candidate.quotaRemaining > 0 || candidate.quotaUnreadable === true) &&
+    !candidate.quotaCutoffBlocked && !candidate.statusPenalty &&
+    !candidate.quotaSoftPenalty &&
     !decisionOnly.has(candidate.model)).map((candidate) => candidate.executionKey) : []);
   const classifierTargets = classifierKeys.size ? scoredTargets
     .filter(({ target }) => classifierKeys.has(target.executionKey))
@@ -758,8 +761,9 @@ export async function resolveAutoStrategyOrder(
           );
           if (signal.aborted) return undefined;
           const healthy = candidates.filter((candidate) =>
-            candidate.circuitBreakerState === "CLOSED" && candidate.quotaRemaining > 0 &&
-            !candidate.quotaCutoffBlocked && !candidate.statusPenalty && !candidate.quotaUnreadable &&
+            candidate.circuitBreakerState === "CLOSED" &&
+            (candidate.quotaRemaining > 0 || candidate.quotaUnreadable === true) &&
+            !candidate.quotaCutoffBlocked && !candidate.statusPenalty &&
             !candidate.quotaSoftPenalty && !decisionOnly.has(candidate.model));
           return scoreAutoTargets(targets, healthy, "general", weights)[0]?.target;
         }

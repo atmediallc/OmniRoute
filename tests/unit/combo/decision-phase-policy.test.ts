@@ -93,7 +93,26 @@ test("phase hints only contain enumerated signals and eligible operator model ID
     economyModel: "cheap",
     strategicModel: "excluded",
   };
-  const instructions = phaseDecisionInstructions(config, {}, "testing", { cheap: "ordinary" });
+  const activity = {
+    goalPhase: "testing" as const,
+    activePhase: "testing" as const,
+    latestActivity: "none" as const,
+    confidence: "medium" as const,
+    source: "goal" as const,
+    counts: {},
+    unknownReasons: {},
+    historyTruncated: false,
+  };
+  const instructions = phaseDecisionInstructions(
+    config,
+    {},
+    "testing",
+    { cheap: "ordinary" },
+    undefined,
+    false,
+    undefined,
+    activity
+  );
   assert.match(instructions!, /phase: testing/);
   assert.match(instructions!, /cheap/);
   assert.doesNotMatch(instructions!, /excluded/);
@@ -140,10 +159,11 @@ test("native continuation distinguishes original architecture from recent activi
   assert.equal(activity.phase, "research");
   const instruction = phaseDecisionInstructions(
     { decider: "systemone", phaseAware: true, economyModel: "cheap", strategicModel: "strong" },
-    {}, activity.phase, { cheap: "routine", strong: "architecture" }, undefined, true
+    {}, activity.phase, { cheap: "routine", strong: "architecture" }, undefined, true,
+    undefined, activity.activity
   );
-  assert.match(instruction ?? "", /Agent continuation/);
-  assert.match(instruction ?? "", /Most recent observed activity: research/);
+  assert.match(instruction ?? "", /This is an agent continuation/);
+  assert.match(instruction ?? "", /Recent observed work phase: research/);
   assert.match(instruction ?? "", /not the next action/);
   assert.doesNotMatch(instruction ?? "", /PRIVATE OUTPUT/);
 });
@@ -181,8 +201,9 @@ test("compound or oversized shell commands never become routine activity hints",
 
 test("Claude Code and MCP activity uses only known operation labels", () => {
   for (const [tool, phase] of [
-    ["TodoWrite", "planning"],
-    ["TaskCreate", "planning"],
+    ["TodoWrite", "unknown"],
+    ["TaskCreate", "unknown"],
+    ["EnterPlanMode", "planning"],
     ["NotebookEdit", "implementation"],
     ["mcp__filesystem__read_file", "research"],
     ["mcp__filesystem__list_directory", "research"],
@@ -235,7 +256,7 @@ test("native shell activity recognizes bounded homogeneous lists without treatin
   }
 });
 
-test("native unknown activity retains only earlier recognized activity as a separate hint", () => {
+test("native unknown activity keeps earlier recognized activity as local diagnostic only", () => {
   const body = { messages: [
     { role: "user", content: "Design architecture" },
     ...call("Edit", { path: "PRIVATE" }),
@@ -248,8 +269,7 @@ test("native unknown activity retains only earlier recognized activity as a sepa
     { decider: "systemone", phaseAware: true }, {}, signal.phase, {}, undefined, true,
     signal.lastKnownPhase
   );
-  assert.match(instructions ?? "", /Earlier recognized activity in this turn: implementation/);
-  assert.match(instructions ?? "", /not evidence that the work is routine/);
+  assert.doesNotMatch(instructions ?? "", /Earlier recognized activity/);
   assert.doesNotMatch(instructions ?? "", /PRIVATE/);
   assert.equal(analyzeTaskPhase({ messages: [...body.messages, { role: "user", content: "New task" }] }, undefined, true).lastKnownPhase, undefined);
 });
