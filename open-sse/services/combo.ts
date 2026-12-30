@@ -512,13 +512,9 @@ export async function buildAutoCandidates(
       const historicalStdDev = Number(historicalModelMetric?.latencyStdDev);
       const historicalSuccessRate = Number(historicalModelMetric?.successRate); // 0..1
 
-      const p95LatencyMs = hasHistoricalSignal
-        ? Number.isFinite(historicalP95Latency) && historicalP95Latency > 0
-          ? historicalP95Latency
-          : bootstrapMs(model, poolMedian)
-        : Number.isFinite(avgLatency) && avgLatency > 0
-          ? avgLatency
-          : bootstrapMs(model, poolMedian);
+      const measuredLatency = hasHistoricalSignal ? historicalP95Latency : avgLatency;
+      const latencyAssumed = !(Number.isFinite(measuredLatency) && measuredLatency > 0);
+      const p95LatencyMs = latencyAssumed ? bootstrapMs(model, poolMedian) : measuredLatency;
 
       const errorRate = hasHistoricalSignal
         ? Number.isFinite(historicalSuccessRate) &&
@@ -652,6 +648,7 @@ export async function buildAutoCandidates(
         costPer1MTokens,
         pricingSource: tokenPricing ? ("catalog" as const) : ("unknown" as const),
         p95LatencyMs,
+        latencyAssumed,
         latencyStdDev,
         errorRate,
         ...speedTelemetry,
