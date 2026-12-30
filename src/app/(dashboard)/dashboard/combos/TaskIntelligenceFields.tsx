@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import Checkbox from "@/shared/components/Checkbox";
 import Input from "@/shared/components/Input";
-import { buildGlobalModelList, filterGlobalModelList } from "@/lib/combos/builderDraft";
+import { buildGlobalModelList, filterGlobalModelList, parseQualifiedModel } from "@/lib/combos/builderDraft";
 import NumberInput from "@/shared/components/NumberInput";
 import Select from "@/shared/components/Select";
 import type { DecisionDraft } from "@/lib/combos/decisionModelDraft";
@@ -30,22 +30,22 @@ export default function TaskIntelligenceFields({ t, draft, update, inventoryProv
   const current: TaskIntelligenceConfig = draft.taskIntelligence ?? { mode: "local" };
   const [query, setQuery] = useState("");
   const inventory = useMemo(() => buildGlobalModelList(inventoryProviders), [inventoryProviders]);
-  const protectedModels = new Set(draft.decisionOnlyModels ?? []);
+  const protectedModels = new Set((draft.decisionOnlyModels ?? []).flatMap((id) => [id, parseQualifiedModel(id)?.modelId ?? id]));
   const eligible = inventory.filter((entry) => {
     const model = entry.step.model;
     return typeof model === "string" && model.includes("/") && !model.startsWith("auto/") &&
       !protectedModels.has(model) && !protectedModels.has(entry.modelId) &&
       !protectedModels.has(entry.providerId + "/" + entry.modelId);
   });
-  const models = [...new Set(eligible.map((entry) => entry.step.model))];
+  const models = new Set(eligible.map((entry) => entry.step.model));
   const visible = filterGlobalModelList(eligible, query);
-  const options = new Map(visible.map((entry) => [
+  const options = new Map<string, { value: string; label: string; disabled?: boolean }>(visible.map((entry) => [
     entry.step.model,
     { value: entry.step.model, label: entry.providerName + " / " + entry.modelName + " (" + entry.step.model + ")" },
   ]));
   // Keep a saved value visible even when a search hides it or it disappears from the inventory.
   if (current.model && !options.has(current.model)) {
-    options.set(current.model, { value: current.model, label: current.model });
+    options.set(current.model, { value: current.model, label: current.model, disabled: !models.has(current.model) });
   }
   const patch = (value: Partial<TaskIntelligenceConfig>) =>
     update({ taskIntelligence: { ...current, ...value } });
@@ -56,7 +56,7 @@ export default function TaskIntelligenceFields({ t, draft, update, inventoryProv
         value={current.mode}
         onChange={(event) => {
           const mode = event.target.value as TaskIntelligenceConfig["mode"];
-          const economy = models.find((model) => model === draft.economyModel || model.slice(model.indexOf("/") + 1) === draft.economyModel);
+          const economy = [...models].find((model) => model === draft.economyModel || parseQualifiedModel(model)?.modelId === draft.economyModel);
           patch({ mode, ...(mode !== "local" && !current.model && economy ? { model: economy } : {}) });
         }}
         options={[
@@ -72,10 +72,13 @@ export default function TaskIntelligenceFields({ t, draft, update, inventoryProv
         />
         <Select native label={getI18nOrFallback(t, "taskIntelligenceModel", "Analysis model")}
           value={current.model ?? ""}
-          onChange={(event) => patch({ model: event.target.value || undefined })}
+          onChange={(event) => {
+            const model = event.target.value;
+            if (!model || models.has(model)) patch({ model: model || undefined });
+          }}
           options={[{ value: "", label: getI18nOrFallback(t, "taskIntelligenceChoose", "Select from model inventory") },
             ...options.values()]} />
-        {current.model && !models.includes(current.model) && (
+        {current.model && !models.has(current.model) && (
           <p role="status" className="text-xs text-text-muted">{getI18nOrFallback(t, "taskIntelligenceMissing", "Saved analysis model is no longer eligible in the inventory. Select another model.")}</p>
         )}
         <p className="text-xs text-text-muted">{getI18nOrFallback(t, "taskIntelligencePrivacy", "By default, the analysis model receives bounded activity labels and explicit outcome counters only, not the user's text, raw commands or tool results. Additional model usage may incur charges. If unavailable or over the time limit, Jev continues independently.")}</p>

@@ -66,3 +66,10 @@ test("bounded history does not count all old events as current progress", () => 
   const body = { messages: [{ role: "user", content: "old" }, ...Array.from({ length: 100 }, () => ({ role: "tool", is_error: true }))] };
   assert.equal(collectTaskEvidence(body, { state: "old", source: "messages", index: 0, continuation: true }).reportedErrors, 32);
 });
+
+test("supporting reads do not contradict a trusted implementation phase", () => {
+  const observed: TaskEvidence = { ...evidence, observedPhase: "implementation", observedPhaseTrusted: true,
+    recent: [["research", "implementation"]] };
+  assert.equal(resolvedIntelligencePhase(observed, answer), "implementation");
+  assert.doesNotMatch(taskIntelligenceHint(observed, answer)!, /Observed recent mixed work/);
+});

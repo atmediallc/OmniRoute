@@ -1296,3 +1296,14 @@ test("task intelligence enriches Jev without selecting or rejecting its winner",
   assert.equal(result.acceptedDecisionModel, "capable");
   assert.equal(result.model, "capable");
 });
+
+test("invalid stored Task Intelligence does not suppress a valid native Jev decision", async () => {
+  const spy = spyDecider(picked("capable", 0.2));
+  const strategy = new DecisionStrategyImpl({ fallback: rules, isEnabled: () => true, createDecider: spy.createDecider });
+  const result = await strategy.selectAsync(pool, context({
+    decider: "systemone", taskIntelligence: { mode: "hybrid", timeoutMs: -1 },
+  }));
+  assert.equal(spy.requests.length, 1);
+  assert.equal(result.acceptedDecisionModel, "capable");
+  assert.match(result.reason, /taskIntelligence=invalid_config/);
+});

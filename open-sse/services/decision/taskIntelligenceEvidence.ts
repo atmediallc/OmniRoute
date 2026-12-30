@@ -65,7 +65,8 @@ export function collectTaskEvidence(
     continuation: turn.continuation,
     reportedErrors,
     reportedSuccesses,
-    historyTruncated: phase?.activity?.historyTruncated ?? false,
+    historyTruncated: (phase?.activity?.historyTruncated ?? false) ||
+      (turn.continuation && Array.isArray(items) && items.length - turn.index - 1 > 32),
   };
 }
 
@@ -96,8 +97,12 @@ export function parseTaskAssessment(text: string, threshold: number): TaskAssess
 /** A known mixed batch is not an unknown single phase. Preserve the observation. */
 export function knownMixedActivity(evidence: TaskEvidence): IntelligencePhase[] {
   const recent = evidence.recent[0] ?? [];
-  const substantive = recent.filter((kind) => kind !== "routine" && kind !== "unknown" && kind !== "mixed");
-  return !recent.includes("unknown") && substantive.length > 1 ? substantive : [];
+  const substantive = [...new Set(recent.filter((kind) =>
+    kind !== "routine" && kind !== "unknown" && kind !== "mixed"))];
+  // Read-only inspection can support one substantive action, matching the
+  // native activity classifier rather than contradicting its observed phase.
+  const nonRead = substantive.filter((kind) => kind !== "research");
+  return !recent.includes("unknown") && nonRead.length > 1 ? substantive : [];
 }
 
 /** An opaque script/runtime name is not evidence of its purpose. */

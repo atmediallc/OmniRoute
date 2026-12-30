@@ -21,6 +21,7 @@
  */
 
 import { isRecord } from "./comboData.ts";
+import { activeAnalysisConnections, admitAnalysisConnections } from "../decision/analysisInventoryAdmission.ts";
 import { logger } from "../../utils/logger.ts";
 import { sanitizeErrorMessage } from "../../utils/error.ts";
 import type {
@@ -810,10 +811,11 @@ async function loadAdmittedSyncedModels(providerId: string) {
 /** Chat-selectable, non-hidden model ids a restricted provider contributes to the pool. */
 async function resolveRestrictedProviderModelIds(
   providerId: string,
-  hiddenModels: ReadonlySet<string> | undefined
+  hiddenModels: ReadonlySet<string> | undefined,
+  admittedSnapshot?: Awaited<ReturnType<typeof loadAdmittedSyncedModels>>
 ): Promise<string[]> {
   const [admitted, customModelsRaw] = await Promise.all([
-    loadAdmittedSyncedModels(providerId),
+    admittedSnapshot ?? loadAdmittedSyncedModels(providerId),
     getCustomModels(providerId),
   ]);
   const syncedModels = filterChatSelectableModels(providerId, admitted.models);
@@ -894,20 +896,27 @@ export async function resolveAnalysisInventoryTargets(
   const raw = await getCachedProviderPoolConnections({ provider, isActive: true });
   if (signal.aborted || !Array.isArray(raw)) return [];
   const scope = normalizeAutoConnectionScope(allowedConnections);
-  let connections = raw.filter((connection): connection is ActiveConnectionRecord =>
-    typeof connection?.id === "string" && connection.id.length > 0 &&
-    connection.provider === provider && connection.isActive !== false &&
-    (!scope || scope.has(connection.id)));
+  let connections = activeAnalysisConnections(raw, provider, scope);
   if (!connections.length) return [];
   if (hasNativeAutoComboInventory(provider)) {
     const models = await getNativeAutoComboCandidates(provider, connections, getProviderModels(provider));
     const admitted = models.find((entry) => entry.modelId === model);
-    if (!admitted) return [];
+    if (!admitted || filterChatSelectableModels(provider, [{ id: model }]).length === 0) return [];
     const ids = new Set(admitted.allowedConnectionIds);
     connections = connections.filter((connection) => ids.has(connection.id));
   } else {
-    const models = await resolveRestrictedProviderModelIds(provider, hidden);
+    const [stored, refs] = await Promise.all([
+      getSyncedAvailableModelsByConnection(provider),
+      getActiveConnectionAdmissionRefs(provider),
+    ]);
+    if (signal.aborted) return [];
+    const admitted = admitSyncedModelsByConnection(provider, stored, refs);
+    const models = await resolveRestrictedProviderModelIds(provider, hidden, {
+      models: unionAdmittedModels(admitted),
+      freeOnlyExhausted: admitted.freeOnlyExhausted,
+    });
     if (!models.includes(model)) return [];
+    connections = admitAnalysisConnections(connections, refs, admitted.byConnection, model);
   }
   if (signal.aborted) return [];
   const targets: ResolvedComboTarget[] = [];

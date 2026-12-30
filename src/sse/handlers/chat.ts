@@ -1485,8 +1485,8 @@ async function handleAdmittedChat(
           {
             sessionId: target?.taskIntelligenceAuxiliary ? "" : sessionId,
             sessionAffinityKey: target?.taskIntelligenceAuxiliary ? undefined : sessionAffinityKey,
-            forceLiveComboTest: isComboLiveTest,
-            automatedProbe: isAutomatedProbe,
+            forceLiveComboTest: !target?.taskIntelligenceAuxiliary && isComboLiveTest,
+            automatedProbe: !target?.taskIntelligenceAuxiliary && isAutomatedProbe,
             ...(target?.taskIntelligenceAuxiliary
               ? { authorizationContextModel: m, comboGrantsTargets: false }
               : resolvedPolicy.comboAuthorizationOptions(apiKeyInfo, comboPolicyName, isVirtualAutoCombo)),
@@ -1503,7 +1503,7 @@ async function handleAdmittedChat(
             comboExecutionKey: target?.executionKey || target?.stepId || null,
             skipUpstreamRetry: target?.failoverBeforeRetry ?? false,
             ...comboTargetSelectionOptions(target),
-            ignoreCachedQuotaExhaustion: target?.ignoreCachedQuotaExhaustion === true,
+            ignoreCachedQuotaExhaustion: !target?.taskIntelligenceAuxiliary && target?.ignoreCachedQuotaExhaustion === true,
             preselectedCredentials: target?.taskIntelligenceAuxiliary ? undefined : takeComboPreselectedCredentials(m, target),
             cachedSettings: settings,
             providerId: comboTargetCredentialProviderId(target),
@@ -1528,7 +1528,7 @@ async function handleAdmittedChat(
             // log id 1784418258231-14961a.
             modelAbortSignal: target?.modelAbortSignal ?? null,
             trafficType: trafficTypeOf(target),
-            comboStalledConnections,
+            comboStalledConnections: target?.taskIntelligenceAuxiliary ? undefined : comboStalledConnections,
             revokedCredentialFailoverGuard,
             fallbackAttempts: target?.fallbackAttempts,
             comboFirstOutput: target?.comboFirstOutput ?? null,
@@ -2143,7 +2143,7 @@ async function handleSingleModelChat(
   if (probeRefusal) return probeRefusal;
   const budgetRejection = rejectIfMeteredBudgetExceeded(apiKeyInfo?.id, provider, modelStr);
   if (budgetRejection) return budgetRejection;
-  const bypassProviderQuotaPolicy = hasProviderQuotaBypassScope(apiKeyInfo?.scopes);
+  const bypassProviderQuotaPolicy = !runtimeOptions.taskIntelligenceAuxiliary && hasProviderQuotaBypassScope(apiKeyInfo?.scopes);
   const forcedConnectionId =
     typeof runtimeOptions.forcedConnectionId === "string"
       ? runtimeOptions.forcedConnectionId.trim()
@@ -2160,9 +2160,10 @@ async function handleSingleModelChat(
   );
   const effectiveAllowedConnections = restrictions.allowedConnections;
 
+  const bypassFixedConnectionGates = hasForcedConnection && !runtimeOptions.taskIntelligenceAuxiliary;
   const bypassReason = forceLiveComboTest
     ? "combo live test"
-    : hasForcedConnection
+    : bypassFixedConnectionGates
       ? "fixed combo step connection"
       : undefined;
 
@@ -2175,8 +2176,8 @@ async function handleSingleModelChat(
   if (pressureGuard) return pressureGuard.response;
   const providerProfile = await getRuntimeProviderProfile(provider);
   const gate = await checkPipelineGates(provider, model, {
-    ignoreCircuitBreaker: forceLiveComboTest || hasForcedConnection,
-    ignoreModelCooldown: forceLiveComboTest || hasForcedConnection,
+    ignoreCircuitBreaker: forceLiveComboTest || bypassFixedConnectionGates,
+    ignoreModelCooldown: forceLiveComboTest || bypassFixedConnectionGates,
     providerProfile,
     ...(bypassReason ? { bypassReason } : {}),
   });
@@ -2845,7 +2846,7 @@ async function handleSingleModelChat(
         execution = await dispatchChatWithAffinityEviction(
           {
             trustedComboLiveTest: forceLiveComboTest,
-            bypassCircuitBreaker: forceLiveComboTest || hasForcedConnection,
+            bypassCircuitBreaker: forceLiveComboTest || bypassFixedConnectionGates,
             breaker,
             body: requestBody,
             provider,

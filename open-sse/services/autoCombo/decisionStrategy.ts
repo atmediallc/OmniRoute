@@ -161,9 +161,20 @@ export class DecisionStrategyImpl implements RouterStrategy {
     } else {
       // The bounded auxiliary stage precedes the independent Jev flight; it
       // cannot consume Jev's deadline or return a model selection.
-      if (kind === "systemone" && config.taskIntelligence) {
-        intelligence = await enrichTaskIntelligence(config.taskIntelligence, decision, turn, phase);
-        recordDecisionMetric(metricName, { kind: "taskIntelligence", status: intelligence.status, latencyMs: intelligence.latencyMs, resolvedPhase: intelligence.resolvedPhase });
+      if (kind === "systemone") {
+        if (decision.config?.valid && decision.config.taskIntelligenceInvalid) {
+          intelligence = { status: "invalid_config", latencyMs: 0 };
+        } else if (config.taskIntelligence) {
+          intelligence = await enrichTaskIntelligence(config.taskIntelligence, decision, turn, phase);
+        }
+        if (intelligence) {
+          recordDecisionMetric(metricName, {
+            kind: "taskIntelligence",
+            status: intelligence.status,
+            latencyMs: intelligence.latencyMs,
+            resolvedPhase: intelligence.resolvedPhase,
+          });
+        }
       }
       const baseInstructions = phaseDecisionInstructions(
         config,

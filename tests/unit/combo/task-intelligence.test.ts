@@ -118,3 +118,24 @@ test("inventory lookup shares the auxiliary deadline and never dispatches late",
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(dispatches, 0);
 });
+
+test("HTTP errors are unavailable rather than an analytical abstention", async () => {
+  const result = await enrichTaskIntelligence(config, {
+    classifierTargets: [target],
+    dispatch: async () => new Response("private upstream error", { status: 429 }),
+  }, turn, phase);
+  assert.equal(result.status, "unavailable");
+  assert.doesNotMatch(JSON.stringify(result), /private upstream error/);
+});
+
+test("a stalled successful response body is cancelled at the auxiliary deadline", async () => {
+  let cancelled = false;
+  const result = await enrichTaskIntelligence(config, {
+    classifierTargets: [target],
+    dispatch: async () => new Response(new ReadableStream({
+      cancel() { cancelled = true; },
+    })),
+  }, turn, phase);
+  assert.equal(result.status, "timeout");
+  assert.equal(cancelled, true);
+});

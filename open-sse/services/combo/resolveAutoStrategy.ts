@@ -725,11 +725,13 @@ export async function resolveAutoStrategyOrder(
   const classifierModel = nativeDecision && decisionConfig?.valid &&
     decisionConfig.config.taskIntelligence?.mode !== "local" &&
     !(typeof budgetCap === "number" && budgetCap > 0) &&
-    !config.budgetCalls && !config.budgetWindowMs
+    !config.budgetCalls && !config.budgetWindowMs &&
+    !combo.config?.budgetCalls && !combo.config?.budgetWindowMs
       ? decisionConfig.config.taskIntelligence?.model : undefined;
   const classifierKeys = new Set(classifierModel ? selectionCandidates.filter((candidate) =>
     candidate.modelStr === classifierModel && candidate.circuitBreakerState === "CLOSED" &&
-    candidate.quotaRemaining > 0 && !candidate.statusPenalty && !candidate.quotaUnreadable &&
+    candidate.quotaRemaining > 0 && !candidate.quotaCutoffBlocked && !candidate.statusPenalty &&
+    !candidate.quotaUnreadable && !candidate.quotaSoftPenalty &&
     !decisionOnly.has(candidate.model)).map((candidate) => candidate.executionKey) : []);
   const classifierTargets = classifierKeys.size ? scoredTargets
     .filter(({ target }) => classifierKeys.has(target.executionKey))
@@ -745,8 +747,13 @@ export async function resolveAutoStrategyOrder(
             classifierModel, decisionOnly, deps.apiKeyAllowedConnections ?? null, signal
           );
           if (!targets.length || signal.aborted) return undefined;
+          // Do not bypass a member's restrictions via a differently spelled
+          // provider/model address. The resolved inventory id is authoritative.
+          const resolvedId = parseModel(targets[0].stepId).model;
+          if (resolvedId && [...deps.orderedTargets, ...eligibleTargets].some((target) =>
+            parseModel(target.modelStr).model === resolvedId)) return undefined;
           const candidates = await buildAutoCandidates(
-            targets, combo.name, undefined, resetWindowConfig, autoCandidateResilienceSettings,
+            targets, combo.name, undefined, resetWindowConfig, resilienceSettings,
             deps.apiKeyAllowedConnections ?? null
           );
           if (signal.aborted) return undefined;
@@ -754,8 +761,7 @@ export async function resolveAutoStrategyOrder(
             candidate.circuitBreakerState === "CLOSED" && candidate.quotaRemaining > 0 &&
             !candidate.quotaCutoffBlocked && !candidate.statusPenalty && !candidate.quotaUnreadable &&
             !candidate.quotaSoftPenalty && !decisionOnly.has(candidate.model));
-          const ranked = scoreAutoTargets(targets, healthy, "general", weights);
-          return ranked.sort((a, b) => b.score - a.score)[0]?.target;
+          return scoreAutoTargets(targets, healthy, "general", weights)[0]?.target;
         }
       : undefined;
   const heldCandidate = await findHeldCandidate(deps, eligibleTargets, selectionCandidates);
