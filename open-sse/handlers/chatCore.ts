@@ -1549,6 +1549,7 @@ async function handleChatCoreInner({
   // A fallback can have its own defaults, and the existing cache keys do not cover
   // all of these parameters. Keep requests for this provider out of response reuse.
   const semanticCacheEnabled =
+    !taskIntelligenceAuxiliary &&
     modelRequestDefaultsById.size === 0 && isSemanticCacheEnabled(settings, apiKeyInfo);
 
   const reqLogger = await createRequestLogger(sourceFormat, targetFormat, model, {

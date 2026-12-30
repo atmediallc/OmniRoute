@@ -10,7 +10,10 @@
  */
 
 import { executeChatWithBreaker } from "./chatHelpers";
-import { INTERNAL_REQUEST_TYPE_TASK_INTELLIGENCE, runWithCallLogRequestType } from "@/lib/usage/callLogRequestTypeContext";
+import {
+  INTERNAL_REQUEST_TYPE_TASK_INTELLIGENCE,
+  runWithCallLogRequestType,
+} from "@/lib/usage/callLogRequestTypeContext";
 import { resolveDispatchClientRawRequest } from "./chat/clientRawRequest.ts";
 import { failoverOnlyConnectionIdsForRequest } from "./chat/failoverOnlyResponse.ts";
 import type { ComboFirstOutputHook } from "@omniroute/open-sse/services/combo/nonStreamFirstOutput.ts";
@@ -108,19 +111,24 @@ export async function dispatchChatWithAffinityEviction(
 
   let dispatched: Awaited<ReturnType<typeof executeChatWithBreaker>>;
   try {
+    const auxiliary = runtimeOptions.taskIntelligenceAuxiliary === true;
+    const rawRequest = auxiliary
+      ? { ...args.clientRawRequest, body: { model: args.runtimeModelInfo?.model ?? args.model } }
+      : args.clientRawRequest;
     const execute = () => executeChatWithBreaker({
       ...args,
-      taskIntelligenceAuxiliary: runtimeOptions.taskIntelligenceAuxiliary === true,
+      taskIntelligenceAuxiliary: auxiliary,
+      ...(auxiliary ? { trafficType: "shadow" as const, comboNoLog: true } : {}),
       usedConnectionIds: failoverOnlyConnectionIdsForRequest(
         runtimeOptions.revokedCredentialFailoverGuard
       ),
       clientRawRequest: resolveDispatchClientRawRequest(
-        args.clientRawRequest,
+        rawRequest,
         runtimeOptions.modelAbortSignal,
         runtimeOptions.comboFirstOutput
       ),
     });
-    dispatched = await (runtimeOptions.taskIntelligenceAuxiliary
+    dispatched = await (auxiliary
       ? runWithCallLogRequestType(INTERNAL_REQUEST_TYPE_TASK_INTELLIGENCE, execute)
       : execute());
   } catch (dispatchErr) {

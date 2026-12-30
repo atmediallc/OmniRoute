@@ -7,7 +7,7 @@ import { buildGlobalModelList, parseQualifiedModel } from "@/lib/combos/builderD
 import NumberInput from "@/shared/components/NumberInput";
 import Select from "@/shared/components/Select";
 import type { DecisionDraft } from "@/lib/combos/decisionModelDraft";
-import { TASK_INTELLIGENCE_DEFAULTS, type TaskIntelligenceConfig } from "@omniroute/open-sse/services/decision/taskIntelligenceConfig.ts";
+import { analysisModelIdSchema, TASK_INTELLIGENCE_DEFAULTS, type TaskIntelligenceConfig } from "@omniroute/open-sse/services/decision/taskIntelligenceConfig.ts";
 
 type Translator = { (key: string): string; has?: (key: string) => boolean };
 
@@ -20,7 +20,7 @@ function getI18nOrFallback(t: Translator, key: string, fallback: string): string
   return fallback;
 }
 
-/** Native-only, opt-in auxiliary task analysis. Two primary controls. */
+/** Native-only, opt-in auxiliary task analysis with a single inventory selection. */
 export default function TaskIntelligenceFields({ t, draft, update, inventoryProviders }: {
   t: Translator;
   draft: DecisionDraft;
@@ -33,7 +33,7 @@ export default function TaskIntelligenceFields({ t, draft, update, inventoryProv
     const protectedModels = new Set((draft.decisionOnlyModels ?? []).flatMap((id) => [id, parseQualifiedModel(id)?.modelId ?? id]));
     return inventory.filter((entry) => {
       const model = entry.step.model;
-      return typeof model === "string" && model.includes("/") && !model.startsWith("auto/") &&
+      return analysisModelIdSchema.safeParse(model).success && !model.startsWith("auto/") &&
         !protectedModels.has(model) && !protectedModels.has(entry.modelId) &&
         !protectedModels.has(entry.providerId + "/" + entry.modelId);
     });
@@ -48,7 +48,9 @@ export default function TaskIntelligenceFields({ t, draft, update, inventoryProv
         value={current.mode}
         onChange={(event) => {
           const mode = event.target.value as TaskIntelligenceConfig["mode"];
-          const economy = [...models].find((model) => model === draft.economyModel || parseQualifiedModel(model)?.modelId === draft.economyModel);
+          const exact = draft.economyModel && models.has(draft.economyModel) ? draft.economyModel : undefined;
+          const matching = [...models].filter((model) => parseQualifiedModel(model)?.modelId === draft.economyModel);
+          const economy = exact ?? (matching.length === 1 ? matching[0] : undefined);
           patch({ mode, ...(mode !== "local" && !current.model && economy ? { model: economy } : {}) });
         }}
         options={[

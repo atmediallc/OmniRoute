@@ -119,7 +119,7 @@ describe("DecisionModelSection", () => {
     expect((screen.getByRole("button", { name: "Select: Cheap (OpenAI)" }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.queryByRole("button", { name: "Select: Capable (Anthropic)" })).toBeNull();
     expect(lastDecision(onConfig).taskIntelligence).toMatchObject({ mode: "hybrid", model: "openai/cheap" });
-    fireEvent.change(screen.getByLabelText("Search model inventory"), { target: { value: "classifier" } });
+    fireEvent.change(screen.getByLabelText("Search model inventory"), { target: { value: "openai/classifier" } });
     expect(screen.queryByRole("button", { name: "Select: Cheap (OpenAI)" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Select: Classifier (OpenAI)" }));
     expect(lastDecision(onConfig).taskIntelligence).toMatchObject({ mode: "hybrid", model: "openai/classifier" });

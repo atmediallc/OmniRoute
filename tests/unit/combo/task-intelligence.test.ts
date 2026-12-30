@@ -152,3 +152,22 @@ test("analysis timeout permits explicit bounded latency without changing the def
   }
   assert.equal(TASK_INTELLIGENCE_DEFAULTS.timeoutMs, 1500);
 });
+
+
+test("hybrid analysis can use explicit tool failures without exposing raw output", async () => {
+  let calls = 0;
+  const opaque = { ...phase, recentActivities: [["unknown"]] } as TaskPhaseSignal;
+  const decision: DecisionRoutingContext = {
+    body: { messages: [{ role: "user", content: "PRIVATE_GOAL" }, { role: "tool", is_error: true, content: "PRIVATE_OUTPUT" }] },
+    classifierTargets: [target],
+    dispatch: async (body) => {
+      calls++;
+      assert.doesNotMatch(JSON.stringify(body), /PRIVATE_/);
+      return response(answer);
+    },
+  };
+  const result = await enrichTaskIntelligence(config, decision, turn, opaque);
+  assert.equal(calls, 1);
+  assert.equal(result.status, "classified");
+  assert.equal(result.resolvedPhase, "unknown");
+});

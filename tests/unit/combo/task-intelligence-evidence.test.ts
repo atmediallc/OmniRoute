@@ -80,3 +80,12 @@ test("partial mixed evidence reaches Jev without claiming a resolved phase", () 
   assert.equal(resolvedIntelligencePhase(partial), "unknown");
   assert.match(taskIntelligenceHint(partial)!, /Partial recent observed activity: implementation, testing/);
 });
+
+
+test("explicit tool failure permits a next-action hypothesis, not a fabricated phase or complexity", () => {
+  const opaque: TaskEvidence = { ...evidence, recent: [["unknown"]], shellFamilies: ["opaque"], reportedErrors: 1 };
+  assert.equal(resolvedIntelligencePhase(opaque, answer), "unknown");
+  const hint = taskIntelligenceHint(opaque, answer)!;
+  assert.match(hint, /hypothesis about next work: testing/);
+  assert.doesNotMatch(hint, /inferred work phase|estimated complexity/);
+});

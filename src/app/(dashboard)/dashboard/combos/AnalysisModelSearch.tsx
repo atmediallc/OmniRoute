@@ -11,7 +11,11 @@ const PAGE_SIZE = 50;
 const QUICK_PRESETS = ["DeepSeek", "Flash", "GPT", "Gemini", "Kimi", "Qwen", "Sonnet"];
 
 function label(t: Translator, key: string, fallback: string, values?: Record<string, unknown>) {
-  return t.has?.(key) ? t(key, values) : fallback;
+  try {
+    return t.has?.(key) ? t(key, values) : fallback;
+  } catch {
+    return fallback;
+  }
 }
 
 /** Single-model variant of the global inventory search. Never adds combo steps. */
@@ -22,11 +26,16 @@ export default function AnalysisModelSearch({ t, entries, selected, onSelect }: 
   onSelect: (model: string | undefined) => void;
 }) {
   const [query, setQuery] = useState("");
-  const [limit, setLimit] = useState(PAGE_SIZE);
+  const [page, setPage] = useState(0);
   const unique = useMemo(() => [...new Map(entries.map((entry) => [entry.step.model, entry])).values()], [entries]);
   const matches = useMemo(() => filterGlobalModelList(unique, query), [unique, query]);
   const current = unique.find((entry) => entry.step.model === selected);
-  const search = (value: string) => { setQuery(value); setLimit(PAGE_SIZE); };
+  const pageCount = Math.max(1, Math.ceil(matches.length / PAGE_SIZE));
+  const currentPage = Math.min(page, pageCount - 1);
+  const search = (value: string) => {
+    setQuery(value);
+    setPage(0);
+  };
   const title = label(t, "taskIntelligenceModel", "Analysis model");
   return (
     <section aria-label={title} className="space-y-2 rounded border border-border p-3">
@@ -71,7 +80,7 @@ export default function AnalysisModelSearch({ t, entries, selected, onSelect }: 
         {matches.length === 0 && <p className="p-4 text-center text-xs text-text-muted">
           {label(t, "builderGlobalNoResults", "No model found.", { query })}
         </p>}
-        {matches.slice(0, limit).map((entry) => {
+        {matches.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE).map((entry) => {
           const active = entry.step.model === selected;
           return <div key={entry.step.model} className="flex items-center justify-between gap-2 px-3 py-2 text-xs hover:bg-bg-subtle">
             <div className="min-w-0 flex-1">
@@ -86,12 +95,14 @@ export default function AnalysisModelSearch({ t, entries, selected, onSelect }: 
             </Button>
           </div>;
         })}
-        {matches.length > limit && <div className="p-2 text-center">
-          <Button type="button" variant="ghost" size="sm" onClick={() => setLimit((value) => value + PAGE_SIZE)}>
-            {label(t, "taskIntelligenceShowMore", "Show more")} ({matches.length - limit})
-          </Button>
-        </div>}
       </div>
+      {pageCount > 1 && <div className="flex items-center justify-between gap-2">
+        <Button type="button" size="sm" variant="ghost" disabled={currentPage === 0}
+          onClick={() => setPage(currentPage - 1)}>{label(t, "previous", "Previous")}</Button>
+        <span className="text-xs text-text-muted">{currentPage + 1} / {pageCount}</span>
+        <Button type="button" size="sm" variant="ghost" disabled={currentPage + 1 >= pageCount}
+          onClick={() => setPage(currentPage + 1)}>{label(t, "next", "Next")}</Button>
+      </div>}
     </section>
   );
 }

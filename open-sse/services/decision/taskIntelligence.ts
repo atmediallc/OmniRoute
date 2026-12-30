@@ -38,7 +38,7 @@ export async function enrichTaskIntelligence(
     const localResult = (status: TaskIntelligenceStatus) => result(status, local, localPhase);
     if (config.mode === "local" || (config.mode === "hybrid" && localPhase !== "unknown")) return localResult("local");
     // In hybrid mode, do not pay a model to guess from no useful evidence.
-    if (config.mode === "hybrid" && ((evidence.continuation && !hasRecentTaskEvidence(evidence)) ||
+    if (config.mode === "hybrid" && ((evidence.continuation && !hasRecentTaskEvidence(evidence) && evidence.reportedErrors === 0) ||
         (!evidence.continuation && evidence.goalPhase === "unknown" && config.includeGoalText !== true)))
       return localResult("insufficient_evidence");
 

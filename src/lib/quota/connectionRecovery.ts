@@ -349,7 +349,12 @@ const TRUE_ENV_VALUES = new Set(["1", "true", "yes", "on"]);
 
 declare global {
   var __omnirouteConnRecovery:
-    { initialized: boolean; interval: ReturnType<typeof setInterval> | null } | undefined;
+    {
+      initialized: boolean;
+      interval: ReturnType<typeof setInterval> | null;
+      startupTimer?: ReturnType<typeof setTimeout> | null;
+      running?: boolean;
+    } | undefined;
 }
 
 function getRecoveryState() {
@@ -408,14 +413,13 @@ export function initConnectionRecoveryScheduler(): void {
     warn: (msg: string) => console.warn(msg),
   };
 
-  let running = false;
   const runTick = () => {
-    if (running) return;
-    running = true;
+    if (!state.initialized || state.running) return;
+    state.running = true;
     void runConnectionRecoveryTick({ logger: tickLogger }).catch((err: unknown) => {
       const msg = err instanceof Error ? err.message : String(err);
       console.warn(`${RECOVERY_LOG_PREFIX} tick error (non-fatal): ${msg}`);
-    }).finally(() => { running = false; });
+    }).finally(() => { state.running = false; });
   };
 
   console.log(
@@ -424,16 +428,21 @@ export function initConnectionRecoveryScheduler(): void {
 
   // Delay the first tick a little so it never piles onto cold-start work.
   const timer = setTimeout(() => {
+    if (!state.initialized || state.startupTimer !== timer) return;
+    state.startupTimer = null;
     runTick();
     state.interval = setInterval(runTick, tickMs);
     (state.interval as { unref?: () => void } | undefined)?.unref?.();
   }, 15_000);
+  state.startupTimer = timer;
   (timer as { unref?: () => void } | undefined)?.unref?.();
 }
 
 /** Stop the scheduler (tests / hot-reload). */
 export function stopConnectionRecoveryScheduler(): void {
   const state = getRecoveryState();
+  if (state.startupTimer) clearTimeout(state.startupTimer);
+  state.startupTimer = null;
   if (state.interval) {
     clearInterval(state.interval);
     state.interval = null;

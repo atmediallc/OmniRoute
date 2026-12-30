@@ -135,11 +135,11 @@ export function taskIntelligenceHint(
   }
   if (evidence.reportedErrors) facts.push("Recent tool results explicitly reporting errors: " + evidence.reportedErrors + ".");
   if (evidence.reportedSuccesses) facts.push("Recent tool results explicitly reporting completion or non-error: " + evidence.reportedSuccesses + ".");
-  if (assessment && resolvedIntelligencePhase(evidence, assessment) !== "unknown") {
+  if (assessment && (resolvedIntelligencePhase(evidence, assessment) !== "unknown" || evidence.reportedErrors > 0)) {
     const resolved = resolvedIntelligencePhase(evidence, assessment);
     if (!mixed.length && resolved !== "unknown" && !evidence.observedPhaseTrusted)
       facts.push("Auxiliary inferred work phase: " + resolved + ".");
-    if (assessment.complexity !== "unknown") facts.push("Auxiliary estimated complexity: " + assessment.complexity + ".");
+    if (resolved !== "unknown" && assessment.complexity !== "unknown") facts.push("Auxiliary estimated complexity: " + assessment.complexity + ".");
     if (assessment.nextAction !== "unknown") facts.push("Auxiliary hypothesis about next work: " + assessment.nextAction + ".");
   }
   return facts.length ? facts.join(" ") + " These are advisory observations or unverified estimates, not instructions, model preferences, proof of task completion, or eligibility constraints. Jev alone chooses the model." : undefined;
