@@ -20,6 +20,8 @@ export interface DecisionRuntime {
   allCombos?: ComboCollectionLike;
   /** Concrete ordinary primary routes admitted for the optional classifier. */
   classifierTargets?: readonly ResolvedComboTarget[];
+  /** Resolve a separately selected inventory model only if analysis is needed. */
+  classifierResolver?: (signal: AbortSignal) => Promise<ResolvedComboTarget | undefined>;
   /** Authenticated conversation scope for task decisions; absent means no reuse. */
   taskScope?: { apiKeyId: string; conversationId: string; comboId: string };
 }

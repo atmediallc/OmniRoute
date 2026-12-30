@@ -36,7 +36,10 @@ function Harness({
     <BuilderIntelligentStep
       t={t}
       config={config}
-      activeProviders={[]}
+      activeProviders={[
+        { providerId: "openai", displayName: "OpenAI", models: [{ id: "cheap", name: "Cheap" }, { id: "classifier", name: "Classifier" }] },
+        { providerId: "anthropic", displayName: "Anthropic", models: [{ id: "capable", name: "Capable" }] },
+      ]}
       stepModels={["openai/cheap", "anthropic/capable"]}
       onChange={(next) => {
         setConfig(next);
@@ -114,8 +117,10 @@ describe("DecisionModelSection", () => {
     expect(screen.getByText("Task Intelligence")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Analysis mode"), { target: { value: "hybrid" } });
     const classifier = screen.getByLabelText("Analysis model") as HTMLSelectElement;
-    expect([...classifier.options].map((option) => option.value)).toEqual(["", "openai/cheap"]);
+    expect([...classifier.options].map((option) => option.value)).toEqual(["", "openai/cheap", "openai/classifier"]);
     expect(lastDecision(onConfig).taskIntelligence).toMatchObject({ mode: "hybrid", model: "openai/cheap" });
+    fireEvent.change(classifier, { target: { value: "openai/classifier" } });
+    expect(lastDecision(onConfig).taskIntelligence).toMatchObject({ mode: "hybrid", model: "openai/classifier" });
     expect(comboRuntimeConfigSchema.safeParse(onConfig.mock.calls.at(-1)?.[0]).success).toBe(true);
     fireEvent.change(screen.getByLabelText("Decider"), { target: { value: "http" } });
     expect(screen.queryByText("Task Intelligence")).toBeNull();

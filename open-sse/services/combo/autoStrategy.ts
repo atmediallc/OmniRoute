@@ -870,6 +870,57 @@ function pushConnectionBoundTargets(
 }
 
 /**
+ * Resolve a single explicitly configured auxiliary model against the live
+ * provider inventory, not the execution combo's candidate pool. No full-catalog
+ * expansion, and no unbound account fallback.
+ */
+export async function resolveAnalysisInventoryTargets(
+  modelStr: string,
+  protectedModels: ReadonlySet<string>,
+  allowedConnections: string[] | null,
+  signal: AbortSignal
+): Promise<ResolvedComboTarget[]> {
+  if (signal.aborted) return [];
+  const { getModelInfo } = await import("../../../src/sse/services/model.ts");
+  const info = await getModelInfo(modelStr);
+  if (signal.aborted || typeof info?.provider !== "string" || typeof info?.model !== "string") return [];
+  const provider = info.provider;
+  const model = info.model;
+  if (isRetiredAutoProviderId(provider) || protectedModels.has(modelStr) ||
+      protectedModels.has(model) || protectedModels.has(provider + "/" + model) ||
+      isKnownToolCallOnlyModel(provider, model)) return [];
+  const hidden = getHiddenModelsByProvider().get(provider);
+  if (hidden?.has(model)) return [];
+  const raw = await getCachedProviderPoolConnections({ provider, isActive: true });
+  if (signal.aborted || !Array.isArray(raw)) return [];
+  const scope = normalizeAutoConnectionScope(allowedConnections);
+  let connections = raw.filter((connection): connection is ActiveConnectionRecord =>
+    typeof connection?.id === "string" && connection.id.length > 0 &&
+    connection.provider === provider && connection.isActive !== false &&
+    (!scope || scope.has(connection.id)));
+  if (!connections.length) return [];
+  if (hasNativeAutoComboInventory(provider)) {
+    const models = await getNativeAutoComboCandidates(provider, connections, getProviderModels(provider));
+    const admitted = models.find((entry) => entry.modelId === model);
+    if (!admitted) return [];
+    const ids = new Set(admitted.allowedConnectionIds);
+    connections = connections.filter((connection) => ids.has(connection.id));
+  } else {
+    const models = await resolveRestrictedProviderModelIds(provider, hidden);
+    if (!models.includes(model)) return [];
+  }
+  if (signal.aborted) return [];
+  const targets: ResolvedComboTarget[] = [];
+  pushConnectionBoundTargets(targets, new Set(), provider, [model], connections);
+  return targets.map((target) => ({
+    ...target,
+    // Preserve the selected address, including an explicitly chosen effort.
+    modelStr,
+    expandedConnection: true,
+  }));
+}
+
+/**
  * True when the combo's own configuration already defines the candidate pool,
  * so the full active-provider catalog must NOT be appended: an explicit
  * `candidatePool`, a `failClosedWhenEmpty` pool (#15546: `auto/subscription`

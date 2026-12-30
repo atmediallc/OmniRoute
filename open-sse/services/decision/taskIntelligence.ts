@@ -42,16 +42,13 @@ export async function enrichTaskIntelligence(
         (!evidence.continuation && evidence.goalPhase === "unknown" && config.includeGoalText !== true)))
       return localResult("insufficient_evidence");
 
-    // Only an explicitly configured, ordinary, admitted route may classify.
-    // No account expansion, no implicit fallback, no recursive combo dispatch.
-    const target = decision.classifierTargets?.find((item) =>
-      item.modelStr === config.model && !!item.connectionId);
+    // Only the configured direct model is allowed. External inventory lookup
+    // happens inside the same deadline as dispatch, never before it.
     const protectedModels = getDecisionOnlyModels(decision.config);
-    if (!target || !decision.dispatch || !config.model ||
-        protectedModels.has(config.model) || protectedModels.has(parseModel(config.model).model || config.model) ||
-        (decision.apiKeyAllowedConnections != null && !decision.apiKeyAllowedConnections.includes(target.connectionId!)) ||
-        (target.allowedConnectionIds != null && !target.allowedConnectionIds.includes(target.connectionId!)) ||
-        isDecisionComboRef(config.model, decision.allCombos) || decisionDepth() > 0)
+    const model = config.model;
+    if (!model || !decision.dispatch || protectedModels.has(model) ||
+        protectedModels.has(parseModel(model).model || model) ||
+        isDecisionComboRef(model, decision.allCombos) || decisionDepth() > 0)
       return localResult("unavailable");
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -83,6 +80,14 @@ export async function enrichTaskIntelligence(
     const dispatch = decision.dispatch;
     const operation = async () => {
       if (controller.signal.aborted) return undefined;
+      const target = decision.classifierTargets?.find((item) =>
+        item.modelStr === model && !!item.connectionId) ??
+        await decision.classifierResolver?.(controller.signal);
+      if (controller.signal.aborted) return undefined;
+      if (!target || target.modelStr !== model || !target.connectionId ||
+          (decision.apiKeyAllowedConnections?.length && !decision.apiKeyAllowedConnections.includes(target.connectionId)) ||
+          (target.allowedConnectionIds != null && !target.allowedConnectionIds.includes(target.connectionId)))
+        return "unavailable" as const;
       const response = await runInDecisionScope(() => dispatch(body, target.modelStr, {
         ...target, prompt: undefined, trafficType: "shadow", taskIntelligenceAuxiliary: true,
         allowedConnectionIds: [target.connectionId!], stickyPreferredConnectionId: undefined, stickyConnection: false,
@@ -98,7 +103,7 @@ export async function enrichTaskIntelligence(
     };
     try {
       const outcome = await Promise.race([operation(), stop]);
-      if (outcome === "timeout" || outcome === "cancelled") return localResult(outcome);
+      if (outcome === "timeout" || outcome === "cancelled" || outcome === "unavailable") return localResult(outcome);
       if (controller.signal.aborted) return localResult("cancelled");
       if (!outcome) return localResult("abstained");
       const enriched = taskIntelligenceHint(evidence, outcome);

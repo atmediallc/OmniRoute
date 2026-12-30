@@ -438,6 +438,7 @@ export default function BuilderIntelligentStep({
           t={t}
           config={config}
           stepModels={stepModels}
+          inventoryProviders={activeProviders}
           onChange={(decision) => updateConfig({ decision })}
         />
       )}

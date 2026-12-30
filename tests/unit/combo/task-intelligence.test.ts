@@ -69,3 +69,52 @@ test("invalid, unavailable and protected classifier responses remain non-authori
   assert.equal((await enrichTaskIntelligence(config, { ...decision, dispatch: async () => { throw Error("PRIVATE"); } }, turn, phase)).status, "unavailable");
   assert.equal((await enrichTaskIntelligence(config, { ...decision, config: { valid: true, config: { decider: "systemone", decisionOnlyModels: ["cheap"] } } }, turn, phase)).status, "unavailable");
 });
+
+test("an inventory-only classifier is resolved lazily and dispatched independently of the execution menu", async () => {
+  const external = { ...target, modelStr: "openai/inventory-only" };
+  let resolves = 0;
+  let calls = 0;
+  const decision: DecisionRoutingContext = {
+    classifierTargets: [],
+    classifierResolver: async (signal) => {
+      assert.equal(signal.aborted, false);
+      resolves++;
+      return external;
+    },
+    apiKeyAllowedConnections: ["account-a"],
+    dispatch: async (_body, model) => {
+      calls++;
+      assert.equal(model, external.modelStr);
+      return response(answer);
+    },
+  };
+  const selected = { ...config, model: external.modelStr };
+  assert.equal((await enrichTaskIntelligence({ mode: "local" }, decision, turn, phase)).status, "local");
+  assert.equal(resolves, 0);
+  assert.equal((await enrichTaskIntelligence(selected, decision, turn, phase)).status, "classified");
+  assert.equal(resolves, 1);
+  assert.equal(calls, 1);
+  assert.equal((await enrichTaskIntelligence(selected, { ...decision, apiKeyAllowedConnections: ["other"] }, turn, phase)).status, "unavailable");
+  assert.equal(calls, 1);
+});
+
+test("inventory lookup shares the auxiliary deadline and never dispatches late", async () => {
+  let dispatches = 0;
+  let lookupSignal: AbortSignal | undefined;
+  let release: ((value: typeof target) => void) | undefined;
+  const pending = enrichTaskIntelligence(config, {
+    classifierResolver: (signal) => {
+      lookupSignal = signal;
+      return new Promise((resolve) => { release = resolve; });
+    },
+    dispatch: async () => {
+      dispatches++;
+      return response(answer);
+    },
+  }, turn, phase);
+  assert.equal((await pending).status, "timeout");
+  assert.equal(lookupSignal?.aborted, true);
+  release?.(target);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(dispatches, 0);
+});

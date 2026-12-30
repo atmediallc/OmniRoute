@@ -1487,11 +1487,9 @@ async function handleAdmittedChat(
             sessionAffinityKey: target?.taskIntelligenceAuxiliary ? undefined : sessionAffinityKey,
             forceLiveComboTest: isComboLiveTest,
             automatedProbe: isAutomatedProbe,
-            ...resolvedPolicy.comboAuthorizationOptions(
-              apiKeyInfo,
-              comboPolicyName,
-              isVirtualAutoCombo
-            ),
+            ...(target?.taskIntelligenceAuxiliary
+              ? { authorizationContextModel: m, comboGrantsTargets: false }
+              : resolvedPolicy.comboAuthorizationOptions(apiKeyInfo, comboPolicyName, isVirtualAutoCombo)),
             isVirtualAutoCombo,
             taskIntelligenceAuxiliary: target?.taskIntelligenceAuxiliary,
             comboNoLog: target?.taskIntelligenceAuxiliary || resolvedPolicy.readComboNoLogFlag(combo),
