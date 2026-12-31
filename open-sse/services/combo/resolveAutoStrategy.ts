@@ -21,6 +21,12 @@ import { recordComboIntent } from "../comboMetrics.ts";
 import { recordDecisionMetric } from "../decision/metrics.ts";
 import { analyzeTaskPhase } from "../decision/taskPhase.ts";
 import { restoreNativeRecoveryOrder } from "../decision/nativeRecoveryOrder.ts";
+import { preferAvailableNativeRoutes } from "../decision/nativeOperationalEvidence.ts";
+import { isModelLocked } from "../accountFallback.ts";
+import { isProviderInCooldown } from "../providerCooldownTracker.ts";
+import { getCircuitBreaker } from "../../../src/shared/utils/circuitBreaker";
+import { connectionCircuitBreakerName } from "../connectionCircuitBreaker.ts";
+import { isConnectionCoolingDisabled } from "../coolingOptOut.ts";
 import { classifyWithConfig } from "../intentClassifier.ts";
 import type { RoutingHint } from "../manifestAdapter";
 import { parseModel } from "../model.ts";
@@ -67,7 +73,6 @@ import {
   _unregisterExecutionCandidates,
   nextExecutionCandidateToken,
   expandAutoComboCandidatePool,
-  resolveAnalysisInventoryTargets,
   extractPromptForIntent,
   getIntentConfig,
   mapIntentToTaskType,
@@ -725,57 +730,24 @@ export async function resolveAutoStrategyOrder(
   const poolCandidates = nativeDecision
     ? getSoftBudgetCandidates(primaryCandidates, candidatePool)
     : primaryCandidates;
+  if (nativeDecision) {
+    // Observe the existing dispatch gates without extra quota fetches.
+    // Actual dispatch still rechecks them and retains recovery behavior.
+    for (const candidate of poolCandidates) {
+      const { provider, connectionId, model } = candidate;
+      const providerCooling = resilienceSettings.providerCooldown.enabled &&
+        (isProviderInCooldown(provider, connectionId, resilienceSettings) ||
+         isProviderInCooldown(provider, undefined, resilienceSettings));
+      const accountBreakerOpen = Boolean(connectionId && !isConnectionCoolingDisabled(connectionId) &&
+        getCircuitBreaker(connectionCircuitBreakerName(provider, connectionId)).getStatus().state === "OPEN");
+      candidate.nativeCooldownActive = Boolean(candidate.nativeCooldownActive || providerCooling ||
+        accountBreakerOpen || isModelLocked(provider, connectionId || "", model));
+    }
+  }
+  const availablePool = nativeDecision ? preferAvailableNativeRoutes(poolCandidates) : poolCandidates;
   const selectionCandidates = nativeDecision
-    ? firstDecisionModelAccountTier(poolCandidates, accountPreferences)
-    : firstAccountPreferenceTier(poolCandidates, accountPreferences);
-  // Bound classifier work to an ordinary, admitted route; skip all budgeted
-  // requests because their cap does not yet account for an auxiliary leg.
-  const classifierModel = nativeDecision && decisionConfig?.valid &&
-    decisionConfig.config.taskIntelligence?.mode !== "local" &&
-    !(typeof budgetCap === "number" && budgetCap > 0) &&
-    !config.budgetCalls && !config.budgetWindowMs &&
-    !combo.config?.budgetCalls && !combo.config?.budgetWindowMs
-      ? decisionConfig.config.taskIntelligence?.model : undefined;
-  const classifierKeys = new Set(classifierModel ? selectionCandidates.filter((candidate) =>
-    candidate.modelStr === classifierModel && candidate.circuitBreakerState === "CLOSED" &&
-    // An unreadable quota snapshot is telemetry failure, not exhaustion (#15347);
-    // it must not disable the operator's explicit classifier model.
-    (candidate.quotaRemaining > 0 || candidate.quotaUnreadable === true) &&
-    !candidate.quotaCutoffBlocked && !candidate.statusPenalty &&
-    !candidate.quotaSoftPenalty &&
-    !decisionOnly.has(candidate.model)).map((candidate) => candidate.executionKey) : []);
-  const classifierTargets = classifierKeys.size ? scoredTargets
-    .filter(({ target }) => classifierKeys.has(target.executionKey))
-    .map(({ target }) => target) : [];
-  // Never add the auxiliary model to Jev's candidates or its recovery tail.
-  // Preserve a configured member's existing restrictions; only an independent
-  // inventory selection gets its own admission lookup, inside the auxiliary deadline.
-  const classifierResolver = classifierModel &&
-    !deps.orderedTargets.some((target) => target.modelStr === classifierModel) &&
-    !eligibleTargets.some((target) => target.modelStr === classifierModel)
-      ? async (signal: AbortSignal): Promise<ResolvedComboTarget | undefined> => {
-          const targets = await resolveAnalysisInventoryTargets(
-            classifierModel, decisionOnly, deps.apiKeyAllowedConnections ?? null, signal
-          );
-          if (!targets.length || signal.aborted) return undefined;
-          // Do not bypass a member's restrictions via a differently spelled
-          // provider/model address. The resolved inventory id is authoritative.
-          const resolvedId = parseModel(targets[0].stepId).model;
-          if (resolvedId && [...deps.orderedTargets, ...eligibleTargets].some((target) =>
-            parseModel(target.modelStr).model === resolvedId)) return undefined;
-          const candidates = await buildAutoCandidates(
-            targets, combo.name, undefined, resetWindowConfig, resilienceSettings,
-            deps.apiKeyAllowedConnections ?? null
-          );
-          if (signal.aborted) return undefined;
-          const healthy = candidates.filter((candidate) =>
-            candidate.circuitBreakerState === "CLOSED" &&
-            (candidate.quotaRemaining > 0 || candidate.quotaUnreadable === true) &&
-            !candidate.quotaCutoffBlocked && !candidate.statusPenalty &&
-            !candidate.quotaSoftPenalty && !decisionOnly.has(candidate.model));
-          return scoreAutoTargets(targets, healthy, "general", weights)[0]?.target;
-        }
-      : undefined;
+    ? firstDecisionModelAccountTier(availablePool, accountPreferences)
+    : firstAccountPreferenceTier(availablePool, accountPreferences);
   const heldCandidate = await findHeldCandidate(deps, eligibleTargets, selectionCandidates);
   // G2: Register candidates so chatCore can mark quotaSoftPenalty via setCandidateQuotaSoftPenalty.
   // The token names this execution's bucket: only this request can release it.
@@ -810,6 +782,7 @@ export async function resolveAutoStrategyOrder(
             ["budget_and_preferences", routableCandidates.map((candidate) => candidate.modelStr)],
             ["status_penalty", primaryCandidates.map((candidate) => candidate.modelStr)],
             ["provider_health", poolCandidates.map((candidate) => candidate.modelStr)],
+            ["native_primary_availability", availablePool.map((candidate) => candidate.modelStr)],
             ["account_preference_tier", selectionCandidates.map((candidate) => candidate.modelStr)],
           ] as const;
           let previous = new Set(stages[0][1]);
@@ -856,8 +829,6 @@ export async function resolveAutoStrategyOrder(
               {
                 ...deps.decisionRuntime,
                 comboName: combo.name,
-                classifierTargets,
-                classifierResolver,
                 analysisScope: {
                   apiKeyId: relayOptions?.apiKeyId ?? null,
                   comboId: combo.id || combo.name,
@@ -1107,13 +1078,22 @@ export async function resolveAutoStrategyOrder(
       accountPreferences,
       !!nativeModelOrder
     );
-    if (penalisedKeys.size > 0) {
+    // Keep excluded primary-availability routes behind other recovery routes.
+    // Do not mutate hard admission, protected-model authorization or the winner.
+    const recoveryTailKeys = new Set(penalisedKeys);
+    if (nativeDecision && availablePool !== poolCandidates) {
+      const availableKeys = new Set(availablePool.map((candidate) => candidate.executionKey));
+      for (const candidate of poolCandidates) {
+        if (!availableKeys.has(candidate.executionKey)) recoveryTailKeys.add(candidate.executionKey);
+      }
+    }
+    if (recoveryTailKeys.size > 0) {
       const head = nativeModelOrder ? orderedTargets.slice(0, 1) : [];
       const rest = nativeModelOrder ? orderedTargets.slice(1) : orderedTargets;
       orderedTargets = [
         ...head,
-        ...rest.filter((target) => !penalisedKeys.has(target.executionKey)),
-        ...rest.filter((target) => penalisedKeys.has(target.executionKey)),
+        ...rest.filter((target) => !recoveryTailKeys.has(target.executionKey)),
+        ...rest.filter((target) => recoveryTailKeys.has(target.executionKey)),
       ];
     }
     if (hasAccountPreferences) {

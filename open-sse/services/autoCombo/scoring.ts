@@ -110,6 +110,10 @@ export interface ProviderCandidate {
   provider: string;
   model: string;
   quotaRemaining: number; // percentage 0..100
+  /** A readable provider quota snapshot, not a default or unreadable-quota score. */
+  quotaReadingKnown?: boolean;
+  /** Request-local observation; advisory for native primary selection only. */
+  nativeCooldownActive?: boolean;
   quotaTotal: number;
   circuitBreakerState: "CLOSED" | "HALF_OPEN" | "OPEN";
   costPer1MTokens: number;
@@ -120,6 +124,8 @@ export interface ProviderCandidate {
   p95LatencyMs: number;
   /** True when `p95LatencyMs` is a guess: this model has no measured latency yet. */
   latencyAssumed?: boolean;
+  /** Historical percentile versus measured mean fallback. */
+  latencyStatistic?: "p95" | "mean";
   /** Average time-to-first-token in ms, when stream telemetry is available. */
   avgTtftMs?: number;
   /** Average end-to-end request latency in ms, when usage telemetry is available. */

@@ -50,8 +50,8 @@ import {
 import { buildNativeSemanticRanking, nativeChoiceDiagnostics } from "../decision/choiceMath.ts";
 import { selectNativeChoiceAccount } from "../decision/nativeAccountSelection.ts";
 import { decisionDepth } from "../decision/scope.ts";
-import { enrichTaskIntelligence, type TaskIntelligenceResult } from "../decision/taskIntelligence.ts";
-import { TaskIntelligenceGuard } from "../decision/taskIntelligenceGuard.ts";
+import { buildNativeAgentState } from "../decision/nativeAgentState.ts";
+import { preferAvailableNativeRoutes, withNativeOperationalEvidence } from "../decision/nativeOperationalEvidence.ts";
 import { getDecisionOnlyModels, ordinaryDecisionCandidates } from "../decision/modelPolicy.ts";
 import { decisionFailure, type Decider, type DecisionChoiceSuccess } from "../decision/types.ts";
 import type { ProviderCandidate } from "./scoring.ts";
@@ -112,7 +112,6 @@ export class DecisionStrategyImpl implements RouterStrategy {
   private readonly taskDecisions = lruMap<CachedTaskDecision>(MAX_TASK_DECISIONS);
   private readonly taskKeySecret = randomBytes(32);
   private readonly flights = new DecisionSingleFlight();
-  private readonly analysisGuard = new TaskIntelligenceGuard();
   private readonly taskGenerations = lruMap<symbol>(MAX_TASK_DECISIONS);
   private readonly resultChoices = new WeakMap<DecisionChoiceSuccess, ChosenModel>();
 
@@ -130,9 +129,12 @@ export class DecisionStrategyImpl implements RouterStrategy {
 
   async selectAsync(pool: ProviderCandidate[], context: RoutingContext): Promise<RoutingDecision> {
     const healthy = pool.filter((item) => item.circuitBreakerState !== "OPEN");
-    const candidates = healthy.length ? healthy : pool;
-    if (!candidates.length) throw new Error(`[${this.name}] No candidates available`);
-    const prepared = this.prepare(candidates, context);
+    const breakerPool = healthy.length ? healthy : pool;
+    if (!breakerPool.length) throw new Error(`[${this.name}] No candidates available`);
+    const enabled = this.isEnabled();
+    const native = enabled && context.decision?.config?.valid && context.decision.config.config.decider === "systemone";
+    const candidates = native ? preferAvailableNativeRoutes(breakerPool) : breakerPool;
+    const prepared = this.prepare(candidates, context, enabled);
     if ("skip" in prepared) {
       return this.fallbackDecision(candidates, context, prepared.skip, prepared.kind);
     }
@@ -156,29 +158,19 @@ export class DecisionStrategyImpl implements RouterStrategy {
     let chosen: ChosenModel;
     let joined = false;
     let nativeContextLimits: ReadonlyMap<string, ContextLimits> | undefined;
-    let intelligence: TaskIntelligenceResult | undefined;
+    let agentStateDiagnostic = "";
     if (reused && cached) {
       chosen = cached.chosen;
       recordDecisionMetric(metricName, { kind: "reused" });
     } else {
-      // The bounded auxiliary stage precedes the independent Jev flight; it
-      // cannot consume Jev's deadline or return a model selection.
+      // Native Choice consumes the recent agent evidence directly, without a model call.
+      const state = kind === "systemone"
+        ? buildNativeAgentState(decision.body ?? { messages: context.messages }, turn, phase)
+        : turn.state;
       if (kind === "systemone") {
-        if (decision.config?.valid && decision.config.taskIntelligenceInvalid) {
-          intelligence = { status: "invalid_config", latencyMs: 0 };
-        } else if (config.taskIntelligence) {
-          intelligence = await enrichTaskIntelligence(config.taskIntelligence, decision, turn, phase, this.analysisGuard);
-        }
-        if (intelligence) {
-          recordDecisionMetric(metricName, {
-            kind: "taskIntelligence",
-            status: intelligence.status,
-            latencyMs: intelligence.latencyMs,
-            resolvedPhase: intelligence.resolvedPhase,
-          });
-        }
+        agentStateDiagnostic = `; agentState=${state === turn.state ? "goal_only" : "direct"}; agentStateChars=${state.length}`;
       }
-      const baseInstructions = phaseDecisionInstructions(
+      const instructions = phaseDecisionInstructions(
         config,
         context,
         phase?.phase,
@@ -188,7 +180,6 @@ export class DecisionStrategyImpl implements RouterStrategy {
         phase?.lastKnownPhase,
         phase?.activity
       );
-      const instructions = [baseInstructions, intelligence?.hint].filter(Boolean).join(" ") || undefined;
       const execute = async (signal: AbortSignal | null | undefined) => {
         if (signal?.aborted) return decisionFailure("refused");
         // The producer owns the generation and cache write, not each waiter.
@@ -228,7 +219,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
           config,
           decision
         )({
-          state: turn.state,
+          state,
           options: requestOptions,
           instructions,
           signal,
@@ -373,7 +364,6 @@ export class DecisionStrategyImpl implements RouterStrategy {
     const mathDiagnostics = nativeDiagnostics
       ? `; choiceMargin=${formatScore(nativeDiagnostics.margin)}; choiceEntropy=${formatScore(nativeDiagnostics.entropy)}`
       : "";
-    const intelligenceDiagnostics = intelligence ? `; taskIntelligence=${intelligence.status}; taskIntelligencePhase=${intelligence.resolvedPhase ?? "unknown"}; taskIntelligenceMs=${intelligence.latencyMs}${intelligence.abstentionReason ? `; taskIntelligenceAbstention=${intelligence.abstentionReason}` : ""}${intelligence.deferredReason ? `; taskIntelligenceDeferred=${intelligence.deferredReason}` : ""}${intelligence.timeoutStage ? `; taskIntelligenceTimeoutStage=${intelligence.timeoutStage}` : ""}` : "";
     const menuOmissions = [...new Set(candidates.map((candidate) => candidate.model))].filter((model) => !Object.hasOwn(options, model));
     const menuDiagnostics = menuOmissions.length ? `; menuLimitExcluded=${JSON.stringify(menuOmissions.slice(0, 20))}; menuLimitExcludedCount=${menuOmissions.length}` : "";
     const activityDiagnostics = phase?.activity
@@ -401,7 +391,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
       candidatesConsidered: candidates.length,
       reason: `decision(${kind}): selected ${chosen.choice} from ${menuSize}; confidence ${formatScore(
         chosen.confidence
-      )}${model}${reused ? "; task decision reused" : joined ? "; task decision coalesced" : ""}${recovering ? `; task recovery affinity ${picked.provider}/${picked.model}` : ""}${phase ? `; phase=${phase.phase}${phase.lastKnownPhase ? `; previousActivity=${phase.lastKnownPhase}` : ""}${activityDiagnostics}; probabilities=${JSON.stringify(chosen.probabilities ?? {})}` : ""}${contextDiagnostics}${mathDiagnostics}${intelligenceDiagnostics}${menuDiagnostics} (${picked.reason})`,
+      )}${model}${reused ? "; task decision reused" : joined ? "; task decision coalesced" : ""}${recovering ? `; task recovery affinity ${picked.provider}/${picked.model}` : ""}${phase ? `; phase=${phase.phase}${phase.lastKnownPhase ? `; previousActivity=${phase.lastKnownPhase}` : ""}${activityDiagnostics}; probabilities=${JSON.stringify(chosen.probabilities ?? {})}` : ""}${contextDiagnostics}${mathDiagnostics}${agentStateDiagnostic}${menuDiagnostics} (${picked.reason})`,
     };
   }
 
@@ -422,22 +412,22 @@ export class DecisionStrategyImpl implements RouterStrategy {
   }
 
   /** Every check that happens before a decider is built; the flag comes first. */
-  private prepare(candidates: ProviderCandidate[], context: RoutingContext): Prepared {
+  private prepare(candidates: ProviderCandidate[], context: RoutingContext, enabled: boolean): Prepared {
     // Off means no credential read and no fetch: nothing below runs.
-    if (!this.isEnabled()) return { skip: "disabled" };
+    if (!enabled) return { skip: "disabled" };
     if (decisionDepth() > 0) return { skip: "recursion" };
     const decision = context.decision;
     const resolved = decision?.config;
     if (!decision || !resolved?.valid) return { skip: "not_configured" };
     const config = effectiveDecisionConfig(resolved.config);
     const body = decision.body ?? { messages: context.messages };
-    const turn = extractDecisionUserTurn(body, (text) =>
-      opaqueTokenFingerprint(text, { key: this.taskKeySecret })
-    ) ?? (config.decider === "systemone" ? extractImageOnlyDecisionTurn(body) : null);
+    // Native Choice has no task cache, so hashing the full goal adds no value.
+    const fingerprint = config.taskCacheMinutes === 0
+      ? undefined
+      : (text: string) => opaqueTokenFingerprint(text, { key: this.taskKeySecret });
+    const turn = extractDecisionUserTurn(body, fingerprint)
+      ?? (config.decider === "systemone" ? extractImageOnlyDecisionTurn(body) : null);
     if (!turn) return { skip: "no_user_text", kind: config.decider };
-    const phase = config.phaseAware
-      ? analyzeTaskPhase(body, turn, config.decider === "systemone")
-      : undefined;
     const menu = buildDecisionMenu(candidates, config.maxCandidates, config);
     // A sole ordinary target needs no decision. A protected target still
     // requires explicit authorization; never turn it into an ordinary fallback.
@@ -448,13 +438,20 @@ export class DecisionStrategyImpl implements RouterStrategy {
     if (menu.length < 2 && !requiresAuthorization) {
       return { skip: "single_option", kind: config.decider };
     }
-    const options = describeDecisionMenu(
+    // No activity analysis is needed when no choice will be requested.
+    const phase = config.phaseAware
+      ? analyzeTaskPhase(body, turn, config.decider === "systemone")
+      : undefined;
+    const descriptions = describeDecisionMenu(
       menu,
       candidates,
       config.descriptions,
       config.includeModelCosts,
       config.decider === "systemone"
     );
+    const options = config.decider === "systemone"
+      ? withNativeOperationalEvidence(descriptions, candidates)
+      : descriptions;
     return {
       config,
       decision,

@@ -444,7 +444,6 @@ export default function BuilderIntelligentStep({
           config={config}
           stepModels={stepModels}
           previewRoot={followSteps ? previewRoot : undefined}
-          inventoryProviders={activeProviders}
           onChange={(decision) => updateConfig({ decision })}
         />
       )}

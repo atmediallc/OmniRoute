@@ -544,6 +544,7 @@ export async function buildAutoCandidates(
       const contextAffinity = calculateTargetContextAffinity(target, sessionId);
       let resetWindowAffinity = 0.5;
       let quotaRemaining = 100;
+      let quotaReadingKnown = false;
       let quotaCutoffBlocked = false;
       let quotaCutoffReason: string | undefined;
       // #10877: `provider` here may be a legacy/user-facing alias spelling
@@ -618,6 +619,7 @@ export async function buildAutoCandidates(
             quotaUnreadable = true;
           } else {
             quotaRemaining = remaining;
+            quotaReadingKnown = true;
           }
         }
         if (!quotaCutoffBlocked && quotaCutoffEnabled) {
@@ -644,6 +646,8 @@ export async function buildAutoCandidates(
         provider,
         model,
         quotaRemaining,
+        quotaReadingKnown,
+        nativeCooldownActive: Boolean(getPersistedConnectionCooldownSkipReason(target, connection)),
         quotaTotal: 100,
         circuitBreakerState,
         costPer1MTokens,
@@ -651,6 +655,7 @@ export async function buildAutoCandidates(
         ...(tokenPricing && { catalogPricing: tokenPricing }),
         p95LatencyMs,
         latencyAssumed,
+        ...(!latencyAssumed && { latencyStatistic: hasHistoricalSignal ? "p95" as const : "mean" as const }),
         latencyStdDev,
         errorRate,
         ...speedTelemetry,

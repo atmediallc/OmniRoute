@@ -1124,7 +1124,7 @@ test("native deadline and thrown decider errors use only ordinary fallback candi
   }
 });
 
-test("native Jev receives identical inputs for opaque, corroborated and absent activity", async () => {
+test("native Jev receives bounded direct activity evidence without private tool data", async () => {
   const variants = [
     ["PRIVATE_TOOL"],
     ["Read", "Grep", "PRIVATE_TOOL"],
@@ -1145,7 +1145,7 @@ test("native Jev receives identical inputs for opaque, corroborated and absent a
       isEnabled: () => true,
       createDecider: spy.createDecider,
     });
-    let baseline: Pick<DecisionChoiceRequest, "state" | "options" | "instructions"> | undefined;
+    let baseline: DecisionChoiceRequest["options"] | undefined;
     for (const names of variants) {
       const body = {
         messages: [
@@ -1160,8 +1160,9 @@ test("native Jev receives identical inputs for opaque, corroborated and absent a
       const result = await strategy.selectAsync(pool, context(config, body));
       const { state, options, instructions } = spy.requests[spy.requests.length - 1];
       const wire = { state, options, instructions };
-      baseline ??= wire;
-      assert.deepEqual(wire, baseline);
+      baseline ??= options;
+      assert.deepEqual(options, baseline);
+      assert.match(state, /Implement the cache/);
       assert.equal(result.acceptedDecisionModel, winner);
       assert.equal(result.model, winner);
       assert.equal(result.preserveDecisionOrder, true);
@@ -1276,7 +1277,7 @@ test("native tie and local account-scoring fault preserve the explicit Jev model
   assert.doesNotMatch(result.reason, /fallback|PRIVATE_SCORING_FAILURE/);
 });
 
-test("task intelligence enriches Jev without selecting or rejecting its winner", async () => {
+test("legacy semantic analysis configuration never dispatches an auxiliary model", async () => {
   const config = { decider: "systemone", taskIntelligence: { mode: "semantic", model: "p/cheap" } };
   const input = context(config, { messages: [{ role: "user", content: "Review the architecture" }] });
   const target = { kind: "model" as const, stepId: "a", executionKey: "a", modelStr: "p/cheap", provider: "p", providerId: null, connectionId: "a1", weight: 1, label: null };
@@ -1290,9 +1291,9 @@ test("task intelligence enriches Jev without selecting or rejecting its winner",
       return Response.json({ choices: [{ message: { content: JSON.stringify({ phase: "review", complexity: "high", nextAction: "testing", confidence: 0.95 }) } }] });
     } },
   });
-  assert.equal(calls, 1);
+  assert.equal(calls, 0);
   assert.equal(spy.requests.length, 1);
-  assert.match(spy.requests[0].instructions ?? "", /Auxiliary estimated complexity: high/);
+  assert.doesNotMatch(spy.requests[0].instructions ?? "", /Auxiliary estimated complexity/);
   assert.equal(result.acceptedDecisionModel, "capable");
   assert.equal(result.model, "capable");
 });
@@ -1305,5 +1306,47 @@ test("invalid stored Task Intelligence does not suppress a valid native Jev deci
   }));
   assert.equal(spy.requests.length, 1);
   assert.equal(result.acceptedDecisionModel, "capable");
-  assert.match(result.reason, /taskIntelligence=invalid_config/);
+  assert.doesNotMatch(result.reason, /taskIntelligence=/);
+});
+
+test("native Jev never receives a reported exhausted model when other models are usable", async () => {
+  const candidatePool = [
+    { ...pool[0], quotaReadingKnown: true, quotaRemaining: 0 },
+    { ...pool[1], quotaReadingKnown: true, quotaRemaining: 42 },
+    { ...pool[2], model: "other", quotaReadingKnown: false, quotaRemaining: 0 },
+  ];
+  const spy = spyDecider({
+    ...picked("capable"), probabilities: { capable: 0.8, other: 0.2 },
+  });
+  const strategy = new DecisionStrategyImpl({ fallback: rules, isEnabled: () => true, createDecider: spy.createDecider });
+  const result = await strategy.selectAsync(candidatePool, context({ decider: "systemone" }));
+  assert.equal(spy.requests.length, 1);
+  assert.deepEqual(Object.keys(spy.requests[0].options), ["capable", "other"]);
+  assert.equal(result.acceptedDecisionModel, "capable");
+});
+
+test("native Choice receives distinct next-work states for the same goal", async () => {
+  const requests: DecisionChoiceRequest[] = [];
+  const strategy = new DecisionStrategyImpl({ fallback: rules, isEnabled: () => true,
+    createDecider: () => async (request) => {
+      requests.push(request);
+      return picked(request.state.includes("test_failure") ? "capable" : "cheap");
+    },
+  });
+  const make = (progress: string, output: string, exit_code: number) => ({ messages: [
+    { role: "user", content: "Implement and verify the cache" },
+    { role: "assistant", content: progress },
+    { role: "tool", content: output, exit_code },
+  ] });
+  const config = { decider: "systemone", taskIntelligence: { mode: "semantic", model: "p/cheap" } };
+  const routine = await strategy.selectAsync(pool, context(config, make("I will run a routine check.", "ok", 0)));
+  const failure = await strategy.selectAsync(pool, context(config, make("I need to diagnose the failing check.", "AssertionError PRIVATE_OUTPUT", 1)));
+  assert.equal(requests.length, 2);
+  assert.notEqual(requests[0].state, requests[1].state);
+  assert.equal(routine.acceptedDecisionModel, "cheap");
+  assert.equal(failure.acceptedDecisionModel, "capable");
+  assert.match(routine.reason, /agentState=direct/);
+  assert.match(failure.reason, /agentState=direct/);
+  assert.doesNotMatch(JSON.stringify(requests), /PRIVATE_OUTPUT/);
+  assert.doesNotMatch(failure.reason, /diagnose the failing check|AssertionError/);
 });
