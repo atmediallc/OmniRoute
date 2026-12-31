@@ -16,9 +16,11 @@ import { collectTaskEvidence, hasPartialLatestActivity, hasRecentTaskEvidence, p
 
 export type TaskIntelligenceStatus = "disabled" | "local" | "classified" | "abstained" | "unavailable" | "timeout" | "cancelled" | "insufficient_evidence" | "invalid_config" | "deferred";
 export type TaskIntelligenceAbstention = "invalid_response" | "low_confidence" | "no_new_evidence";
+export type TaskIntelligenceStage = "lookup" | "dispatch" | "response";
 export interface TaskIntelligenceResult {
   abstentionReason?: TaskIntelligenceAbstention;
   deferredReason?: AnalysisDeferral;
+  timeoutStage?: TaskIntelligenceStage;
   status: TaskIntelligenceStatus;
   hint?: string;
   latencyMs: number;
@@ -35,9 +37,16 @@ export async function enrichTaskIntelligence(
   const start = performance.now();
   let release: ((status: TaskIntelligenceStatus) => void) | undefined;
   let finalStatus: TaskIntelligenceStatus = "unavailable";
+  let stage: TaskIntelligenceStage | undefined;
   const result = (status: TaskIntelligenceStatus, hint?: string, resolvedPhase?: IntelligencePhase): TaskIntelligenceResult => {
     finalStatus = status;
-    return { status, latencyMs: Math.max(0, Math.round(performance.now() - start)), ...(hint && { hint }), ...(resolvedPhase && { resolvedPhase }) };
+    return {
+      status,
+      latencyMs: Math.max(0, Math.round(performance.now() - start)),
+      ...(hint && { hint }),
+      ...(resolvedPhase && { resolvedPhase }),
+      ...(status === "timeout" && stage && { timeoutStage: stage }),
+    };
   };
   if (!config) return result("disabled");
   if (decision.signal?.aborted) return result("cancelled");
@@ -120,6 +129,7 @@ export async function enrichTaskIntelligence(
       if (decision.signal?.aborted) abort();
     });
     const operation = async (): Promise<TaskAssessment | "timeout" | "cancelled" | "unavailable" | "invalid_response" | undefined> => {
+      stage = "lookup";
       const beforeLookup = termination();
       if (beforeLookup) return beforeLookup;
       const target = decision.classifierTargets?.find((item) =>
@@ -132,6 +142,7 @@ export async function enrichTaskIntelligence(
           (target.allowedConnectionIds != null && !target.allowedConnectionIds.includes(target.connectionId)))
         return "unavailable" as const;
       const connectionId = target.connectionId;
+      stage = "dispatch";
       const response = await runInDecisionScope(() =>
         runAsProbe(() => dispatch(body, target.modelStr, {
           ...target, prompt: undefined, trafficType: "shadow", taskIntelligenceAuxiliary: true,
@@ -145,6 +156,7 @@ export async function enrichTaskIntelligence(
         void response.body?.cancel().catch(() => {});
         return afterDispatch ?? "unavailable";
       }
+      stage = "response";
       try {
         const json = await readBoundedJson(response, 16 * 1024, controller.signal);
         return termination() ?? parseTaskAssessment(extractPanelText(json), 0);

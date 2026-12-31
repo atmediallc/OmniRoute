@@ -373,7 +373,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
     const mathDiagnostics = nativeDiagnostics
       ? `; choiceMargin=${formatScore(nativeDiagnostics.margin)}; choiceEntropy=${formatScore(nativeDiagnostics.entropy)}`
       : "";
-    const intelligenceDiagnostics = intelligence ? `; taskIntelligence=${intelligence.status}; taskIntelligencePhase=${intelligence.resolvedPhase ?? "unknown"}; taskIntelligenceMs=${intelligence.latencyMs}${intelligence.abstentionReason ? `; taskIntelligenceAbstention=${intelligence.abstentionReason}` : ""}${intelligence.deferredReason ? `; taskIntelligenceDeferred=${intelligence.deferredReason}` : ""}` : "";
+    const intelligenceDiagnostics = intelligence ? `; taskIntelligence=${intelligence.status}; taskIntelligencePhase=${intelligence.resolvedPhase ?? "unknown"}; taskIntelligenceMs=${intelligence.latencyMs}${intelligence.abstentionReason ? `; taskIntelligenceAbstention=${intelligence.abstentionReason}` : ""}${intelligence.deferredReason ? `; taskIntelligenceDeferred=${intelligence.deferredReason}` : ""}${intelligence.timeoutStage ? `; taskIntelligenceTimeoutStage=${intelligence.timeoutStage}` : ""}` : "";
     const menuOmissions = [...new Set(candidates.map((candidate) => candidate.model))].filter((model) => !Object.hasOwn(options, model));
     const menuDiagnostics = menuOmissions.length ? `; menuLimitExcluded=${JSON.stringify(menuOmissions.slice(0, 20))}; menuLimitExcludedCount=${menuOmissions.length}` : "";
     const activityDiagnostics = phase?.activity

@@ -57,6 +57,7 @@ test("timeout and cancellation never wait for an uncooperative provider", async 
   };
   const result = await enrichTaskIntelligence(config, decision, turn, phase);
   assert.equal(result.status, "timeout");
+  assert.equal(result.timeoutStage, "dispatch");
   assert.equal(signal?.aborted, true);
   const controller = new AbortController();
   const pending = enrichTaskIntelligence(config, { ...decision, signal: controller.signal }, turn, phase);
@@ -113,7 +114,9 @@ test("inventory lookup shares the auxiliary deadline and never dispatches late",
       return response(answer);
     },
   }, turn, phase);
-  assert.equal((await pending).status, "timeout");
+  const result = await pending;
+  assert.equal(result.status, "timeout");
+  assert.equal(result.timeoutStage, "lookup");
   assert.equal(lookupSignal?.aborted, true);
   release?.(target);
   await new Promise((resolve) => setImmediate(resolve));
@@ -138,6 +141,7 @@ test("a stalled successful response body is cancelled at the auxiliary deadline"
     })),
   }, turn, phase);
   assert.equal(result.status, "timeout");
+  assert.equal(result.timeoutStage, "response");
   assert.equal(cancelled, true);
 });
 
