@@ -22,6 +22,8 @@ export interface DecisionRuntime {
   classifierTargets?: readonly ResolvedComboTarget[];
   /** Resolve a separately selected inventory model only if analysis is needed. */
   classifierResolver?: (signal: AbortSignal) => Promise<ResolvedComboTarget | undefined>;
+  /** Trusted combo scope for optional classifier backoff; null key on keyless installs. */
+  analysisScope?: { apiKeyId: string | null; comboId: string };
   /** Authenticated conversation scope for task decisions; absent means no reuse. */
   taskScope?: { apiKeyId: string; conversationId: string; comboId: string };
 }

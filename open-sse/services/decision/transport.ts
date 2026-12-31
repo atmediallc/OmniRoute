@@ -207,7 +207,7 @@ export async function postDecisionJson(options: DecisionPostOptions): Promise<De
       });
     }
     try {
-      return await readBoundedJson(response);
+      return await readBoundedJson(response, MAX_DECISION_RESPONSE_BYTES, controller.signal);
     } catch {
       throw new DecisionTransportError(controller.signal.aborted ? "timeout" : "invalid_response");
     }
