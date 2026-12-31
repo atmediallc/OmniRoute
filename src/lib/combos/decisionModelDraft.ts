@@ -162,20 +162,52 @@ export function patchDecisionDraft(
   );
   if (descriptions.length) cleaned.descriptions = Object.fromEntries(descriptions);
   const roles = Object.entries(next.modelRoles ?? {}).filter(([key, role]) =>
-    key.trim() && ASSIGNED_ROLES.includes(role) &&
-    (next.decider === "systemone" || (key !== next.economyModel && key !== next.strategicModel)));
+    key.trim() &&
+    (next.decider === "systemone"
+      ? ASSIGNED_ROLES.includes(role)
+      : SPECIALIST_ROLES.includes(role as DecisionSpecialistRole) &&
+        key !== next.economyModel && key !== next.strategicModel));
   if (roles.length) cleaned.modelRoles = Object.fromEntries(roles);
   return cleaned;
+}
+
+/** Keep historical non-security preferences until storage is actually full.
+ * Qualified legacy keys are retained if their model is still configured. */
+export function inactivePreferenceKey(
+  keys: readonly string[],
+  activeIds: readonly string[] | undefined
+): string | undefined {
+  if (!activeIds) return undefined;
+  const active = new Set(activeIds);
+  return keys.find(key => !active.has(key) &&
+    !activeIds.some(id => key.endsWith("/" + id)));
+}
+
+function makePreferenceRoom<T>(
+  preferences: Record<string, T>,
+  id: string,
+  activeIds: readonly string[] | undefined
+): boolean {
+  if (Object.hasOwn(preferences, id) ||
+      Object.keys(preferences).length < MAX_DECISION_DESCRIPTIONS) return true;
+  const inactive = inactivePreferenceKey(Object.keys(preferences), activeIds);
+  if (!inactive) return false;
+  delete preferences[inactive];
+  return true;
 }
 
 /** Set (or, with blank text, remove) one description. */
 export function setDecisionDescription(
   draft: DecisionDraft,
   key: string,
-  text: string
+  text: string,
+  activeIds?: readonly string[]
 ): DecisionDraft {
   const descriptions = { ...(draft.descriptions ?? {}) };
-  if (text.trim()) Object.defineProperty(descriptions, key, { value: text, enumerable: true, configurable: true, writable: true });
+  if (text.trim()) {
+    if (draft.decider === "systemone" && !makePreferenceRoom(descriptions, key, activeIds)) return draft;
+    Object.defineProperty(descriptions, key, { value: text, enumerable: true, configurable: true, writable: true });
+  }
   else delete descriptions[key];
   return patchDecisionDraft(draft, { descriptions });
 }
@@ -207,14 +239,18 @@ export function getDecisionModelRole(draft: DecisionDraft, id: string): Decision
 export function setDecisionModelRole(
   draft: DecisionDraft,
   id: string,
-  role: DecisionModelRole
+  role: DecisionModelRole,
+  activeIds?: readonly string[]
 ): DecisionDraft {
   const economy = role === "economy" || role === "both";
   const strategic = role === "strategic" || role === "both";
   const modelRoles = { ...draft.modelRoles };
   if (draft.decider === "systemone") {
     if (role === "standard") delete modelRoles[id];
-    else Object.defineProperty(modelRoles, id, { value: role, enumerable: true, configurable: true, writable: true });
+    else {
+      if (!makePreferenceRoom(modelRoles, id, activeIds)) return draft;
+      Object.defineProperty(modelRoles, id, { value: role, enumerable: true, configurable: true, writable: true });
+    }
     return patchDecisionDraft(draft, {
       modelRoles,
       economyModel: draft.economyModel === id ? undefined : draft.economyModel,

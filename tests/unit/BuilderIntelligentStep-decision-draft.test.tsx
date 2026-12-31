@@ -6,6 +6,8 @@ import {
   patchDecisionDraft,
   readDecisionDraft,
   setDecisionDescription,
+  setDecisionModelRole,
+  getDecisionModelRole,
   toDecisionPreviewModels,
   toDecisionPreviewSteps,
 } from "@/lib/combos/decisionModelDraft";
@@ -118,4 +120,24 @@ it("projects references and direct membership without sending account or prompt 
     { kind: "model", model: "flash", providerId: "orca" },
     "legacy-child",
   ]);
+});
+
+
+it("reclaims only inactive non-security metadata when a native draft is full", () => {
+  const descriptions = Object.fromEntries(Array.from({ length: 50 }, (_, i) => ["old" + i, "saved"]));
+  const roles = Object.fromEntries(Array.from({ length: 50 }, (_, i) => ["old" + i, "research" as const]));
+  const draft = { decider: "systemone" as const, descriptions, modelRoles: roles, decisionOnlyModels: ["old0"] };
+  const active = ["new", ...Array.from({ length: 49 }, (_, i) => "old" + (i + 1))];
+  const updated = setDecisionDescription(draft, "new", "Current", active);
+  expect(Object.keys(updated.descriptions ?? {})).toHaveLength(50);
+  expect(updated.descriptions?.old0).toBeUndefined();
+  expect(updated.descriptions?.new).toBe("Current");
+  expect(draft.descriptions.old0).toBe("saved");
+  const assigned = setDecisionModelRole(updated, "new", "economy", active);
+  expect(Object.keys(assigned.modelRoles ?? {})).toHaveLength(50);
+  expect(getDecisionModelRole(assigned, "new")).toBe("economy");
+  expect(assigned.modelRoles?.old0).toBeUndefined();
+  expect(assigned.decisionOnlyModels).toEqual(["old0"]);
+  expect(setDecisionDescription(draft, "new", "Current")).toBe(draft);
+  expect(setDecisionModelRole(draft, "new", "economy")).toBe(draft);
 });

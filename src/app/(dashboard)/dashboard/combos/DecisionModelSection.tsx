@@ -16,6 +16,7 @@ import {
 import {
   DECISION_DECIDERS,
   MAX_DECISION_DESCRIPTIONS,
+  inactivePreferenceKey,
   MAX_DECISION_DESCRIPTION_CHARS,
   MAX_DECISION_DESCRIPTION_KEY_CHARS,
   MAX_DECISION_PROMPT_CHARS,
@@ -402,6 +403,7 @@ function DescriptionRow({
   draft,
   placeholder,
   full,
+  activeIds,
   onRemove,
   onChange,
 }: {
@@ -411,6 +413,7 @@ function DescriptionRow({
   draft: DecisionDraft;
   placeholder: string;
   full: boolean;
+  activeIds?: readonly string[];
   onRemove: (key: string) => void;
   onChange: (decision: DecisionDraft) => void;
 }) {
@@ -443,7 +446,7 @@ function DescriptionRow({
         value={draft.descriptions?.[rowKey] ?? ""}
         placeholder={placeholder}
         disabled={draft.descriptions?.[rowKey] === undefined && full}
-        onChange={(event) => onChange(setDecisionDescription(draft, rowKey, event.target.value))}
+        onChange={(event) => onChange(setDecisionDescription(draft, rowKey, event.target.value, activeIds))}
       />
       {(inMenu || role !== "standard") && (
         <Select
@@ -451,7 +454,7 @@ function DescriptionRow({
           aria-label={`${rowKey}: ${getI18nOrFallback(t, "decisionRoleLabel", "Model role")}`}
           value={role}
           onChange={(event) =>
-            onChange(setDecisionModelRole(draft, rowKey, event.target.value as DecisionModelRole))
+            onChange(setDecisionModelRole(draft, rowKey, event.target.value as DecisionModelRole, activeIds))
           }
           options={[
             { value: "standard", label: getI18nOrFallback(t, "decisionRoleStandard", "Standard") },
@@ -588,7 +591,11 @@ function DecisionDescriptions({
     ...(draft.strategicModel ? [draft.strategicModel] : []),
     ...Object.keys(draft.modelRoles ?? {}),
   ], draft.decider !== "systemone");
-  const descriptionCount = Object.keys(draft.descriptions ?? {}).length;
+  const descriptionKeys = Object.keys(draft.descriptions ?? {});
+  const descriptionCount = descriptionKeys.length;
+  const activeIds = draft.decider === "systemone" ? preview?.configuredModels : undefined;
+  const descriptionsFull = descriptionCount >= MAX_DECISION_DESCRIPTIONS &&
+    !inactivePreferenceKey(descriptionKeys, activeIds);
   const addKey = () => {
     const key = newKey.trim();
     if (!key || rows.some((row) => row.key === key)) return;
@@ -639,7 +646,8 @@ function DecisionDescriptions({
             inMenu={inMenu}
             draft={draft}
             placeholder={preview?.generated[key] ?? `Model ${key}`}
-            full={descriptionCount >= MAX_DECISION_DESCRIPTIONS}
+            full={descriptionsFull}
+            activeIds={activeIds}
             onRemove={removeKey}
             onChange={onChange}
           />
