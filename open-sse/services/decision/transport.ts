@@ -58,24 +58,34 @@ class DecisionTransportError extends Error {
  */
 export async function readBoundedJson(
   response: Pick<Response, "body">,
-  maxBytes = MAX_DECISION_RESPONSE_BYTES
+  maxBytes = MAX_DECISION_RESPONSE_BYTES,
+  signal?: AbortSignal
 ): Promise<unknown> {
   if (!response.body) throw new Error("invalid_json");
   const reader = response.body.getReader();
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal?.addEventListener("abort", cancel, { once: true });
   const chunks: Uint8Array[] = [];
   let size = 0;
   try {
+    if (signal?.aborted) {
+      cancel();
+      throw new Error("aborted");
+    }
     for (;;) {
       const result = await reader.read();
+      if (signal?.aborted) throw new Error("aborted");
       if (result.done) break;
       size += result.value.byteLength;
       if (size > maxBytes) {
-        await reader.cancel().catch(() => {});
+        // Cancellation is best-effort; a stalled body must not hide this failure.
+        void reader.cancel().catch(() => {});
         throw new Error("oversized");
       }
       chunks.push(result.value);
     }
   } finally {
+    signal?.removeEventListener("abort", cancel);
     reader.releaseLock();
   }
   const bytes = new Uint8Array(size);
@@ -95,6 +105,7 @@ export type DecisionPostFailure = {
   ok: false;
   reason: DecisionFailureReason;
   status?: number;
+  retryAfterMs?: number;
   latencyMs: number;
 };
 
@@ -120,19 +131,29 @@ function reasonFor(error: unknown, controller: AbortController): DecisionFailure
   return "network_error";
 }
 
-async function cancelBody(response: Response): Promise<void> {
-  try {
-    await response.body?.cancel();
-  } catch {
-    // The status is all the caller needs; a body that cannot be cancelled is dropped.
-  }
+function cancelBody(response: Response): void {
+  // Never delay reporting a known status while waiting for upstream cancellation.
+  void response.body?.cancel().catch(() => {});
+}
+
+/** Only a bounded numeric delay leaves the transport, never header text. */
+function retryAfterMs(value: string | null, now: number): number | undefined {
+  if (!value) return undefined;
+  const text = value.trim();
+  const seconds = /^\d+$/.test(text);
+  // Date.parse also accepts arbitrary strings such as "1.5" and "-1".
+  // Only accept a numeric delay or the standard HTTP-date representation.
+  const httpDate = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/;
+  if (!seconds && !httpDate.test(text)) return undefined;
+  const ms = seconds ? Number(text) * 1000 : Date.parse(text) - now;
+  return Number.isFinite(ms) && ms >= 0 ? Math.min(ms, 300_000) : undefined;
 }
 
 /** One decision round trip. Never throws. */
 export async function postDecisionJson(options: DecisionPostOptions): Promise<DecisionPostResult> {
   const now = options.now ?? Date.now;
-  const startedAt = now();
-  const elapsed = () => Math.max(0, now() - startedAt);
+  const startedAt = performance.now();
+  const elapsed = () => Math.max(0, Math.round(performance.now() - startedAt));
   if (options.signal?.aborted) return { ok: false, reason: "timeout", latencyMs: 0 };
 
   const controller = new AbortController();
@@ -154,6 +175,8 @@ export async function postDecisionJson(options: DecisionPostOptions): Promise<De
     options.timeoutMs > 0 && options.timeoutMs <= MAX_DECISION_TIMEOUT_MS
       ? options.timeoutMs
       : DEFAULT_DECISION_TIMEOUT_MS;
+  const expiresAt = startedAt + timeoutMs;
+  const expired = () => controller.signal.aborted || options.signal?.aborted || performance.now() >= expiresAt;
   const timer = setTimeout(() => stop("timeout"), timeoutMs);
 
   const operation = async (): Promise<unknown> => {
@@ -170,12 +193,24 @@ export async function postDecisionJson(options: DecisionPostOptions): Promise<De
       signal: controller.signal,
       redirect: "error",
     });
+    if (expired()) {
+      controller.abort();
+      cancelBody(response);
+      throw new DecisionTransportError("timeout");
+    }
     if (!response.ok) {
-      await cancelBody(response);
-      throw Object.assign(new DecisionTransportError("http_error"), { status: response.status });
+      const delay =
+        response.status === 429 || response.status === 503
+          ? retryAfterMs(response.headers.get("Retry-After"), now())
+          : undefined;
+      cancelBody(response);
+      throw Object.assign(new DecisionTransportError("http_error"), {
+        status: response.status,
+        ...(delay !== undefined ? { retryAfterMs: delay } : {}),
+      });
     }
     try {
-      return await readBoundedJson(response);
+      return await readBoundedJson(response, MAX_DECISION_RESPONSE_BYTES, controller.signal);
     } catch {
       throw new DecisionTransportError(controller.signal.aborted ? "timeout" : "invalid_response");
     }
@@ -183,13 +218,26 @@ export async function postDecisionJson(options: DecisionPostOptions): Promise<De
 
   try {
     const data = await Promise.race([operation(), stopped]);
+    if (expired()) {
+      controller.abort();
+      return { ok: false, reason: "timeout", latencyMs: elapsed() };
+    }
     return { ok: true, data, latencyMs: elapsed() };
   } catch (error) {
-    const status = (error as { status?: unknown }).status;
+    if (expired()) {
+      controller.abort();
+      return { ok: false, reason: "timeout", latencyMs: elapsed() };
+    }
+    const failure =
+      error instanceof DecisionTransportError
+        ? (error as DecisionTransportError & { status?: number; retryAfterMs?: number })
+        : undefined;
+    const status = failure?.status;
     return {
       ok: false,
       reason: reasonFor(error, controller),
       ...(typeof status === "number" ? { status } : {}),
+      ...(failure?.retryAfterMs !== undefined ? { retryAfterMs: failure.retryAfterMs } : {}),
       latencyMs: elapsed(),
     };
   } finally {

@@ -160,6 +160,7 @@ type ChatLog =
   | undefined;
 
 export type ExecuteProviderRequestDeps = {
+  taskIntelligenceAuxiliary?: boolean;
   isOpenAIResponsesStoreEnabled: (providerSpecificData: unknown) => boolean;
   trustedComboLiveTest?: boolean;
   cachePrincipalId?: string | null;
@@ -526,7 +527,9 @@ export async function executeProviderRequest(
     // `systemInstruction`, responses `instructions`. Carrier-less targets
     // (kiro user-fold, antigravity Cloud Code envelope) are covered by the
     // gated PRE-translation pass before translateRequest instead.
-    bodyToSend = injectSystemPromptPostTranslation(bodyToSend, { targetFormat, provider });
+    if (!deps.taskIntelligenceAuxiliary) {
+      bodyToSend = injectSystemPromptPostTranslation(bodyToSend, { targetFormat, provider });
+    }
     // After the wrap above, so a global prefix/suffix travels with the system prompt (GPT-6.2 caches
     // the leading developer message of `input`, not `instructions`).
     bodyToSend = moveResponsesInstructionsToDeveloper(bodyToSend, {

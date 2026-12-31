@@ -127,12 +127,14 @@ function normalizeRuntimeStep(
   combo: ComboLike,
   index: number,
   allCombos: ComboCollectionLike,
-  path: string[] = []
+  path: string[] = [],
+  comboNames?: ReadonlySet<string>
 ): ComboRuntimeStep | null {
   const step = normalizeComboStep(entry, {
     comboName: combo.name,
     index,
     allCombos,
+    comboNames,
   });
   if (!step) return null;
 
@@ -218,8 +220,15 @@ function getTopLevelRuntimeSteps(
   allCombos: ComboCollectionLike,
   path: string[] = []
 ): ComboRuntimeStep[] {
+  // Build the name set once, rather than scanning the catalog per step.
+  const combos = Array.isArray(allCombos) ? allCombos : allCombos?.combos || [];
+  const comboNames = new Set<string>();
+  for (const entry of combos) {
+    const name = toTrimmedString(typeof entry === "string" ? entry : entry?.name);
+    if (name) comboNames.add(name);
+  }
   return (combo.models || [])
-    .map((entry, index) => normalizeRuntimeStep(entry, combo, index, allCombos, path))
+    .map((entry, index) => normalizeRuntimeStep(entry, combo, index, allCombos, path, comboNames))
     .filter((entry): entry is ComboRuntimeStep => entry !== null);
 }
 
@@ -312,13 +321,29 @@ function getOrderedTopLevelRuntimeSteps(
   return orderRuntimeStepsByCompositeTiers(getTopLevelRuntimeSteps(combo, allCombos, path), combo);
 }
 
+type ResolutionBudget = { remaining: number };
+
+export class ComboResolutionLimitError extends Error {
+  constructor() {
+    super("Combo preview expansion exceeds its work limit");
+    this.name = "ComboResolutionLimitError";
+  }
+}
+
+function consumeResolutionBudget(combo: ComboLike, budget?: ResolutionBudget): void {
+  if (!budget) return;
+  budget.remaining -= (combo.models || []).length;
+  if (budget.remaining < 0) throw new ComboResolutionLimitError();
+}
+
 function expandRuntimeStep(
   step: ComboRuntimeStep,
   allCombos: ComboCollectionLike,
   visited = new Set<string>(),
   depth = 0,
   path: string[] = [],
-  maxDepth: number = MAX_COMBO_DEPTH
+  maxDepth: number = MAX_COMBO_DEPTH,
+  budget?: ResolutionBudget
 ): ResolvedComboTarget[] {
   if (step.kind === "model") return [step];
   if (depth > maxDepth) return [];
@@ -333,7 +358,8 @@ function expandRuntimeStep(
     new Set(visited),
     depth + 1,
     [...path, step.stepId],
-    maxDepth
+    maxDepth,
+    budget
   );
 }
 
@@ -343,14 +369,17 @@ export function resolveNestedComboTargets(
   visited = new Set<string>(),
   depth = 0,
   path: string[] = [],
-  maxDepth: number = MAX_COMBO_DEPTH
+  maxDepth: number = MAX_COMBO_DEPTH,
+  budget?: ResolutionBudget
 ): ResolvedComboTarget[] {
-  const directTargets = (combo.models || [])
-    .map((entry, index) => normalizeRuntimeStep(entry, combo, index, null, path))
-    .filter((entry): entry is ResolvedComboTarget => entry?.kind === "model");
-
-  if (depth > maxDepth) return directTargets;
   if (visited.has(combo.name)) return [];
+  consumeResolutionBudget(combo, budget);
+  // The direct-only fallback is needed only at the existing depth boundary.
+  if (depth > maxDepth) {
+    return (combo.models || [])
+      .map((entry, index) => normalizeRuntimeStep(entry, combo, index, null, path))
+      .filter((entry): entry is ResolvedComboTarget => entry?.kind === "model");
+  }
   visited.add(combo.name);
 
   const runtimeSteps = getOrderedTopLevelRuntimeSteps(combo, allCombos, path);
@@ -358,7 +387,7 @@ export function resolveNestedComboTargets(
 
   for (const step of runtimeSteps) {
     if (step.kind === "combo-ref") {
-      resolved.push(...expandRuntimeStep(step, allCombos, new Set(visited), depth, path, maxDepth));
+      resolved.push(...expandRuntimeStep(step, allCombos, visited, depth, path, maxDepth, budget));
       continue;
     }
     resolved.push(step);
@@ -536,7 +565,9 @@ export function hasEstimableContent(value: unknown): boolean {
 
 function estimateRequestInputTokens(body: Record<string, unknown>): number {
   const estimatePayload: Record<string, unknown> = {};
-  for (const key of ["messages", "input", "tools", "functions", "response_format"]) {
+  for (const key of [
+    "messages", "input", "system", "instructions", "developer", "tools", "functions", "response_format", "text",
+  ]) {
     if (hasEstimableContent(body[key])) estimatePayload[key] = body[key];
   }
   return Object.keys(estimatePayload).length > 0 ? estimateTokens(estimatePayload) : 0;
@@ -552,7 +583,8 @@ export function deriveRequestCompatibilityRequirements(
   const estimatedInputTokens = estimateRequestInputTokens(body);
   const requestedOutputTokens = Math.max(
     getPositiveTokenCount(body.max_tokens),
-    getPositiveTokenCount(body.max_completion_tokens)
+    getPositiveTokenCount(body.max_completion_tokens),
+    getPositiveTokenCount(body.max_output_tokens)
   );
   return {
     requiresTools: requestRequiresTools(body),
@@ -847,9 +879,10 @@ export function filterTargetsByRequestCompatibility(
   body: Record<string, unknown>,
   log: ComboLogger,
   label?: string,
-  options?: CompatFilterOptions
+  options?: CompatFilterOptions,
+  precomputed?: RequestCompatibilityRequirements
 ): ResolvedComboTarget[] {
-  return filterTargetsWithCompatibilityDetails(targets, body, log, label, options);
+  return filterTargetsWithCompatibilityDetails(targets, body, log, label, options, undefined, precomputed);
 }
 
 /** Keep the per-target reservation and any automatic fallback decision with the pool. */
@@ -876,13 +909,14 @@ function filterTargetsWithCompatibilityDetails(
   log: ComboLogger,
   label = "Context-aware fallback",
   options?: CompatFilterOptions,
-  details?: RequestCompatibilityDetails
+  details?: RequestCompatibilityDetails,
+  precomputed?: RequestCompatibilityRequirements
 ): ResolvedComboTarget[] {
   if (targets.length === 0) return targets;
   const outputLimitAdvisory = options?.outputLimitAdvisory === true;
   const isHardReason = (reason: string) =>
     HARD_COMPAT_REASONS.has(reason) && !(outputLimitAdvisory && reason === "output_tokens");
-  const requirements = deriveRequestCompatibilityRequirements(body);
+  const requirements = precomputed ?? deriveRequestCompatibilityRequirements(body);
   const needsFiltering =
     requirements.requiresTools ||
     hasMediaRequirements(requirements) ||
@@ -1136,11 +1170,14 @@ export function resolveComboTargets(
   combo: ComboLike,
   allCombos: ComboCollectionLike,
   maxDepth: number = MAX_COMBO_DEPTH,
-  hiddenModelsByProvider: HiddenModelsByProvider = getHiddenModelsByProvider()
+  hiddenModelsByProvider: HiddenModelsByProvider = getHiddenModelsByProvider(),
+  maxVisitedSteps?: number
 ): ResolvedComboTarget[] {
+  const budget = maxVisitedSteps === undefined ? undefined : { remaining: maxVisitedSteps };
+  if (!allCombos) consumeResolutionBudget(combo, budget);
   return filterVisibleComboTargets(
     allCombos
-      ? resolveNestedComboTargets(combo, allCombos, new Set<string>(), 0, [], maxDepth)
+      ? resolveNestedComboTargets(combo, allCombos, new Set<string>(), 0, [], maxDepth, budget)
       : getOrderedTopLevelRuntimeSteps(combo, null).filter(
           (entry): entry is ResolvedComboTarget => entry?.kind === "model"
         ),

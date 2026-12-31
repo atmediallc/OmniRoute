@@ -15,6 +15,7 @@ import {
   normalizeDecisionBaseUrl,
 } from "./config.ts";
 import { DECIDER_KINDS, DECISION_WIRES } from "./types.ts";
+import { taskIntelligenceConfigSchema } from "./taskIntelligenceConfig.ts";
 
 export const MAX_DECISION_DESCRIPTION_KEY_CHARS = 300;
 export const MAX_DECISION_DESCRIPTION_CHARS = 1_000;
@@ -41,6 +42,36 @@ export const decisionRoutingConfigSchema = z
       .max(MAX_DECISION_TIMEOUT_MS)
       .optional(),
     minConfidence: z.coerce.number().min(0).max(1).optional(),
+    /** Limits unique model IDs sent to the decider, not accounts or execution fallbacks. */
+    maxCandidates: z.number().int().min(2).max(MAX_DECISION_MENU_ITEMS).optional(),
+    semanticFailover: z.boolean().optional(),
+    preserveDecisionOrder: z.boolean().optional(),
+    taskCacheMinutes: z.number().int().min(0).max(60).optional(),
+    contextAware: z.boolean().optional(),
+    /** Opt-in local phase-aware decisions and task-only complexity. */
+    phaseAware: z.boolean().optional(),
+    taskIntelligence: taskIntelligenceConfigSchema.optional(),
+    /** Legacy saved setting. All values use a single native Choice. */
+    decisionMethod: z.enum(["choice", "shadow", "multi"]).optional(),
+    includeModelCosts: z.boolean().optional(),
+    economyModel: z.string().trim().min(1).max(MAX_DECISION_DESCRIPTION_KEY_CHARS).optional(),
+    strategicModel: z.string().trim().min(1).max(MAX_DECISION_DESCRIPTION_KEY_CHARS).optional(),
+    /** Reusable roles; legacy singular economy/strategic preferences remain readable. */
+    modelRoles: z
+      .record(
+        z.string().trim().min(1).max(MAX_DECISION_DESCRIPTION_KEY_CHARS),
+        z.enum(["advanced", "large-scale", "specialist", "research", "economy", "strategic", "both"])
+      )
+      .refine((roles) => Object.keys(roles).length <= MAX_DECISION_MENU_ITEMS)
+      .optional(),
+    /** Both required for margin-based acceptance below minConfidence. */
+    confidenceFloor: z.number().min(0).max(1).optional(),
+    confidenceMargin: z.number().min(0.01).max(1).optional(),
+    /** Exact decision-menu model ids, never eligible for an ordinary fallback. */
+    decisionOnlyModels: z
+      .array(z.string().trim().min(1).max(MAX_DECISION_DESCRIPTION_KEY_CHARS))
+      .max(MAX_DECISION_MENU_ITEMS)
+      .optional(),
     // Keyed by model id or provider/model; capped like the decision menu.
     descriptions: z
       .record(
@@ -57,11 +88,22 @@ export const decisionRoutingConfigSchema = z
 export type DecisionRoutingConfig = z.infer<typeof decisionRoutingConfigSchema>;
 
 export type DecisionConfigResolution =
-  { valid: true; config: DecisionRoutingConfig } | { valid: false };
+  { valid: true; config: DecisionRoutingConfig; taskIntelligenceInvalid?: true } | { valid: false };
 
 /** `undefined` when the combo has no decision block; `{valid:false}` when it fails the schema. */
 export function resolveDecisionRoutingConfig(raw: unknown): DecisionConfigResolution | undefined {
   if (raw === undefined || raw === null) return undefined;
   const parsed = decisionRoutingConfigSchema.safeParse(raw);
-  return parsed.success ? { valid: true, config: parsed.data } : { valid: false };
+  if (parsed.success) return { valid: true, config: parsed.data };
+  // Stored legacy/corrupt auxiliary configuration must not disable native Jev.
+  // The public save schema stays strict, and no other invalid field is ignored.
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const { taskIntelligence, ...rest } = raw as Record<string, unknown>;
+    if (rest.decider === "systemone" && taskIntelligence !== undefined &&
+        !taskIntelligenceConfigSchema.safeParse(taskIntelligence).success) {
+      const core = decisionRoutingConfigSchema.safeParse(rest);
+      if (core.success) return { valid: true, config: core.data, taskIntelligenceInvalid: true };
+    }
+  }
+  return { valid: false };
 }

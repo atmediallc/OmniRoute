@@ -10,7 +10,7 @@ import {
   createComboSchema,
   updateComboSchema,
 } from "../../../src/shared/validation/schemas/combo.ts";
-import { decisionRoutingConfigSchema } from "../../../open-sse/services/decision/schema.ts";
+import { decisionRoutingConfigSchema, resolveDecisionRoutingConfig } from "../../../open-sse/services/decision/schema.ts";
 
 const base = {
   name: "decision-combo",
@@ -104,4 +104,79 @@ test("descriptions: at most 50 entries, key ≤300 and value ≤1000 characters"
   assert.equal(ok({ ...fifty, extra: "d" }), false);
   assert.equal(ok({ ["k".repeat(301)]: "d" }), false);
   assert.equal(ok({ m: "d".repeat(1001) }), false);
+});
+
+test("optional agentic settings round-trip and reject invalid values", () => {
+  const decision = {
+    decider: "systemone", semanticFailover: true, preserveDecisionOrder: true,
+    taskCacheMinutes: 30, contextAware: true,
+  };
+  assert.deepEqual(createComboSchema.parse({ ...base, config: { decision } }).config?.decision, decision);
+  for (const extra of [
+    { taskCacheMinutes: -1 }, { taskCacheMinutes: 61 }, { taskCacheMinutes: 0.5 },
+    { semanticFailover: "true" }, { preserveDecisionOrder: 1 }, { contextAware: "yes" },
+  ]) {
+    assert.equal(decisionRoutingConfigSchema.safeParse({ decider: "systemone", ...extra }).success, false);
+  }
+});
+
+
+test("decision candidate limit is optional and bounded from 2 to 50", () => {
+  const decision = { decider: "systemone", maxCandidates: 6 };
+  assert.deepEqual(createComboSchema.parse({ ...base, config: { decision } }).config?.decision, decision);
+  for (const maxCandidates of [0, 1, 2.5, 51, "6", null]) {
+    assert.equal(decisionRoutingConfigSchema.safeParse({ decider: "systemone", maxCandidates }).success, false);
+  }
+  assert.equal(decisionRoutingConfigSchema.safeParse({ decider: "systemone", maxCandidates: 2 }).success, true);
+  assert.equal(decisionRoutingConfigSchema.safeParse({ decider: "systemone", maxCandidates: 50 }).success, true);
+});
+
+test("decision method and extra model roles round-trip and reject invalid shapes", () => {
+  const decision = {
+    decider: "systemone",
+    decisionMethod: "multi",
+    modelRoles: { "gpt-4o-mini": "advanced", claude: "specialist", researcher: "research" },
+  };
+  assert.deepEqual(
+    createComboSchema.parse({ ...base, config: { decision } }).config?.decision,
+    decision
+  );
+  for (const decisionMethod of ["compare", "", null, 1]) {
+    assert.equal(
+      decisionRoutingConfigSchema.safeParse({ decider: "systemone", decisionMethod }).success,
+      false
+    );
+  }
+  assert.equal(
+    decisionRoutingConfigSchema.safeParse({ decider: "systemone", modelRoles: { m: "economy", n: "strategic", both: "both" } }).success,
+    true
+  );
+  assert.equal(
+    decisionRoutingConfigSchema.safeParse({ decider: "systemone", modelRoles: { m: "invalid-role" } }).success,
+    false
+  );
+  const tooMany = Object.fromEntries(Array.from({ length: 51 }, (_, i) => [`m${i}`, "advanced"]));
+  assert.equal(
+    decisionRoutingConfigSchema.safeParse({ decider: "systemone", modelRoles: tooMany }).success,
+    false
+  );
+});
+
+test("task intelligence config is optional, bounded and rejects secrets or unexpected fields", () => {
+  const taskIntelligence = { mode: "hybrid", model: "openai/gpt-4o-mini", timeoutMs: 1500, minConfidence: 0.85, includeGoalText: false };
+  const decision = { decider: "systemone", taskIntelligence };
+  assert.deepEqual(createComboSchema.parse({ ...base, config: { decision } }).config?.decision, decision);
+  for (const invalid of [{ timeoutMs: 2001 }, { minConfidence: 1 }, { model: "bare-combo" }, { apiKey: "secret" }, { mode: "invalid" }, { includeGoalText: "yes" }]) {
+    assert.equal(decisionRoutingConfigSchema.safeParse({ decider: "systemone", taskIntelligence: { ...taskIntelligence, ...invalid } }).success, false);
+  }
+});
+
+test("corrupt stored auxiliary settings disable only Task Intelligence, not native Jev", () => {
+  const invalid = { decider: "systemone", model: "jev-1.16.0", taskIntelligence: { mode: "hybrid", timeoutMs: -1 } };
+  assert.equal(decisionRoutingConfigSchema.safeParse(invalid).success, false);
+  assert.deepEqual(resolveDecisionRoutingConfig(invalid), {
+    valid: true, config: { decider: "systemone", model: "jev-1.16.0" }, taskIntelligenceInvalid: true,
+  });
+  assert.deepEqual(resolveDecisionRoutingConfig({ ...invalid, timeoutMs: -1 }), { valid: false });
+  assert.deepEqual(resolveDecisionRoutingConfig({ ...invalid, decider: "http" }), { valid: false });
 });

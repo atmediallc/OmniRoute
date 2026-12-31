@@ -185,7 +185,7 @@ export default function IntelligentComboPanel({
               </div>
               <div className="rounded-lg bg-bg-subtle px-3 py-2 text-right">
                 <p className="ci-eyebrow" data-size="3xs">
-                  {getI18nOrFallback(t, "candidatePoolLabel", "Candidate Pool")}
+                  {getI18nOrFallback(t, "candidateProviderPoolLabel", "Provider pool")}
                 </p>
                 <p className="text-lg font-semibold text-text-main">{providerScopeCount}</p>
               </div>

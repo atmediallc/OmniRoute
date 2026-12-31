@@ -86,7 +86,7 @@ test("#11500 — createLazyRowProxy dedupes decrypt-failure logging across sync 
   });
 
   const rawDecryptFailureLines = capturedLines.filter((line) =>
-    line.includes("[Encryption] Decryption failed. Ciphertext prefix:")
+    line.includes("[Encryption] Decryption failed. Auth tag validation likely failed.")
   );
 
   assert.equal(
@@ -127,7 +127,7 @@ test("#11500 — createLazyConnectionView dedupes decrypt-failure logging across
   });
 
   const rawDecryptFailureLines = capturedLines.filter((line) =>
-    line.includes("[Encryption] Decryption failed. Ciphertext prefix:")
+    line.includes("[Encryption] Decryption failed. Auth tag validation likely failed.")
   );
 
   assert.equal(

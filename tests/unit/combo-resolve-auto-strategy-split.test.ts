@@ -5,7 +5,7 @@ import {
   evaluateAutoCandidates,
   resolveAutoStrategyOrder,
 } from "@omniroute/open-sse/services/combo/resolveAutoStrategy.ts";
-import { scoreAutoTargets } from "@omniroute/open-sse/services/combo/autoStrategy.ts";
+import { expandAutoComboCandidatePool, scoreAutoTargets } from "@omniroute/open-sse/services/combo/autoStrategy.ts";
 import { DEFAULT_WEIGHTS } from "@omniroute/open-sse/services/autoCombo/scoring.ts";
 import { buildComplexityRoutingHint } from "@omniroute/open-sse/services/autoCombo/complexityRouter.ts";
 import { setTierConfig } from "@omniroute/open-sse/services/tierResolver.ts";
@@ -503,6 +503,20 @@ test("per-request X-OmniRoute-Mode override changes the EFFECTIVE weights used f
   );
 });
 
+test("balanced per-request override uses default weights even when the combo stores a custom pack", async () => {
+  const stored = await resolveAutoStrategyOrder(weightSensitiveDeps({ modePack: "quality-first" }));
+  const overridden = await resolveAutoStrategyOrder(
+    weightSensitiveDeps({ modePack: "quality-first" }, "balanced")
+  );
+  const nativeDefault = await resolveAutoStrategyOrder(weightSensitiveDeps({}));
+  assert.ok("orderedTargets" in stored && "orderedTargets" in overridden && "orderedTargets" in nativeDefault);
+  if (!("orderedTargets" in stored && "orderedTargets" in overridden && "orderedTargets" in nativeDefault)) return;
+  assert.deepEqual(
+    overridden.orderedTargets.map((t) => t.provider),
+    nativeDefault.orderedTargets.map((t) => t.provider)
+  );
+});
+
 // Regression for #13386: `resolveAutoStrategyOrder` used to gate the complexity
 // hint behind `config.complexityAwareRouting === true`, but that flag was
 // orphaned by migration 103 (stripped from every persisted combo config) —
@@ -563,4 +577,108 @@ test("scoreAutoTargets: the always-on complexity hint (#13386) moves tierAffinit
   } finally {
     setTierConfig(null);
   }
+});
+
+test("native decision automatically follows current steps rather than stale providers", async () => {
+  const previousStrategy = getStrategy("decision");
+  const flags = globalThis as Record<symbol, unknown>;
+  const flagKey = Symbol.for("omniroute.featureFlagResolver");
+  const previousFlags = flags[flagKey];
+  let offeredProviders: string[] = [];
+  let offeredInputTokens: number | undefined;
+  flags[flagKey] = (name: string) =>
+    name === "COMBO_DECISION_ROUTER_ENABLED" ||
+    (typeof previousFlags === "function" && previousFlags(name));
+  registerStrategy("decision", {
+    name: "decision",
+    description: "record the native selection pool",
+    select: (pool, context) => {
+      offeredProviders = pool.map((candidate) => candidate.provider);
+      offeredInputTokens = context.estimatedInputTokens;
+      const chosen = pool[0];
+      return {
+        provider: chosen.provider,
+        model: chosen.model,
+        connectionId: chosen.connectionId,
+        strategy: "decision",
+        reason: "test choice",
+        candidatesConsidered: pool.length,
+        preserveDecisionOrder: true,
+        acceptedDecisionModel: chosen.model,
+      };
+    },
+  });
+  try {
+    const deps = baseDeps((async () => decisionCandidates()) as never);
+    deps.combo.config = {
+      routerStrategy: "decision",
+      decision: { decider: "systemone" },
+      candidatePool: ["openai"],
+      explorationRate: 0,
+    };
+    deps.body = { input: "Review architecture " + "x".repeat(4000) };
+    const result = await resolveAutoStrategyOrder(deps);
+    assert.ok("orderedTargets" in result);
+    assert.deepEqual(new Set(offeredProviders), new Set(["openai", "anthropic"]));
+    assert.ok((offeredInputTokens ?? 0) > 100);
+
+    deps.combo.config = { ...deps.combo.config, accountPreferences: { "account-a": "preferred" } };
+    const withPreferences = await resolveAutoStrategyOrder(deps);
+    assert.ok("orderedTargets" in withPreferences);
+    assert.deepEqual(new Set(offeredProviders), new Set(["openai", "anthropic"]));
+
+    deps.combo.config = { ...deps.combo.config, accountPreferences: { "account-a": "preferred", "account-b": "excluded" } };
+    const excluded = await resolveAutoStrategyOrder(deps);
+    assert.ok("orderedTargets" in excluded);
+    assert.deepEqual(offeredProviders, ["openai"]);
+
+    // Simulate a saved edit removing the old provider, without modifying
+    // its legacy candidatePool. The builder receives only current targets.
+    deps.combo.config = { ...deps.combo.config, accountPreferences: {} };
+    deps.orderedTargets = [target("anthropic", "claude-3")];
+    deps.buildAutoCandidates = (async () =>
+      (decisionCandidates() as Array<{ provider: string }>).filter(c => c.provider === "anthropic")) as never;
+    offeredProviders = [];
+    const removed = await resolveAutoStrategyOrder(deps);
+    assert.ok("orderedTargets" in removed);
+    assert.deepEqual(offeredProviders, ["anthropic"]);
+    assert.ok(removed.orderedTargets.every(t => t.provider === "anthropic"));
+
+    deps.orderedTargets = [target("openai", "gpt-4o"), target("anthropic", "claude-3")];
+    deps.buildAutoCandidates = (async () => decisionCandidates()) as never;
+    const added = await resolveAutoStrategyOrder(deps);
+    assert.ok("orderedTargets" in added);
+    assert.deepEqual(new Set(offeredProviders), new Set(["openai", "anthropic"]));
+  } finally {
+    registerStrategy("decision", previousStrategy);
+    if (previousFlags === undefined) delete flags[flagKey];
+    else flags[flagKey] = previousFlags;
+  }
+});
+
+
+test("empty Jev Steps cannot expand to catalog models", async () => {
+  const result = await expandAutoComboCandidatePool([], {
+    config: { routerStrategy: "decision", decision: { decider: "systemone" } },
+  });
+  assert.deepEqual(result, []);
+  const invalid = await expandAutoComboCandidatePool([], {
+    config: { routerStrategy: "decision", decision: { decider: "systemone", maxCandidates: -1 } },
+  }, ["restricted-account"]);
+  assert.deepEqual(invalid, []);
+});
+
+
+test("invalid native Jev policy cannot fall through to ordinary dispatch", async () => {
+  const deps = baseDeps((async () => {
+    assert.fail("invalid Jev policy must not build or dispatch candidates");
+  }) as never);
+  deps.combo.config = {
+    routerStrategy: "decision",
+    decision: { decider: "systemone", maxCandidates: -1, decisionOnlyModels: ["gpt-4o"] },
+  };
+  const result = await resolveAutoStrategyOrder(deps);
+  assert.ok("earlyResponse" in result);
+  assert.equal(result.earlyResponse.status, 503);
+  assert.match(await result.earlyResponse.text(), /Invalid Jev configuration/);
 });

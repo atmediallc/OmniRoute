@@ -142,12 +142,14 @@ export function resolveMemoryOwnerId(apiKeyInfo: Record<string, unknown> | null)
  */
 export function resolveRequestMemoryOwnerId(input: {
   apiKeyInfo: Record<string, unknown> | null;
+  /** Trusted in-process classifier dispatch, not a client-supplied field. */
+  taskIntelligenceAuxiliary?: boolean;
   headers: Record<string, unknown> | Headers | null | undefined;
   sourceFormat: string;
   body: Record<string, unknown> | null | undefined;
 }): string | null {
   const { apiKeyInfo, headers, sourceFormat, body } = input;
-  if (isNoMemoryRequested(headers) || isClaudeCodeClassifierRequest(sourceFormat, body)) {
+  if (input.taskIntelligenceAuxiliary || isNoMemoryRequested(headers) || isClaudeCodeClassifierRequest(sourceFormat, body)) {
     return null;
   }
   return resolveMemoryOwnerId(apiKeyInfo);

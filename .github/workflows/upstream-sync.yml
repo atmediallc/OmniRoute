@@ -1,0 +1,153 @@
+name: Upstream Sync (PR Only)
+
+# Start synchronization explicitly from GitHub Actions; never on a schedule.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: upstream-sync-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Open or update upstream sync PR
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      UPSTREAM_REPO: cheaper-inference/OmniRoute
+      TARGET_BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - name: Check out fork with full history (blobless)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: true
+
+      - name: Publish upstream snapshot as a reviewable PR
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          SOURCE_BRANCH="$(gh api "repos/$UPSTREAM_REPO" --jq .default_branch)"
+          if [[ -z "$SOURCE_BRANCH" || "$SOURCE_BRANCH" != "$TARGET_BRANCH" ]]; then
+            echo "::error::Upstream default ($SOURCE_BRANCH) differs from fork default ($TARGET_BRANCH). Review release branch changes manually."
+            exit 1
+          fi
+
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
+          git fetch --filter=blob:none --no-tags origin \
+            "+refs/heads/${TARGET_BRANCH}:refs/remotes/origin/${TARGET_BRANCH}"
+          git fetch --filter=blob:none --no-tags upstream \
+            "+refs/heads/${SOURCE_BRANCH}:refs/remotes/upstream/${SOURCE_BRANCH}"
+          BASE_SHA="$(git rev-parse "refs/remotes/origin/${TARGET_BRANCH}")"
+          UPSTREAM_SHA="$(git rev-parse "refs/remotes/upstream/${SOURCE_BRANCH}")"
+          git merge-base "$BASE_SHA" "$UPSTREAM_SHA" >/dev/null
+
+          if git merge-base --is-ancestor "$UPSTREAM_SHA" "$BASE_SHA"; then
+            echo 'Already synchronized with the upstream default branch.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          PR_ROWS="$(gh pr list --repo "$GITHUB_REPOSITORY" \
+            --base "$TARGET_BRANCH" --state open --limit 1000 \
+            --json number,headRefName,headRepositoryOwner,isCrossRepository \
+            --jq '.[] | select(.headRefName | startswith("sync/upstream-")) | select(.isCrossRepository == false) | select(.headRepositoryOwner.login == env.GITHUB_REPOSITORY_OWNER) | "\(.number)\t\(.headRefName)"')"
+          if [[ "$PR_ROWS" == *$'\n'* ]]; then
+            echo '::error::Multiple sync PRs found. Please resolve them manually.'
+            exit 1
+          fi
+
+          if [[ -z "$PR_ROWS" ]]; then
+            # Publish the real upstream commit, not a speculative merge. GitHub can
+            # open a draft even when the target has conflicts with this snapshot.
+            SYNC_BRANCH="sync/upstream-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            git push origin "$UPSTREAM_SHA:refs/heads/${SYNC_BRANCH}"
+            printf '%s\n' \
+              '## Manually requested upstream synchronization' \
+              '' \
+              "Upstream: $UPSTREAM_REPO ($UPSTREAM_SHA)" \
+              "Target: $TARGET_BRANCH ($BASE_SHA)" \
+              '' \
+              '- This draft tracks the upstream snapshot even when GitHub reports merge conflicts.' \
+              '- Merge the current fork target into this PR branch and resolve conflicts here, preserving fork customizations and upstream improvements.' \
+              '- Verify fork-owned Docker/Bun workflows, upstream-sync automation and OpenCode overlay; review migrations and run required checks.' \
+              '- Mark ready only after validation; integrate using a merge commit (not squash or rebase) to retain upstream ancestry.' \
+              '- Manual merge only. No force push or automatic publication.' \
+              > "$RUNNER_TEMP/upstream-sync-pr.md"
+            gh pr create --repo "$GITHUB_REPOSITORY" \
+              --base "$TARGET_BRANCH" --head "$SYNC_BRANCH" --draft \
+              --title 'chore(sync): integrate newer OmniRoute upstream commits' \
+              --body-file "$RUNNER_TEMP/upstream-sync-pr.md"
+            echo "Created draft upstream sync PR: $SYNC_BRANCH" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          PR_NUMBER="${PR_ROWS%%$'\t'*}"
+          SYNC_BRANCH="${PR_ROWS#*$'\t'}"
+          git fetch --filter=blob:none --no-tags origin \
+            "+refs/heads/${SYNC_BRANCH}:refs/remotes/origin/${SYNC_BRANCH}"
+          HEAD_SHA="$(git rev-parse "refs/remotes/origin/${SYNC_BRANCH}")"
+
+          if git merge-base --is-ancestor "$UPSTREAM_SHA" "$HEAD_SHA"; then
+            echo "PR #$PR_NUMBER already contains upstream $UPSTREAM_SHA." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          if git merge-base --is-ancestor "$HEAD_SHA" "$UPSTREAM_SHA"; then
+            git push origin "$UPSTREAM_SHA:refs/heads/${SYNC_BRANCH}"
+            echo "Updated PR #$PR_NUMBER to upstream $UPSTREAM_SHA without rewriting history." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # The PR has diverged (for example, a reviewer resolved conflicts).
+          # Merge new upstream into that head only; never overwrite review work.
+          git switch --detach "$HEAD_SHA"
+          NEEDS_REVIEW=''
+          if ! git merge --no-ff --no-edit "$UPSTREAM_SHA"; then
+            CONFLICTS="$(git diff --name-only --diff-filter=U)"
+            if [[ -z "$CONFLICTS" ]]; then
+              echo '::error::Upstream merge failed for a reason other than a content conflict.'
+              exit 1
+            fi
+            git merge --abort
+            NEEDS_REVIEW="Conflicting paths:"$'\n'"$CONFLICTS"
+          elif ! git diff --quiet "$HEAD_SHA" HEAD -- \
+            .github/workflows/docker-bun-publish.yml \
+            .github/workflows/docker-2-publish.yml \
+            .github/workflows/upstream-sync.yml; then
+            NEEDS_REVIEW='New upstream changes would modify fork-owned workflows; review manually.'
+          fi
+
+          if [[ -z "$NEEDS_REVIEW" ]]; then
+            git push origin "HEAD:refs/heads/${SYNC_BRANCH}"
+            echo "Updated PR #$PR_NUMBER without rewriting review history." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # Git cannot push an unresolved index. Keep the same PR and publish
+          # the incoming tip separately for a reviewer to merge into its head.
+          PENDING_BRANCH="sync/pending-${UPSTREAM_SHA}"
+          git push origin "$UPSTREAM_SHA:refs/heads/${PENDING_BRANCH}"
+          echo "::warning::PR #$PR_NUMBER needs manual integration of newer upstream changes."
+          {
+            printf '## Upstream sync PR #%s needs review\n\n' "$PR_NUMBER"
+            printf 'The existing PR and its resolutions are preserved.\n\n'
+            printf 'Incoming snapshot: %s\n\n' "$PENDING_BRANCH"
+            printf 'Merge origin/%s into %s and resolve conflicts in the existing PR.\n\n' "$PENDING_BRANCH" "$SYNC_BRANCH"
+            printf '~~~\n%s\n~~~\n' "$NEEDS_REVIEW"
+          } > "$RUNNER_TEMP/upstream-sync-pending.md"
+          cat "$RUNNER_TEMP/upstream-sync-pending.md" >> "$GITHUB_STEP_SUMMARY"
+          COMMENTS="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json comments --jq '.comments[].body')"
+          if ! grep -Fq "$PENDING_BRANCH" <<< "$COMMENTS"; then
+            gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
+              --body-file "$RUNNER_TEMP/upstream-sync-pending.md"
+          fi

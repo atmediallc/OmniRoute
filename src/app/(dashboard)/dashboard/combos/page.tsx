@@ -145,7 +145,7 @@ import {
   normalizeIntelligentRoutingFilter,
   normalizeIntelligentRoutingConfig,
 } from "@/lib/combos/intelligentRouting";
-import { toDecisionPreviewModels } from "@/lib/combos/decisionModelDraft";
+import { followsDecisionSteps, readDecisionDraft, toDecisionPreviewModels, toDecisionPreviewSteps } from "@/lib/combos/decisionModelDraft";
 import { getComboStepTarget } from "@/lib/combos/steps";
 import {
   countComboStepAllowedAccounts,
@@ -927,7 +927,10 @@ function buildCapabilityRoutes(drafts: CapabilityDrafts, isExpertMode: boolean):
       );
       persistStickyRoundRobinLimit(draft.strategy, routeConfig, draft.config);
       persistConnectionAwareExpansion(draft.strategy, routeConfig, draft.config);
-      if (
+      if (draft.strategy === "auto" && followsDecisionSteps(routeConfig)) {
+        // Steps are authoritative; do not persist a second provider snapshot.
+        delete routeConfig.candidatePool;
+      } else if (
         isIntelligentBuilderStrategy(draft.strategy) &&
         !isExpertMode &&
         (!Array.isArray(routeConfig.candidatePool) || routeConfig.candidatePool.length === 0)
@@ -2746,6 +2749,10 @@ function ComboFormModal({
   const usesIntelligentBuilderStage = isIntelligentBuilderStrategy(strategy);
   const intelligentConfig = useMemo(() => normalizeIntelligentRoutingConfig(config), [config]);
   const decisionStepModels = useMemo(() => toDecisionPreviewModels(models), [models]);
+  const decisionPreviewRoot = useMemo(() => ({
+    name: name.trim() || "__unsaved_jev_preview__",
+    steps: toDecisionPreviewSteps(models),
+  }), [name, models]);
 
   const resetFormForCombo = useCallback(
     (nextCombo, comboDefaults = null) => {
@@ -4063,6 +4070,7 @@ function ComboFormModal({
               config={config}
               activeProviders={builderProviders}
               stepModels={decisionStepModels}
+              previewRoot={decisionPreviewRoot}
               onChange={(nextIntelligentConfig: any) =>
                 setConfig((previousConfig) => ({
                   ...previousConfig,
@@ -5340,14 +5348,27 @@ function ComboFormModal({
                     </div>
                     <div>
                       <dt className="ci-eyebrow" data-size="3xs">
-                        {getI18nOrFallback(t, "candidatePoolLabel", "Candidate Pool")}
+                        {getI18nOrFallback(t, "candidateProviderPoolLabel", "Provider pool")}
                       </dt>
                       <dd className="text-text-main mt-1">
-                        {intelligentConfig.candidatePool.length > 0
-                          ? intelligentConfig.candidatePool.length
-                          : getI18nOrFallback(t, "candidatePoolAllProviders", "All providers")}
+                        {strategy === "auto" && followsDecisionSteps(config)
+                          ? getI18nOrFallback(t, "decisionStepsAutomatic", "Automatic (combo steps)")
+                          : intelligentConfig.candidatePool.length > 0
+                            ? intelligentConfig.candidatePool.length
+                            : getI18nOrFallback(t, "candidatePoolAllProviders", "All providers")}
                       </dd>
                     </div>
+                    {intelligentConfig.routerStrategy === "decision" && (
+                      <div>
+                        <dt className="ci-eyebrow" data-size="3xs">
+                          {getI18nOrFallback(t, "decisionCandidateLimit", "Decision candidate limit (models)")}
+                        </dt>
+                        <dd className="text-text-main mt-1">
+                          {readDecisionDraft(config).maxCandidates ??
+                            getI18nOrFallback(t, "decisionCandidateAutomatic", "Automatic (up to 50)")}
+                        </dd>
+                      </div>
+                    )}
                     <div>
                       <dt className="ci-eyebrow" data-size="3xs">
                         {getI18nOrFallback(t, "budgetCapLabel", "Budget Cap (USD / request)")}

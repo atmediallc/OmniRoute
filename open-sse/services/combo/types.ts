@@ -139,6 +139,8 @@ export type ComboRelayOptions = {
   occupancySessionKey?: string | null;
   /** Caller's API key id; scopes session-keyed handoff and model-history rows. */
   apiKeyId?: string | null;
+  /** Server-resolved conversation id; scopes task-level decision reuse. */
+  conversationId?: string | null;
   config?: Record<string, unknown> | null;
   bypassProviderQuotaPolicy?: boolean;
   /** Per-request X-OmniRoute-Mode value (auto-combo preset / mode-pack name) — #6024/#6025. */
@@ -303,6 +305,8 @@ export type ResolvedComboTarget = {
   failoverBeforeRetry?: unknown;
   fallbackOnlyOnQuotaExhaustion?: boolean;
   trafficType?: "production" | "shadow";
+  /** Internal auxiliary task classification; never a production winner. */
+  taskIntelligenceAuxiliary?: boolean;
   /**
    * Fingerprint-based account pin resolved from a combo builder composite
    * connectionId (`${rowId}|fp|${fingerprint}`, see

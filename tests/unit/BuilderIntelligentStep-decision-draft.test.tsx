@@ -2,10 +2,14 @@ import { describe, expect, it } from "vitest";
 
 import {
   decisionDescriptionRows,
+  followsDecisionSteps,
   patchDecisionDraft,
   readDecisionDraft,
   setDecisionDescription,
+  setDecisionModelRole,
+  getDecisionModelRole,
   toDecisionPreviewModels,
+  toDecisionPreviewSteps,
 } from "@/lib/combos/decisionModelDraft";
 
 describe("decision model drafts", () => {
@@ -85,4 +89,55 @@ describe("decision model drafts", () => {
       ])
     ).toEqual(["a/one", "b/two", "c/three"]);
   });
+});
+
+
+describe("automatic Jev inventory", () => {
+  it("follows Steps even with legacy provider settings, without changing other routers", () => {
+    const config = { routerStrategy: "decision", decision: { decider: "systemone" } };
+    expect(followsDecisionSteps(config)).toBe(true);
+    expect(followsDecisionSteps({ ...config, candidatePool: ["openai"] })).toBe(true);
+    expect(followsDecisionSteps({ ...config, routerStrategy: "rules" })).toBe(false);
+    expect(followsDecisionSteps({ ...config, decision: { decider: "http" } })).toBe(false);
+  });
+
+  it("adds and removes rows from the current menu, ignoring stored orphan roles", () => {
+    const descriptions = { sol: "Advanced", deepseek: "Economy" };
+    expect(decisionDescriptionRows(["sol", "deepseek"], descriptions, [], false).map(r => r.key)).toEqual(["sol", "deepseek"]);
+    expect(decisionDescriptionRows(["deepseek", "terra"], descriptions, ["sol"], false).map(r => r.key)).toEqual(["deepseek", "terra"]);
+    expect(decisionDescriptionRows([], descriptions, ["sol"], false)).toEqual([]);
+  });
+});
+
+
+it("projects references and direct membership without sending account or prompt metadata", () => {
+  expect(toDecisionPreviewSteps([
+    { kind: "combo-ref", comboName: "child", prompt: "private" },
+    { kind: "model", model: "flash", providerId: "orca", connectionId: "secret" },
+    { model: "legacy-child" },
+  ])).toEqual([
+    { kind: "combo-ref", comboName: "child" },
+    { kind: "model", model: "flash", providerId: "orca" },
+    "legacy-child",
+  ]);
+});
+
+
+it("reclaims only inactive non-security metadata when a native draft is full", () => {
+  const descriptions = Object.fromEntries(Array.from({ length: 50 }, (_, i) => ["old" + i, "saved"]));
+  const roles = Object.fromEntries(Array.from({ length: 50 }, (_, i) => ["old" + i, "research" as const]));
+  const draft = { decider: "systemone" as const, descriptions, modelRoles: roles, decisionOnlyModels: ["old0"] };
+  const active = ["new", ...Array.from({ length: 49 }, (_, i) => "old" + (i + 1))];
+  const updated = setDecisionDescription(draft, "new", "Current", active);
+  expect(Object.keys(updated.descriptions ?? {})).toHaveLength(50);
+  expect(updated.descriptions?.old0).toBeUndefined();
+  expect(updated.descriptions?.new).toBe("Current");
+  expect(draft.descriptions.old0).toBe("saved");
+  const assigned = setDecisionModelRole(updated, "new", "economy", active);
+  expect(Object.keys(assigned.modelRoles ?? {})).toHaveLength(50);
+  expect(getDecisionModelRole(assigned, "new")).toBe("economy");
+  expect(assigned.modelRoles?.old0).toBeUndefined();
+  expect(assigned.decisionOnlyModels).toEqual(["old0"]);
+  expect(setDecisionDescription(draft, "new", "Current")).toBe(draft);
+  expect(setDecisionModelRole(draft, "new", "economy")).toBe(draft);
 });

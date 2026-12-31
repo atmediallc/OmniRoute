@@ -772,9 +772,26 @@ export const testComboSchema = z.object({
 export const decisionPreviewSchema = z
   .object({
     decision: decisionRoutingConfigSchema.optional(),
-    // Combo step model strings (`provider/model`); combo refs and wildcards are not sent.
+    modePack: z.string().max(100).optional(),
+    weights: scoringWeightsSchema.optional(),
+    // Existing flat preview clients remain supported. Native builder previews
+    // may supply the unsaved root's structured membership instead.
     models: z.array(z.string().trim().min(1).max(300)).max(200),
+    root: z.object({
+      name: z.string().trim().min(1).max(100),
+      steps: z.array(z.union([
+        z.string().trim().min(1).max(300),
+        z.object({ kind: z.literal("combo-ref"), comboName: z.string().trim().min(1).max(100) }).strict(),
+        z.object({ kind: z.literal("model"), model: z.string().trim().min(1).max(300),
+          providerId: z.string().trim().min(1).max(120).optional() }).strict(),
+      ])).max(200),
+    }).strict().optional(),
     prompt: z.string().trim().min(1).max(8_000).optional(),
+    scenario: z.object({
+      estimatedInputTokens: z.number().int().min(1).max(10_000_000),
+      requiresTools: z.boolean(),
+      budgetCap: z.number().positive().max(10_000).optional(),
+    }).strict().optional(),
   })
   .strict();
 
