@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { enrichTaskIntelligence } from "../../../open-sse/services/decision/taskIntelligence.ts";
+import { TaskIntelligenceGuard } from "../../../open-sse/services/decision/taskIntelligenceGuard.ts";
 import { decisionDepth } from "../../../open-sse/services/decision/scope.ts";
 import type { DecisionRoutingContext } from "../../../open-sse/services/decision/factory.ts";
 import type { TaskPhaseSignal } from "../../../open-sse/services/decision/taskPhase.ts";
@@ -186,4 +187,51 @@ test("abstention telemetry distinguishes invalid and low-confidence answers with
     assert.equal(result.abstentionReason, reason);
     assert.doesNotMatch(JSON.stringify(result), /PRIVATE_OUTPUT/);
   }
+});
+
+
+test("hybrid trusts corroborated evidence for routing without inventing a resolved phase", async () => {
+  const corroborated: TaskPhaseSignal = {
+    ...phase,
+    phase: "research",
+    activity: {
+      goalPhase: "planning", activePhase: "research", latestActivity: "unknown",
+      previousActivity: "research", confidence: "medium", source: "corroborated",
+      counts: { research: 2, unknown: 1 }, unknownReasons: { unsupported_shell_command: 1 },
+      historyTruncated: false,
+    },
+  };
+  const result = await enrichTaskIntelligence(config, {
+    classifierTargets: [target],
+    dispatch: async () => { assert.fail("corroborated work needs no auxiliary call"); },
+  }, turn, corroborated);
+  assert.equal(result.status, "local");
+  assert.equal(result.resolvedPhase, "unknown");
+});
+
+test("hybrid skips concurrent and repeatedly failing analysis without blocking Jev", async () => {
+  let now = 0;
+  let calls = 0;
+  const guard = new TaskIntelligenceGuard(() => now);
+  const decision: DecisionRoutingContext = {
+    analysisScope: { apiKeyId: "key-a", comboId: "combo-a" },
+    classifierTargets: [target],
+    dispatch: async () => { calls++; return new Promise<Response>(() => {}); },
+  };
+  const first = enrichTaskIntelligence(config, decision, turn, phase, guard);
+  const busy = await enrichTaskIntelligence(config, decision, turn, phase, guard);
+  assert.equal(busy.status, "deferred");
+  assert.equal(busy.deferredReason, "busy");
+  assert.equal((await first).status, "timeout");
+  const deferred = await enrichTaskIntelligence(config, decision, turn, phase, guard);
+  assert.equal(deferred.deferredReason, "backoff");
+  assert.equal(calls, 1);
+  const healthy = { ...decision, dispatch: async () => { calls++; return response(answer); } };
+  assert.equal((await enrichTaskIntelligence(config, {
+    ...healthy, analysisScope: { apiKeyId: "key-b", comboId: "combo-a" },
+  }, turn, phase, guard)).status, "classified");
+  now += 30_000;
+  assert.equal((await enrichTaskIntelligence(config, healthy, turn, phase, guard)).status, "classified");
+  assert.equal((await enrichTaskIntelligence(config, healthy, turn, phase, guard)).status, "classified");
+  assert.equal(calls, 4);
 });
