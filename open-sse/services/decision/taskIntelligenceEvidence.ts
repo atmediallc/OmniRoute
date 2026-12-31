@@ -36,7 +36,9 @@ export function collectTaskEvidence(
   let reportedErrors = 0;
   let reportedSuccesses = 0;
   const items = record(body)[turn.source];
-  // Count only explicit protocol fields, never infer success from returned text.
+  // Count explicit protocol fields from the latest contiguous tool-result
+  // batch only. Older failures remain historical, not a reason to dispatch
+  // another auxiliary analysis after a later successful operation.
   const count = (item: Record<string, unknown>) => {
     if (item.is_error === true || item.status === "failed" || item.status === "error") reportedErrors++;
     else if (item.is_error === false || item.status === "completed") reportedSuccesses++;
@@ -45,13 +47,19 @@ export function collectTaskEvidence(
     for (let i = items.length - 1; i > turn.index && i >= items.length - 32; i--) {
       const item = record(items[i]);
       if (item.role === "tool" || item.role === "function" ||
-          (typeof item.type === "string" && item.type.endsWith("_call_output"))) count(item);
+          (typeof item.type === "string" && item.type.endsWith("_call_output"))) {
+        count(item);
+        continue;
+      }
       if (item.role === "user" && Array.isArray(item.content)) {
-        for (const part of item.content.slice(-16)) {
-          const value = record(part);
-          if (value.type === "tool_result") count(value);
+        const results = item.content.slice(-16).map(record).filter((part) => part.type === "tool_result");
+        if (results.length) {
+          results.forEach(count);
+          continue;
         }
       }
+      // An assistant turn (or a different message) separates tool batches.
+      break;
     }
   }
   return {
@@ -106,6 +114,12 @@ export function knownMixedActivity(evidence: TaskEvidence): IntelligencePhase[] 
 }
 
 /** An opaque script/runtime name is not evidence of its purpose. */
+export function hasPartialLatestActivity(evidence: TaskEvidence): boolean {
+  const latest = evidence.recent[0] ?? [];
+  return latest.includes("unknown") &&
+    latest.some((kind) => kind !== "unknown" && kind !== "routine" && kind !== "mixed");
+}
+
 export function hasRecentTaskEvidence(evidence: TaskEvidence): boolean {
   return evidence.recent.some((batch) => batch.some((kind) => kind !== "unknown" && kind !== "routine")) ||
     evidence.shellFamilies.some((family) => family === "version_control" || family === "test_runner" || family === "file_inspection");
@@ -130,11 +144,11 @@ export function taskIntelligenceHint(
   if (mixed.length) facts.push("Observed recent mixed work: " + mixed.join(", ") + ".");
   const latest = evidence.recent[0] ?? [];
   const recognized = latest.filter((kind) => kind !== "unknown" && kind !== "routine" && kind !== "mixed");
-  if (!mixed.length && latest.includes("unknown") && recognized.length) {
+  if (!mixed.length && hasPartialLatestActivity(evidence)) {
     facts.push("Partial recent observed activity: " + recognized.join(", ") + "; other operations are unclassified. Do not infer a single phase or difficulty from this batch.");
   }
-  if (evidence.reportedErrors) facts.push("Recent tool results explicitly reporting errors: " + evidence.reportedErrors + ".");
-  if (evidence.reportedSuccesses) facts.push("Recent tool results explicitly reporting completion or non-error: " + evidence.reportedSuccesses + ".");
+  if (evidence.reportedErrors) facts.push("Latest tool batch explicitly reporting errors: " + evidence.reportedErrors + ".");
+  if (evidence.reportedSuccesses) facts.push("Latest tool batch explicitly reporting completion or non-error: " + evidence.reportedSuccesses + ".");
   if (assessment && (resolvedIntelligencePhase(evidence, assessment) !== "unknown" || evidence.reportedErrors > 0)) {
     const resolved = resolvedIntelligencePhase(evidence, assessment);
     if (!mixed.length && resolved !== "unknown" && !evidence.observedPhaseTrusted)

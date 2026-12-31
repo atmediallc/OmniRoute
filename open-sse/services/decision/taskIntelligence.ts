@@ -12,7 +12,7 @@ import { parseModel } from "../model.ts";
 import { readBoundedJson } from "./transport.ts";
 import { runAsProbe } from "@/shared/utils/probeOrigin";
 import type { TaskIntelligenceGuard, AnalysisDeferral } from "./taskIntelligenceGuard.ts";
-import { collectTaskEvidence, hasRecentTaskEvidence, parseTaskAssessment, taskIntelligenceHint, resolvedIntelligencePhase, TASK_PHASES, DIFFICULTIES, type IntelligencePhase } from "./taskIntelligenceEvidence.ts";
+import { collectTaskEvidence, hasPartialLatestActivity, hasRecentTaskEvidence, parseTaskAssessment, taskIntelligenceHint, resolvedIntelligencePhase, TASK_PHASES, DIFFICULTIES, type IntelligencePhase, type TaskAssessment } from "./taskIntelligenceEvidence.ts";
 
 export type TaskIntelligenceStatus = "disabled" | "local" | "classified" | "abstained" | "unavailable" | "timeout" | "cancelled" | "insufficient_evidence" | "invalid_config" | "deferred";
 export type TaskIntelligenceAbstention = "invalid_response" | "low_confidence" | "no_new_evidence";
@@ -51,8 +51,10 @@ export async function enrichTaskIntelligence(
     // not ask another model to infer the same thing from a coarser categorical
     // summary. Preserve unknown rather than upgrading it to an observed phase.
     if (config.mode === "hybrid" && evidence.continuation && evidence.reportedErrors === 0 &&
-        config.includeGoalText !== true && phase?.activity?.source === "corroborated" &&
-        phase.activity.confidence === "medium" && phase.phase !== "unknown")
+        config.includeGoalText !== true &&
+        (hasPartialLatestActivity(evidence) ||
+          (phase?.activity?.source === "corroborated" &&
+            phase.activity.confidence === "medium" && phase.phase !== "unknown")))
       return localResult("local");
     // In hybrid mode, do not pay a model to guess from no useful evidence.
     if (config.mode === "hybrid" && ((evidence.continuation && !hasRecentTaskEvidence(evidence) && evidence.reportedErrors === 0) ||
@@ -117,7 +119,7 @@ export async function enrichTaskIntelligence(
       detach = () => decision.signal?.removeEventListener("abort", abort);
       if (decision.signal?.aborted) abort();
     });
-    const operation = async () => {
+    const operation = async (): Promise<TaskAssessment | "timeout" | "cancelled" | "unavailable" | "invalid_response" | undefined> => {
       const beforeLookup = termination();
       if (beforeLookup) return beforeLookup;
       const target = decision.classifierTargets?.find((item) =>
@@ -157,9 +159,13 @@ export async function enrichTaskIntelligence(
     try {
       const outcome = await Promise.race([operation(), stop]);
       const ended = termination();
-      if (ended || outcome === "timeout" || outcome === "cancelled") {
+      if (ended) {
         controller.abort();
-        return localResult(ended ?? outcome as "timeout" | "cancelled");
+        return localResult(ended);
+      }
+      if (outcome === "timeout" || outcome === "cancelled") {
+        controller.abort();
+        return localResult(outcome);
       }
       if (outcome === "unavailable") return localResult("unavailable");
       const abstain = (abstentionReason: TaskIntelligenceAbstention): TaskIntelligenceResult => ({

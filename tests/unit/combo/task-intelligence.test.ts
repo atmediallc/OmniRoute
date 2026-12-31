@@ -264,3 +264,30 @@ test("a response delivered after the monotonic deadline cannot contribute eviden
   assert.equal(result.status, "timeout");
   assert.doesNotMatch(result.hint ?? "", /Auxiliary inferred/);
 });
+
+
+test("hybrid uses partial mixed evidence locally unless the latest batch failed", async () => {
+  const partial: TaskPhaseSignal = { ...phase, recentActivities: [["implementation", "unknown"]] };
+  let calls = 0;
+  const decision: DecisionRoutingContext = {
+    classifierTargets: [target],
+    dispatch: async () => { calls++; return response(answer); },
+    body: { messages: [
+      { role: "user", content: "goal" },
+      { role: "tool", is_error: true },
+      { role: "assistant", content: "retry" },
+      { role: "tool", is_error: false },
+    ] },
+  };
+  const local = await enrichTaskIntelligence(config, decision, turn, partial);
+  assert.equal(local.status, "local");
+  assert.equal(local.resolvedPhase, "unknown");
+  assert.match(local.hint ?? "", /Partial recent observed activity/);
+  assert.equal(calls, 0);
+  const failed = await enrichTaskIntelligence(config, {
+    ...decision,
+    body: { messages: [{ role: "user", content: "goal" }, { role: "tool", is_error: true }] },
+  }, turn, partial);
+  assert.equal(failed.status, "classified");
+  assert.equal(calls, 1);
+});
