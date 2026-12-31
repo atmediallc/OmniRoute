@@ -145,7 +145,7 @@ import {
   normalizeIntelligentRoutingFilter,
   normalizeIntelligentRoutingConfig,
 } from "@/lib/combos/intelligentRouting";
-import { followsDecisionSteps, readDecisionDraft, toDecisionPreviewModels } from "@/lib/combos/decisionModelDraft";
+import { followsDecisionSteps, readDecisionDraft, toDecisionPreviewModels, toDecisionPreviewSteps } from "@/lib/combos/decisionModelDraft";
 import { getComboStepTarget } from "@/lib/combos/steps";
 import {
   countComboStepAllowedAccounts,
@@ -2734,6 +2734,10 @@ function ComboFormModal({
   const usesIntelligentBuilderStage = isIntelligentBuilderStrategy(strategy);
   const intelligentConfig = useMemo(() => normalizeIntelligentRoutingConfig(config), [config]);
   const decisionStepModels = useMemo(() => toDecisionPreviewModels(models), [models]);
+  const decisionPreviewRoot = useMemo(() => ({
+    name: name.trim() || "__unsaved_jev_preview__",
+    steps: toDecisionPreviewSteps(models),
+  }), [name, models]);
 
   const resetFormForCombo = useCallback(
     (nextCombo, comboDefaults = null) => {
@@ -4047,6 +4051,7 @@ function ComboFormModal({
               config={config}
               activeProviders={builderProviders}
               stepModels={decisionStepModels}
+              previewRoot={decisionPreviewRoot}
               onChange={(nextIntelligentConfig: any) =>
                 setConfig((previousConfig) => ({
                   ...previousConfig,

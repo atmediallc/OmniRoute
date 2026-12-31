@@ -719,15 +719,19 @@ function SimulationResult({
 }
 
 /** One-off live test with the unsaved settings, through the preview route. */
+type PreviewRoot = { name: string; steps: import("@/lib/combos/decisionModelDraft").DecisionPreviewStep[] };
+
 function DecisionTestPanel({
   t,
   draft,
   stepModels,
+  previewRoot,
   policy,
 }: {
   t: any;
   draft: DecisionDraft;
   stepModels: string[];
+  previewRoot?: PreviewRoot;
   policy?: { modePack?: string; weights: IntelligentRoutingWeights };
 }) {
   const [prompt, setPrompt] = useState("");
@@ -748,7 +752,8 @@ function DecisionTestPanel({
     setTestedMenu(null);
     try {
       const result = await postPreview({
-        models: stepModels,
+        models: previewRoot ? [] : stepModels,
+        ...(previewRoot ? { root: previewRoot } : {}),
         decision: draft,
         prompt,
         ...policy,
@@ -867,15 +872,17 @@ function DecisionTestPanel({
 }
 
 /** Generated menu texts (cost rank), fetched after a short debounce and never stored. */
-function useDecisionPreview(stepModels: string[]): DecisionPreviewResult | null {
+function useDecisionPreview(stepModels: string[], previewRoot?: PreviewRoot): DecisionPreviewResult | null {
   const [preview, setPreview] = useState<{ key: string; result: DecisionPreviewResult } | null>(null);
-  const modelsKey = JSON.stringify([...new Set(stepModels)]);
+  const empty = previewRoot ? previewRoot.steps.length === 0 : stepModels.length === 0;
+  const modelsKey = empty ? "" : JSON.stringify(previewRoot
+    ? { models: [], root: previewRoot } : { models: [...new Set(stepModels)] });
   useEffect(() => {
-    if (modelsKey === "[]") return;
+    if (!modelsKey) return;
     const controller = new AbortController();
     let cancelled = false;
     const timer = setTimeout(() => {
-      postPreview({ models: JSON.parse(modelsKey) }, controller.signal)
+      postPreview(JSON.parse(modelsKey), controller.signal)
         .then((result) => {
           if (!cancelled) setPreview({ key: modelsKey, result });
         })
@@ -889,7 +896,7 @@ function useDecisionPreview(stepModels: string[]): DecisionPreviewResult | null 
       controller.abort();
     };
   }, [modelsKey]);
-  if (modelsKey === "[]") return { configuredModels: [], menu: [], generated: {} };
+  if (empty) return { configuredModels: [], menu: [], generated: {} };
   return preview?.key === modelsKey ? preview.result : null;
 }
 
@@ -901,6 +908,7 @@ export default function DecisionModelSection({
   t,
   config,
   stepModels,
+  previewRoot,
   inventoryProviders = [],
   onChange,
 }: {
@@ -908,6 +916,7 @@ export default function DecisionModelSection({
   config: Record<string, unknown>;
   /** Plain `provider/model` step strings of the combo being edited. */
   stepModels: string[];
+  previewRoot?: PreviewRoot;
   inventoryProviders?: Parameters<typeof TaskIntelligenceFields>[0]["inventoryProviders"];
   onChange: (decision: DecisionDraft) => void;
 }) {
@@ -917,7 +926,7 @@ export default function DecisionModelSection({
   // same weights as parseAutoConfig for combos without an explicit modePack.
   const savedModePack =
     typeof config.modePack === "string" && config.modePack.trim() ? config.modePack : undefined;
-  const preview = useDecisionPreview(stepModels);
+  const preview = useDecisionPreview(stepModels, previewRoot);
   const update: UpdateDraft = (patch) => onChange(patchDecisionDraft(draft, patch));
 
   return (
@@ -1020,6 +1029,7 @@ export default function DecisionModelSection({
           t={t}
           draft={draft}
           stepModels={stepModels}
+          previewRoot={previewRoot}
           policy={{
             ...(savedModePack ? { modePack: savedModePack } : {}),
             weights: routing.weights,

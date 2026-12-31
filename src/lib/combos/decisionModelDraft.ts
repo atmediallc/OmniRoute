@@ -270,3 +270,33 @@ export function followsDecisionSteps(config: unknown): boolean {
   return isRecord(config) && config.routerStrategy === "decision" &&
     readDecisionDraft(config).decider === "systemone";
 }
+
+
+/** Minimal inventory projection for the authenticated preview endpoint.
+ * No per-step prompt, account ID, or arbitrary metadata is needed. */
+export type DecisionPreviewStep = string | { kind: "combo-ref"; comboName: string } |
+  { kind: "model"; model: string; providerId?: string };
+
+export function toDecisionPreviewSteps(steps: unknown[]): DecisionPreviewStep[] {
+  const result: DecisionPreviewStep[] = [];
+  for (const step of steps) {
+    if (typeof step === "string" && step.trim()) {
+      result.push(step.trim());
+      continue;
+    }
+    if (!isRecord(step)) continue;
+    if (step.kind === "combo-ref" && typeof step.comboName === "string" && step.comboName.trim()) {
+      result.push({ kind: "combo-ref", comboName: step.comboName.trim() });
+      continue;
+    }
+    if (step.kind !== undefined && step.kind !== "model") continue;
+    if (typeof step.model !== "string" || !step.model.trim()) continue;
+    const model = step.model.trim();
+    const providerId = typeof step.providerId === "string" && step.providerId.trim()
+      ? step.providerId.trim() : undefined;
+    if (step.kind === "model" || providerId) {
+      result.push({ kind: "model", model, ...(providerId ? { providerId } : {}) });
+    } else result.push(model);
+  }
+  return result;
+}

@@ -7,6 +7,7 @@ import {
   readDecisionDraft,
   setDecisionDescription,
   toDecisionPreviewModels,
+  toDecisionPreviewSteps,
 } from "@/lib/combos/decisionModelDraft";
 
 describe("decision model drafts", () => {
@@ -104,4 +105,17 @@ describe("automatic Jev inventory", () => {
     expect(decisionDescriptionRows(["deepseek", "terra"], descriptions, ["sol"], false).map(r => r.key)).toEqual(["deepseek", "terra"]);
     expect(decisionDescriptionRows([], descriptions, ["sol"], false)).toEqual([]);
   });
+});
+
+
+it("projects references and direct membership without sending account or prompt metadata", () => {
+  expect(toDecisionPreviewSteps([
+    { kind: "combo-ref", comboName: "child", prompt: "private" },
+    { kind: "model", model: "flash", providerId: "orca", connectionId: "secret" },
+    { model: "legacy-child" },
+  ])).toEqual([
+    { kind: "combo-ref", comboName: "child" },
+    { kind: "model", model: "flash", providerId: "orca" },
+    "legacy-child",
+  ]);
 });

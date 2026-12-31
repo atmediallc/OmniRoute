@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { getPricingForModel } from "@/lib/db/settings";
+import { getCombos } from "@/lib/db/combos";
+import { resolveComboTargets } from "@omniroute/open-sse/services/combo/comboStructure.ts";
 import { buildDecisionPreview } from "@/lib/combos/decisionPreview";
 import { requireManagementAuth } from "@/lib/api/requireManagementAuth";
 import { decisionPreviewSchema } from "@/shared/validation/schemas";
@@ -38,7 +40,23 @@ export async function POST(request: Request) {
   }
 
   try {
-    const result = await buildDecisionPreview(validation.data, {
+    const { root, ...input } = validation.data;
+    if (root) {
+      // Resolve using the live inventory resolver, substituting the unsaved
+      // root only in this request. No settings or stored combos are mutated.
+      const draft = { name: root.name, models: root.steps, strategy: "auto" };
+      const hasReferences = root.steps.some((step) =>
+        typeof step === "string" ? !step.includes("/") : step.kind === "combo-ref");
+      const combos = hasReferences ? await getCombos() : [];
+      const catalog = [...combos.filter((combo) => combo.name !== draft.name), draft];
+      const models = [...new Set(resolveComboTargets(draft, catalog)
+        .map((target) => target.modelStr))];
+      if (models.length > 200) return NextResponse.json({
+        error: { message: "Resolved preview exceeds 200 distinct model routes" },
+      }, { status: 400 });
+      input.models = models;
+    }
+    const result = await buildDecisionPreview(input, {
       getPricing: getPricingForModel,
     });
     return NextResponse.json(result);

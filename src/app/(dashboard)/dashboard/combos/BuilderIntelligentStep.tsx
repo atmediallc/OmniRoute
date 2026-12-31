@@ -23,7 +23,7 @@ import {
   type IntelligentRoutingWeights,
 } from "@/lib/combos/intelligentRouting";
 import { isEditableCodingPack } from "@omniroute/open-sse/services/autoCombo/modePacks.ts";
-import { followsDecisionSteps, isDecisionRouterStrategy } from "@/lib/combos/decisionModelDraft";
+import { followsDecisionSteps, isDecisionRouterStrategy, type DecisionPreviewStep } from "@/lib/combos/decisionModelDraft";
 import { AI_PROVIDERS } from "@/shared/constants/providers";
 import { compareTr } from "@/shared/utils/turkishText";
 import DecisionModelSection from "./DecisionModelSection";
@@ -198,6 +198,7 @@ export default function BuilderIntelligentStep({
   onChange,
   activeProviders,
   stepModels = [],
+  previewRoot,
   strategy = "auto",
 }: {
   t: any;
@@ -206,6 +207,7 @@ export default function BuilderIntelligentStep({
   activeProviders: any[];
   /** Plain `provider/model` steps, for the decision router's menu and descriptions. */
   stepModels?: string[];
+  previewRoot?: { name: string; steps: DecisionPreviewStep[] };
   strategy?: string;
 }) {
   const normalizedConfig = normalizeIntelligentRoutingConfig(config);
@@ -441,6 +443,7 @@ export default function BuilderIntelligentStep({
           t={t}
           config={config}
           stepModels={stepModels}
+          previewRoot={followSteps ? previewRoot : undefined}
           inventoryProviders={activeProviders}
           onChange={(decision) => updateConfig({ decision })}
         />
