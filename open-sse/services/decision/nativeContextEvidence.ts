@@ -67,10 +67,10 @@ export const resolveRuntimeContextLimits: ContextLimitLookup = async (candidate,
 };
 
 /**
- * One lookup per unambiguous model identity, never per account. A model id
- * served by multiple providers has no single proven window; omit its hint
- * instead of advertising the largest provider's capacity. A failed or slow
- * optional catalog lookup consumes at most a small share of the existing deadline.
+ * One lookup per distinct provider/model route, never per account. Only
+ * publish bounds known across every eligible route; use their minimum, not
+ * the most optimistic provider. The optional lookup count and deadline are
+ * bounded independently of the number of credentials.
  */
 export async function collectNativeContextLimits(
   menu: readonly string[],
@@ -90,10 +90,24 @@ export async function collectNativeContextLimits(
     group.add(candidate.provider);
   }
   const lookup = options.lookup ?? resolveRuntimeContextLimits;
-  const pending = [...providers].filter(([, group]) => group.size === 1);
+  const pending: CandidateIdentity[] = [];
+  // Preserve single-provider evidence first, then complete multi-route
+  // groups when there is room. Never advertise a partial group's bounds.
+  const maxLookups = MAX_DECISION_MENU_ITEMS * 2;
+  const groups = [...providers];
+  for (const [model, group] of [
+    ...groups.filter(([, routes]) => routes.size === 1),
+    ...groups.filter(([, routes]) => routes.size > 1),
+  ]) {
+    if (pending.length + group.size > maxLookups) continue;
+    for (const provider of group) pending.push({ provider, model });
+  }
   if (!pending.length) return resolved;
+  const routeLimits = new Map<string, Map<string, ContextLimits>>();
   const timeoutMs = Math.min(100, Math.max(1, positiveContextLimit(options.timeoutMs) ?? 100));
+  const expiresAt = performance.now() + timeoutMs;
   let closed = false;
+  const stopped = () => closed || signal?.aborted || performance.now() >= expiresAt;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let detach: (() => void) | undefined;
   const stop = new Promise<void>((resolve) => {
@@ -108,15 +122,16 @@ export async function collectNativeContextLimits(
   try {
     await Promise.race([
       stop,
-      Promise.all(pending.map(async ([model, group]) => {
+      Promise.all(pending.map(async ({ model, provider }) => {
         try {
-          const provider = group.values().next().value;
-          if (closed || signal?.aborted || provider === undefined) return;
+          if (stopped()) return;
           const limits = await lookup({ provider, model }, request);
-          if (closed || signal?.aborted || !limits) return;
+          if (stopped() || !limits) return;
           const window = positiveContextLimit(limits.window);
           const input = positiveContextLimit(limits.input);
-          if (window !== null || input !== null) resolved.set(model, { window, input });
+          let known = routeLimits.get(model);
+          if (!known) routeLimits.set(model, (known = new Map()));
+          known.set(provider, { window, input });
         } catch {
           // Missing catalog evidence is neutral and never invokes Rules.
         }
@@ -127,8 +142,21 @@ export async function collectNativeContextLimits(
     if (timer !== undefined) clearTimeout(timer);
     detach?.();
   }
-  // Return a stable snapshot, independent of slow late lookups.
-  return new Map(resolved);
+  if (signal?.aborted) return resolved;
+  for (const [model, group] of providers) {
+    const known = routeLimits.get(model);
+    if (!known || known.size !== group.size) continue;
+    const limits = [...known.values()];
+    const conservative = (key: keyof ContextLimits): number | null => {
+      const values = limits.map((item) => item[key]);
+      return values.every((value): value is number => value !== null)
+        ? Math.min(...values) : null;
+    };
+    const window = conservative("window");
+    const input = conservative("input");
+    if (window !== null || input !== null) resolved.set(model, { window, input });
+  }
+  return resolved;
 }
 
 /** Append numeric evidence to the exact existing menu, without adding or removing keys. */

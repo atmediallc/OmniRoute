@@ -26,7 +26,7 @@ test.after(async () => {
   await harness.cleanup();
 });
 
-async function runGlobalFallback(decisionOnlyModels?: string[]) {
+async function runGlobalFallback(decisionOnlyModels?: string[], routerStrategy = "decision") {
   await seedConnection("openai");
   await seedConnection("claude");
   const model = `jev-global-${decisionOnlyModels ? "protected" : "ordinary"}`;
@@ -37,7 +37,7 @@ async function runGlobalFallback(decisionOnlyModels?: string[]) {
     config: {
       maxRetries: 0,
       retryDelayMs: 0,
-      routerStrategy: "decision",
+      routerStrategy,
       decision: {
         decider: "systemone",
         minConfidence: 0.5,
@@ -81,8 +81,14 @@ test("global fallback cannot execute a decision-only model of the active Jev com
   assert.equal(response.status, 503);
 });
 
-test("global fallback still runs for an ordinary model outside decision-only protection", async () => {
+test("native Jev cannot escape Steps through ordinary global fallback", async () => {
   const { attempts, response } = await runGlobalFallback();
+  assert.deepEqual(attempts, ["gpt-4.1"]);
+  assert.equal(response.status, 503);
+});
+
+test("global fallback remains available to other routers", async () => {
+  const { attempts, response } = await runGlobalFallback(undefined, "rules");
   assert.deepEqual(attempts, ["gpt-4.1", "claude-sonnet-4.6"]);
   assert.equal(response.status, 200);
 });

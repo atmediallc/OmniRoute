@@ -28,3 +28,11 @@ test("missing and invalid rates are not converted into zero-priced routes", () =
     { pricingSource: "catalog", catalogPricing: { input: 0 } },
   ]), /\$0 per 1M uncached input tokens; output rate incomplete/);
 });
+
+
+test("large account pools aggregate rates without spread or temporary arrays", () => {
+  const candidate = { pricingSource: "catalog" as const, catalogPricing: { input: 1, output: 2 } };
+  const pool = Array.from({ length: 200000 }, () => candidate);
+  pool.push({ pricingSource: "catalog", catalogPricing: { input: 4, output: 8 } });
+  assert.equal(describeNativeCatalogRates(pool), "catalog $1–$4 per 1M uncached input tokens; $2–$8 per 1M output tokens");
+});

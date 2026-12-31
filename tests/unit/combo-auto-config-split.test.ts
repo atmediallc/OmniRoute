@@ -129,3 +129,27 @@ test("decision config: absent stays undefined; valid parses; plain-text apiKey i
   );
   assert.deepEqual(withKey.decisionConfig, { valid: false });
 });
+
+
+test("Jev follows Steps automatically despite legacy provider snapshots", () => {
+  const config = { routerStrategy: "decision", decision: { decider: "systemone" },
+    candidatePool: ["openai"] };
+  const combo = { name: "programar", config } as never;
+  const models = [target("openai", "gpt"), target("orcarouter", "deepseek/deepseek-v4.1-flash-1214-free")];
+  assert.equal(parseAutoConfig(combo, models).followSteps, true);
+  assert.deepEqual(parseAutoConfig(combo, models).candidatePool, []);
+  assert.deepEqual(parseAutoConfig(combo, models.slice(1)).candidatePool, []);
+  assert.deepEqual(parseAutoConfig(combo, []).candidatePool, []);
+  assert.deepEqual(parseAutoConfig({ name: "programar", config: { ...config, routerStrategy: "rules" } } as never, models).candidatePool, ["openai"]);
+  assert.deepEqual(config.candidatePool, ["openai"]);
+});
+
+
+test("invalid stored Jev config retains Steps scope but cannot enable the native decider", () => {
+  const config = { routerStrategy: "decision", decision: { decider: "systemone", maxCandidates: -1 },
+    candidatePool: ["openai"] };
+  const auto = parseAutoConfig({ name: "c", config } as never, []);
+  assert.equal(auto.followSteps, true);
+  assert.deepEqual(auto.candidatePool, []);
+  assert.deepEqual(auto.decisionConfig, { valid: false });
+});

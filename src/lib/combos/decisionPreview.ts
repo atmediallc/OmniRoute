@@ -110,6 +110,8 @@ export interface DecisionPreviewTest {
 }
 
 export interface DecisionPreviewResult {
+  /** All configured canonical direct-model ids, independent of the decision limit. */
+  configuredModels: string[];
   /** Unique model ids in step order, capped like the request-time menu. */
   menu: string[];
   /** Generated text per menu entry, ignoring operator descriptions. */
@@ -135,7 +137,8 @@ export async function buildDecisionPreview(
   deps: DecisionPreviewDeps
 ): Promise<DecisionPreviewResult> {
   // Same provider/model split the auto-combo candidate builder uses.
-  const targets = input.models.map((modelStr) => {
+  const modelStrings = input.scenario ? input.models : [...new Set(input.models)];
+  const targets = modelStrings.map((modelStr) => {
     const parsed = parseModel(modelStr);
     return {
       provider: parsed.provider || parsed.providerAlias || "unknown",
@@ -171,7 +174,7 @@ export async function buildDecisionPreview(
   const native = config?.decider === "systemone";
   const nativeLimits = native && scenario
     ? await collectNativeContextLimits(
-        buildDecisionMenu(allCandidates, input.decision?.maxCandidates),
+        buildDecisionMenu(allCandidates, input.decision?.maxCandidates, config),
         allCandidates,
         {},
         deps.contextLimit ? {
@@ -234,10 +237,11 @@ export async function buildDecisionPreview(
       ),
     ];
   }
-  const menu = buildDecisionMenu(candidates, input.decision?.maxCandidates);
+  const menu = buildDecisionMenu(candidates, input.decision?.maxCandidates, config);
   const generated = describeDecisionMenu(menu, candidates, undefined);
   const prompt = input.prompt?.trim();
-  const base = { menu, generated, ...(simulation ? { simulation } : {}) };
+  const configuredModels = [...new Set(targets.map((target) => target.model))];
+  const base = { configuredModels, menu, generated, ...(simulation ? { simulation } : {}) };
   if (!prompt) return base;
 
   const skipped = (reason: string) => ({ ...base, test: { status: "skipped", reason } });

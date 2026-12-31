@@ -23,7 +23,7 @@ import {
   type IntelligentRoutingWeights,
 } from "@/lib/combos/intelligentRouting";
 import { isEditableCodingPack } from "@omniroute/open-sse/services/autoCombo/modePacks.ts";
-import { isDecisionRouterStrategy } from "@/lib/combos/decisionModelDraft";
+import { followsDecisionSteps, isDecisionRouterStrategy, type DecisionPreviewStep } from "@/lib/combos/decisionModelDraft";
 import { AI_PROVIDERS } from "@/shared/constants/providers";
 import { compareTr } from "@/shared/utils/turkishText";
 import DecisionModelSection from "./DecisionModelSection";
@@ -198,6 +198,7 @@ export default function BuilderIntelligentStep({
   onChange,
   activeProviders,
   stepModels = [],
+  previewRoot,
   strategy = "auto",
 }: {
   t: any;
@@ -206,13 +207,15 @@ export default function BuilderIntelligentStep({
   activeProviders: any[];
   /** Plain `provider/model` steps, for the decision router's menu and descriptions. */
   stepModels?: string[];
+  previewRoot?: { name: string; steps: DecisionPreviewStep[] };
   strategy?: string;
 }) {
   const normalizedConfig = normalizeIntelligentRoutingConfig(config);
   const codingWeights = isEditableCodingPack(normalizedConfig.modePack);
   const displayedWeights = codingWeights ? normalizeCodingWeights(normalizedConfig.weights, normalizedConfig.modePack) : normalizedConfig.weights;
   const isSlaAwareStrategy = ["sla-aware", "sla"].includes(normalizedConfig.routerStrategy);
-  const providerOptions = toProviderOptions(activeProviders, normalizedConfig.candidatePool);
+  const followSteps = strategy === "auto" && followsDecisionSteps(config);
+  const providerOptions = toProviderOptions(activeProviders, followSteps ? [] : normalizedConfig.candidatePool);
 
   const updateConfig = (patch: Record<string, unknown>) => {
     onChange(applyIntelligentRoutingConfigPatch(config, patch));
@@ -232,7 +235,7 @@ export default function BuilderIntelligentStep({
         <AccountPreferencesEditor
           value={config.accountPreferences}
           providerIds={
-            normalizedConfig.candidatePool.length
+            !followSteps && normalizedConfig.candidatePool.length
               ? normalizedConfig.candidatePool
               : providerOptions.map((provider) => provider.id)
           }
@@ -264,56 +267,58 @@ export default function BuilderIntelligentStep({
         </div>
       </Card.Section>
 
-      <Card.Section>
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <p className="text-xs font-semibold text-text-main">
-              {getI18nOrFallback(t, "candidateProviderPoolLabel", "Provider pool")}
-            </p>
-            <p className="text-xs text-text-muted mt-1">
-              {getI18nOrFallback(
-                t,
-                "candidatePoolHint",
-                "Select which providers this engine should evaluate. Leave empty to use all active providers."
-              )}
-            </p>
-          </div>
-          <span className="text-xs text-text-muted">
-            {normalizedConfig.candidatePool.length > 0
-              ? `${normalizedConfig.candidatePool.length} selected`
-              : "All active providers"}
-          </span>
-        </div>
-
-        <div className="mt-3 flex flex-wrap gap-2">
-          {providerOptions.length === 0 && (
+      {!followSteps && (
+        <Card.Section>
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <p className="text-xs font-semibold text-text-main">
+                {getI18nOrFallback(t, "candidateProviderPoolLabel", "Provider pool")}
+              </p>
+              <p className="text-xs text-text-muted mt-1">
+                {getI18nOrFallback(
+                  t,
+                  "candidatePoolHint",
+                  "Select which providers this engine should evaluate. Leave empty to use all active providers."
+                )}
+              </p>
+            </div>
             <span className="text-xs text-text-muted">
-              {getI18nOrFallback(t, "candidatePoolEmpty", "No active providers available yet.")}
+              {normalizedConfig.candidatePool.length > 0
+                ? `${normalizedConfig.candidatePool.length} selected`
+                : "All active providers"}
             </span>
-          )}
+          </div>
 
-          {providerOptions.map((provider) => {
-            const isSelected = normalizedConfig.candidatePool.includes(provider.id);
-            return (
-              <Button
-                key={provider.id}
-                size="sm"
-                variant={isSelected ? "secondary" : "outline"}
-                aria-pressed={isSelected}
-                onClick={() => toggleCandidateProvider(provider.id)}
-                className={cn("rounded-full", isSelected && "border-primary")}
-              >
-                {isSelected && <Icon name="check" size={14} />}
-                {provider.label}
-                <span className="text-xs text-text-muted">
-                  {provider.connectionCount} acct
-                  {provider.connectionCount === 1 ? "" : "s"}
-                </span>
-              </Button>
-            );
-          })}
-        </div>
-      </Card.Section>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {providerOptions.length === 0 && (
+              <span className="text-xs text-text-muted">
+                {getI18nOrFallback(t, "candidatePoolEmpty", "No active providers available yet.")}
+              </span>
+            )}
+
+            {providerOptions.map((provider) => {
+              const isSelected = normalizedConfig.candidatePool.includes(provider.id);
+              return (
+                <Button
+                  key={provider.id}
+                  size="sm"
+                  variant={isSelected ? "secondary" : "outline"}
+                  aria-pressed={isSelected}
+                  onClick={() => toggleCandidateProvider(provider.id)}
+                  className={cn("rounded-full", isSelected && "border-primary")}
+                >
+                  {isSelected && <Icon name="check" size={14} />}
+                  {provider.label}
+                  <span className="text-xs text-text-muted">
+                    {provider.connectionCount} acct
+                    {provider.connectionCount === 1 ? "" : "s"}
+                  </span>
+                </Button>
+              );
+            })}
+          </div>
+        </Card.Section>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         <Card.Section>
@@ -438,6 +443,7 @@ export default function BuilderIntelligentStep({
           t={t}
           config={config}
           stepModels={stepModels}
+          previewRoot={followSteps ? previewRoot : undefined}
           inventoryProviders={activeProviders}
           onChange={(decision) => updateConfig({ decision })}
         />

@@ -49,3 +49,26 @@ test("active leases are never evicted and logical concurrency is bounded", () =>
   replacement("classified");
   assert.equal(typeof guard.acquire("overflow"), "function");
 });
+
+
+test("valid abstention uses a fixed cooldown rather than escalating transport failure backoff", () => {
+  let now = 0;
+  const guard = new TaskIntelligenceGuard(() => now);
+  for (const reason of ["no_new_evidence", "low_confidence", "no_new_evidence"] as const) {
+    const release = guard.acquire("scope");
+    if (typeof release !== "function") throw Error("expected lease");
+    release("abstained", reason);
+    now += 29_999;
+    assert.equal(guard.acquire("scope"), "backoff");
+    now++;
+  }
+  const invalid = guard.acquire("scope");
+  if (typeof invalid !== "function") throw Error("expected lease");
+  invalid("abstained", "invalid_response");
+  now += 30_000;
+  const timeout = guard.acquire("scope");
+  if (typeof timeout !== "function") throw Error("expected lease");
+  timeout("timeout");
+  now += 30_000;
+  assert.equal(guard.acquire("scope"), "backoff");
+});

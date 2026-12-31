@@ -41,6 +41,12 @@ export function skipDecisionOnlyGlobalFallback(
   if (typeof value !== "string" || !value.trim() || source?.strategy !== "auto") return false;
   const auto = parseAutoConfig(combo as never, []);
   if (auto.routingStrategy !== "decision") return false;
+  // Native Jev already exhausts its authorized Steps and account fallback tail.
+  // A global single-model dispatch cannot prove that same scope or its budget.
+  if (auto.followSteps) {
+    log.info("GLOBAL_FALLBACK", "Skipped for native Jev: recovery is confined to combo Steps");
+    return true;
+  }
   const models = getDecisionOnlyModels(auto.decisionConfig);
   const fallbackModel = value.trim();
   const modelId = parseModel(fallbackModel).model || fallbackModel;

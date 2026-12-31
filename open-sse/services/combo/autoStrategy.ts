@@ -21,6 +21,7 @@
  */
 
 import { isRecord } from "./comboData.ts";
+import { isJevStepConfig } from "./autoConfig.ts";
 import { activeAnalysisConnections, admitAnalysisConnections } from "../decision/analysisInventoryAdmission.ts";
 import { logger } from "../../utils/logger.ts";
 import { sanitizeErrorMessage } from "../../utils/error.ts";
@@ -645,6 +646,7 @@ export async function expandAutoComboCandidatePool(
   combo: { autoConfig?: unknown; config?: unknown } | null | undefined,
   apiKeyAllowedConnectionIds: string[] | null = null
 ): Promise<ResolvedComboTarget[]> {
+  if (eligibleTargets.length === 0 && isJevStepConfig(resolveLocalAutoConfig(combo))) return [];
   const connectionScope = normalizeAutoConnectionScope(apiKeyAllowedConnectionIds);
   if (connectionScope) {
     return expandRestrictedAutoComboCandidatePool(eligibleTargets, combo, connectionScope);
@@ -940,6 +942,8 @@ function hasOperatorDefinedAutoPool(
   localAutoConfig: Record<string, unknown>,
   combo: AutoComboLike
 ): boolean {
+  // Removing the last Jev step must never expand to the active catalog.
+  if (isJevStepConfig(localAutoConfig)) return true;
   if (Array.isArray(localAutoConfig.candidatePool) && localAutoConfig.candidatePool.length > 0) {
     return true;
   }

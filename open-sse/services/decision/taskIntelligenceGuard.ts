@@ -1,5 +1,5 @@
 import { lruMap } from "../../utils/lruMap.ts";
-import type { TaskIntelligenceStatus } from "./taskIntelligence.ts";
+import type { TaskIntelligenceStatus, TaskIntelligenceAbstention } from "./taskIntelligence.ts";
 
 type Entry = { failures: number; retryAt: number };
 export type AnalysisDeferral = "busy" | "backoff" | "capacity";
@@ -18,7 +18,7 @@ export class TaskIntelligenceGuard {
 
   constructor(private readonly now: () => number = Date.now) {}
 
-  acquire(key: string): AnalysisDeferral | ((status: TaskIntelligenceStatus) => void) {
+  acquire(key: string): AnalysisDeferral | ((status: TaskIntelligenceStatus, abstentionReason?: TaskIntelligenceAbstention) => void) {
     if (this.active.has(key)) return "busy";
     const previous = this.recovery.get(key);
     if (previous && previous.retryAt > this.now()) return "backoff";
@@ -26,11 +26,16 @@ export class TaskIntelligenceGuard {
 
     const token = Symbol();
     this.active.set(key, token);
-    return (status) => {
+    return (status, abstentionReason) => {
       if (this.active.get(key) !== token) return;
       this.active.delete(key);
       if (status === "classified") {
         this.recovery.set(key, { failures: 0, retryAt: 0 });
+      } else if (status === "abstained" &&
+          (abstentionReason === "no_new_evidence" || abstentionReason === "low_confidence")) {
+        // A valid but unhelpful classification is not a transport failure.
+        // Retain a short cooldown to avoid paying for repeated abstentions.
+        this.recovery.set(key, { failures: 0, retryAt: this.now() + 30_000 });
       } else if (status === "timeout" || status === "unavailable" || status === "abstained") {
         const failures = Math.min(3, (previous?.failures ?? 0) + 1);
         this.recovery.set(key, {

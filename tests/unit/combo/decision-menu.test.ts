@@ -365,3 +365,17 @@ test("native image-only routing uses a bounded modality label, not old goals or 
     { role: "user", content: [{ type: "image" }] }, { role: "assistant", content: "done" },
   ] }), null);
 });
+
+
+test("native catalog evidence distinguishes multiple provider routes without duplicating the model", () => {
+  const pool = [
+    { provider: "opencode", model: "flash", costPer1MTokens: 1, pricingSource: "catalog" as const, catalogPricing: { input: 1, output: 2 } },
+    { provider: "orca", model: "flash", costPer1MTokens: 0, pricingSource: "catalog" as const, catalogPricing: { input: 0, output: 0 } },
+  ];
+  const menu = buildDecisionMenu(pool);
+  assert.deepEqual(menu, ["flash"]);
+  const described = describeDecisionMenu(menu, pool, { flash: "Economy", "orca/flash": "Alternate route" }, true, true);
+  assert.match(described.flash, /"opencode": catalog/);
+  assert.match(described.flash, /"orca": catalog/);
+  assert.match(described.flash, /Alternate route/);
+});

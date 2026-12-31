@@ -80,7 +80,7 @@ import type {
   ResolvedComboTarget,
 } from "./types.ts";
 import { normalizeAutoConnectionScope } from "./autoConnectionScope.ts";
-import { firstAccountPreferenceTier, orderAccountPreferences } from "./accountPreferences.ts";
+import { firstAccountPreferenceTier, firstDecisionModelAccountTier, orderAccountPreferences } from "./accountPreferences.ts";
 
 /**
  * Dependency-injected `buildAutoCandidates` — it lives in `combo.ts` (the host of
@@ -355,7 +355,11 @@ export async function resolveAutoStrategyOrder(
   let taskRecoveryFeedback: TaskRecoveryFeedback | undefined;
   let decisionExecutionFeedback: ((winner: ResolvedComboTarget) => void) | undefined;
 
-  const nativeDecision = usesNativeDecision(parseAutoConfig(combo, orderedTargets));
+  const initialAutoConfig = parseAutoConfig(combo, orderedTargets);
+  if (initialAutoConfig.followSteps && !initialAutoConfig.decisionConfig?.valid) {
+    return { earlyResponse: unavailableResponse(503, "Invalid Jev configuration; correct the combo settings") };
+  }
+  const nativeDecision = usesNativeDecision(initialAutoConfig);
   const mediaRequirements = deriveRequestCompatibilityRequirements(body);
   const requestHasTools = nativeDecision
     ? mediaRequirements.requiresTools
@@ -536,7 +540,10 @@ export async function resolveAutoStrategyOrder(
   recordComboIntent(combo.name, intent);
   const taskType = mapIntentToTaskType(intent);
 
-  const autoConfig = parseAutoConfig(combo, eligibleTargets);
+  // Native Jev has no derived provider snapshot to recompute after filtering.
+  const autoConfig = initialAutoConfig.followSteps
+    ? initialAutoConfig
+    : parseAutoConfig(combo, eligibleTargets);
   const {
     routingStrategy,
     candidatePool,
@@ -714,12 +721,12 @@ export async function resolveAutoStrategyOrder(
   const primaryCandidates = healthyCandidates.length > 0 ? healthyCandidates : routableCandidates;
   // Apply the existing Auto pool/recovery policy before Jev sees the menu.
   // The declared fallback tail is unchanged if the preferred pool is exhausted.
-  const selectionCandidates = firstAccountPreferenceTier(
-    usesNativeDecision(autoConfig)
-      ? getSoftBudgetCandidates(primaryCandidates, candidatePool)
-      : primaryCandidates,
-    accountPreferences
-  );
+  const poolCandidates = nativeDecision
+    ? getSoftBudgetCandidates(primaryCandidates, candidatePool)
+    : primaryCandidates;
+  const selectionCandidates = nativeDecision
+    ? firstDecisionModelAccountTier(poolCandidates, accountPreferences)
+    : firstAccountPreferenceTier(poolCandidates, accountPreferences);
   // Bound classifier work to an ordinary, admitted route; skip all budgeted
   // requests because their cap does not yet account for an auxiliary leg.
   const classifierModel = nativeDecision && decisionConfig?.valid &&
@@ -800,7 +807,9 @@ export async function resolveAutoStrategyOrder(
             ["accounts", candidates.map((candidate) => candidate.modelStr)],
             ["quota", unfilteredCandidates.map((candidate) => candidate.modelStr)],
             ["budget_and_preferences", routableCandidates.map((candidate) => candidate.modelStr)],
-            ["selection", selectionCandidates.map((candidate) => candidate.modelStr)],
+            ["status_penalty", primaryCandidates.map((candidate) => candidate.modelStr)],
+            ["provider_health", poolCandidates.map((candidate) => candidate.modelStr)],
+            ["account_preference_tier", selectionCandidates.map((candidate) => candidate.modelStr)],
           ] as const;
           let previous = new Set(stages[0][1]);
           const losses = [];

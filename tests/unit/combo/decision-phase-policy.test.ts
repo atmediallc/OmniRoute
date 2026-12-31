@@ -9,6 +9,8 @@ import {
 import {
   readDecisionDraft,
   patchDecisionDraft,
+  setDecisionModelRole,
+  getDecisionModelRole,
 } from "../../../src/lib/combos/decisionModelDraft.ts";
 import { resolveDecisionRoutingConfig } from "../../../open-sse/services/decision/schema.ts";
 
@@ -297,4 +299,25 @@ test("native decisions receive the bounded complexity recommendation without enf
   assert.match(hint!, /Request-level complexity estimate: expert; recommended tier: premium/);
   assert.match(hint!, /advisory, not a hard filter/);
   assert.doesNotMatch(phaseDecisionInstructions({ decider: "http" }, context, undefined, {}) ?? "", /Request-level complexity estimate/);
+});
+
+
+test("native Jev supports multiple reusable roles through the same draft control", () => {
+  const legacy = { decider: "systemone" as const, economyModel: "old", strategicModel: "architect", decisionOnlyModels: ["new"] };
+  let draft = setDecisionModelRole(legacy, "new", "economy");
+  draft = setDecisionModelRole(draft, "architect2", "strategic");
+  assert.equal(getDecisionModelRole(draft, "old"), "economy");
+  assert.equal(getDecisionModelRole(draft, "new"), "economy");
+  assert.equal(getDecisionModelRole(draft, "architect"), "strategic");
+  assert.equal(getDecisionModelRole(draft, "architect2"), "strategic");
+  assert.ok(!draft.decisionOnlyModels?.includes("new"));
+  const parsed = resolveDecisionRoutingConfig(draft);
+  assert.ok(parsed?.valid);
+  const hints = phaseDecisionInstructions(draft, {}, undefined, { old: "", new: "", architect2: "" }) ?? "";
+  assert.match(hints, /Prefer "old", "new" for ordinary/);
+  assert.match(hints, /Prefer "architect2" for substantial/);
+  assert.doesNotMatch(hints, /"architect"/);
+  draft = setDecisionModelRole(draft, "new", "standard");
+  assert.equal(getDecisionModelRole(draft, "old"), "economy");
+  assert.equal(getDecisionModelRole(draft, "new"), "standard");
 });

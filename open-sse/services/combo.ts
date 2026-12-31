@@ -930,7 +930,8 @@ async function handleComboChatInner({
       : new Set<string>();
   const hasDecisionOnlyPolicy = decisionOnly.size > 0;
   const nativeDecision = usesNativeDecision(autoConfig);
-  const decisionBypassBlocked = hasDecisionOnlyPolicy || nativeDecision;
+  // Configured Jev retains its Steps scope even when the feature flag is off.
+  const decisionBypassBlocked = hasDecisionOnlyPolicy || autoConfig?.followSteps === true;
   const preserveDecisionOrder =
     nativeDecision ||
     (autoConfig?.routingStrategy === "decision" &&
@@ -949,6 +950,12 @@ async function handleComboChatInner({
   // #10681: opaque per-invocation decision trace (safe routing metadata only).
   const traceInvocationId = invocationId ?? createInvocationId();
   startComboTrace(traceInvocationId, { strategy, comboName: combo.name });
+  // A corrupt decision block may hide Decision only restrictions. Do not
+  // interpret an unreadable policy as permission to dispatch protected models.
+  if (autoConfig?.followSteps && !autoConfig.decisionConfig?.valid) {
+    log.warn("COMBO", "Invalid native Jev configuration; dispatch refused");
+    return errorResponse(503, "Invalid Jev configuration; correct the combo settings");
+  }
 
   const preContentTransportRecovery =
     clientRequestedStream && resilienceSettings.streamRecovery.enabled === true;
@@ -978,7 +985,7 @@ async function handleComboChatInner({
   // falls through to the target iteration loop below. Implementations live in
   // combo/dispatchPrelude.ts; only the chaos + round-robin hand-offs are short
   // enough to stay inline.
-  if (pinnedModel && !hasAccountPreferences && !hasDecisionOnlyPolicy && !preserveDecisionOrder) {
+  if (pinnedModel && !hasAccountPreferences && !decisionBypassBlocked && !preserveDecisionOrder) {
     const pinnedDispatch = await tryPinnedModelDispatch({
       body,
       combo,

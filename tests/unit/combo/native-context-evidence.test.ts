@@ -23,7 +23,7 @@ test("context evidence uses separate input and total-window limits", () => {
   assert.equal(contextFit({ input: null, window: 10000 }, Number.NaN), "unknown");
 });
 
-test("one lookup per menu identity; ambiguous providers and non-menu models are neutral", async () => {
+test("one lookup per distinct route; duplicate accounts and non-menu models are skipped", async () => {
   const calls: string[] = [];
   const limits = await collectNativeContextLimits(
     ["sol-medium", "flash"],
@@ -33,17 +33,20 @@ test("one lookup per menu identity; ambiguous providers and non-menu models are 
       lookup: async ({ provider, model }, request) => {
         calls.push(provider + "/" + model);
         assert.equal(request.comboContextLength, 1000000);
-        return { window: 500000, input: 500000 };
+        return provider === "other"
+          ? { window: 128000, input: 100000 }
+          : { window: 500000, input: 500000 };
       },
     }
   );
-  assert.deepEqual(calls, ["codex/sol-medium"]);
+  assert.deepEqual(calls, ["codex/sol-medium", "opencode-go/flash", "other/flash"]);
+  assert.deepEqual(limits.get("flash"), { window: 128000, input: 100000 });
   const descriptions = { "sol-medium": "Advanced", flash: "Economy" };
   const result = withNativeContextEvidence(descriptions, limits, 850000);
   assert.deepEqual(Object.keys(result), Object.keys(descriptions));
   assert.match(result["sol-medium"], /500000 tokens/);
   assert.match(result["sol-medium"], /may require context compaction/);
-  assert.equal(result.flash, "Economy");
+  assert.match(result.flash, /128000 tokens/);
   assert.equal(descriptions["sol-medium"], "Advanced");
 });
 
@@ -88,4 +91,24 @@ test("the projection includes declared limits only, with no provider or request 
   assert.match(result["sol-medium"], /fit the declared bounds/);
   assert.match(result["astra-high"], /may require context compaction/);
   assert.doesNotMatch(JSON.stringify(result), /codex|comboContextLength|account/);
+});
+
+
+test("shared model context is neutral if any eligible provider has no evidence", async () => {
+  const limits = await collectNativeContextLimits(["flash"], candidates, {}, {
+    lookup: async ({ provider }) => provider === "other" ? null : { window: 500000, input: 400000 },
+  });
+  assert.equal(limits.has("flash"), false);
+});
+
+
+test("optional context evidence arriving after a blocked event loop is not accepted", async () => {
+  const limits = await collectNativeContextLimits(["sol-medium"], candidates, {}, {
+    timeoutMs: 5,
+    lookup: async () => {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+      return { window: 500000, input: 400000 };
+    },
+  });
+  assert.equal(limits.size, 0);
 });

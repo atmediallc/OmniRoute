@@ -148,7 +148,11 @@ test("decision method and extra model roles round-trip and reject invalid shapes
     );
   }
   assert.equal(
-    decisionRoutingConfigSchema.safeParse({ decider: "systemone", modelRoles: { m: "economy" } }).success,
+    decisionRoutingConfigSchema.safeParse({ decider: "systemone", modelRoles: { m: "economy", n: "strategic", both: "both" } }).success,
+    true
+  );
+  assert.equal(
+    decisionRoutingConfigSchema.safeParse({ decider: "systemone", modelRoles: { m: "invalid-role" } }).success,
     false
   );
   const tooMany = Object.fromEntries(Array.from({ length: 51 }, (_, i) => [`m${i}`, "advanced"]));

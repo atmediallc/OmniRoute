@@ -16,6 +16,7 @@ import {
 import {
   DECISION_DECIDERS,
   MAX_DECISION_DESCRIPTIONS,
+  inactivePreferenceKey,
   MAX_DECISION_DESCRIPTION_CHARS,
   MAX_DECISION_DESCRIPTION_KEY_CHARS,
   MAX_DECISION_PROMPT_CHARS,
@@ -51,11 +52,12 @@ function getI18nOrFallback(t: any, key: string, fallback: string) {
 }
 
 /** POST to `/api/combos/decision-preview`; rejects on any non-2xx status. */
-async function postPreview(body: Record<string, unknown>): Promise<DecisionPreviewResult> {
+async function postPreview(body: Record<string, unknown>, signal?: AbortSignal): Promise<DecisionPreviewResult> {
   const response = await fetch("/api/combos/decision-preview", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+    signal,
   });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return response.json();
@@ -401,6 +403,7 @@ function DescriptionRow({
   draft,
   placeholder,
   full,
+  activeIds,
   onRemove,
   onChange,
 }: {
@@ -410,6 +413,7 @@ function DescriptionRow({
   draft: DecisionDraft;
   placeholder: string;
   full: boolean;
+  activeIds?: readonly string[];
   onRemove: (key: string) => void;
   onChange: (decision: DecisionDraft) => void;
 }) {
@@ -442,7 +446,7 @@ function DescriptionRow({
         value={draft.descriptions?.[rowKey] ?? ""}
         placeholder={placeholder}
         disabled={draft.descriptions?.[rowKey] === undefined && full}
-        onChange={(event) => onChange(setDecisionDescription(draft, rowKey, event.target.value))}
+        onChange={(event) => onChange(setDecisionDescription(draft, rowKey, event.target.value, activeIds))}
       />
       {(inMenu || role !== "standard") && (
         <Select
@@ -450,7 +454,7 @@ function DescriptionRow({
           aria-label={`${rowKey}: ${getI18nOrFallback(t, "decisionRoleLabel", "Model role")}`}
           value={role}
           onChange={(event) =>
-            onChange(setDecisionModelRole(draft, rowKey, event.target.value as DecisionModelRole))
+            onChange(setDecisionModelRole(draft, rowKey, event.target.value as DecisionModelRole, activeIds))
           }
           options={[
             { value: "standard", label: getI18nOrFallback(t, "decisionRoleStandard", "Standard") },
@@ -579,14 +583,19 @@ function DecisionDescriptions({
 }) {
   const [pendingKeys, setPendingKeys] = useState<string[]>([]);
   const [newKey, setNewKey] = useState("");
-  const rows = decisionDescriptionRows(preview?.menu ?? [], draft.descriptions, [
+  const modelIds = draft.decider === "systemone" ? preview?.configuredModels ?? preview?.menu ?? [] : preview?.menu ?? [];
+  const rows = decisionDescriptionRows(modelIds, draft.descriptions, [
     ...pendingKeys,
     ...(draft.decisionOnlyModels ?? []),
     ...(draft.economyModel ? [draft.economyModel] : []),
     ...(draft.strategicModel ? [draft.strategicModel] : []),
     ...Object.keys(draft.modelRoles ?? {}),
-  ]);
-  const descriptionCount = Object.keys(draft.descriptions ?? {}).length;
+  ], draft.decider !== "systemone");
+  const descriptionKeys = Object.keys(draft.descriptions ?? {});
+  const descriptionCount = descriptionKeys.length;
+  const activeIds = draft.decider === "systemone" ? preview?.configuredModels : undefined;
+  const descriptionsFull = descriptionCount >= MAX_DECISION_DESCRIPTIONS &&
+    !inactivePreferenceKey(descriptionKeys, activeIds);
   const addKey = () => {
     const key = newKey.trim();
     if (!key || rows.some((row) => row.key === key)) return;
@@ -637,19 +646,22 @@ function DecisionDescriptions({
             inMenu={inMenu}
             draft={draft}
             placeholder={preview?.generated[key] ?? `Model ${key}`}
-            full={descriptionCount >= MAX_DECISION_DESCRIPTIONS}
+            full={descriptionsFull}
+            activeIds={activeIds}
             onRemove={removeKey}
             onChange={onChange}
           />
         ))}
-        <details>
-          <summary className="cursor-pointer text-xs text-text-muted">
-            {getI18nOrFallback(t, "decisionAddCustomDescription", "Add custom model description")}
-          </summary>
-          <div className="mt-2">
-            <AddDescriptionKey t={t} value={newKey} onValue={setNewKey} onAdd={addKey} />
-          </div>
-        </details>
+        {draft.decider !== "systemone" && (
+          <details>
+            <summary className="cursor-pointer text-xs text-text-muted">
+              {getI18nOrFallback(t, "decisionAddCustomDescription", "Add custom model description")}
+            </summary>
+            <div className="mt-2">
+              <AddDescriptionKey t={t} value={newKey} onValue={setNewKey} onAdd={addKey} />
+            </div>
+          </details>
+        )}
       </div>
       <p className="mt-2 text-xs text-warning">
         {getI18nOrFallback(
@@ -715,15 +727,19 @@ function SimulationResult({
 }
 
 /** One-off live test with the unsaved settings, through the preview route. */
+type PreviewRoot = { name: string; steps: import("@/lib/combos/decisionModelDraft").DecisionPreviewStep[] };
+
 function DecisionTestPanel({
   t,
   draft,
   stepModels,
+  previewRoot,
   policy,
 }: {
   t: any;
   draft: DecisionDraft;
   stepModels: string[];
+  previewRoot?: PreviewRoot;
   policy?: { modePack?: string; weights: IntelligentRoutingWeights };
 }) {
   const [prompt, setPrompt] = useState("");
@@ -744,7 +760,8 @@ function DecisionTestPanel({
     setTestedMenu(null);
     try {
       const result = await postPreview({
-        models: stepModels,
+        models: previewRoot ? [] : stepModels,
+        ...(previewRoot ? { root: previewRoot } : {}),
         decision: draft,
         prompt,
         ...policy,
@@ -863,15 +880,19 @@ function DecisionTestPanel({
 }
 
 /** Generated menu texts (cost rank), fetched after a short debounce and never stored. */
-function useDecisionPreview(stepModels: string[]): DecisionPreviewResult | null {
-  const [preview, setPreview] = useState<DecisionPreviewResult | null>(null);
-  const modelsKey = stepModels.join("\n");
+function useDecisionPreview(stepModels: string[], previewRoot?: PreviewRoot): DecisionPreviewResult | null {
+  const [preview, setPreview] = useState<{ key: string; result: DecisionPreviewResult } | null>(null);
+  const empty = previewRoot ? previewRoot.steps.length === 0 : stepModels.length === 0;
+  const modelsKey = empty ? "" : JSON.stringify(previewRoot
+    ? { models: [], root: previewRoot } : { models: [...new Set(stepModels)] });
   useEffect(() => {
+    if (!modelsKey) return;
+    const controller = new AbortController();
     let cancelled = false;
     const timer = setTimeout(() => {
-      postPreview({ models: modelsKey ? modelsKey.split("\n") : [] })
+      postPreview(JSON.parse(modelsKey), controller.signal)
         .then((result) => {
-          if (!cancelled) setPreview(result);
+          if (!cancelled) setPreview({ key: modelsKey, result });
         })
         .catch(() => {
           if (!cancelled) setPreview(null);
@@ -880,9 +901,11 @@ function useDecisionPreview(stepModels: string[]): DecisionPreviewResult | null 
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      controller.abort();
     };
   }, [modelsKey]);
-  return preview;
+  if (empty) return { configuredModels: [], menu: [], generated: {} };
+  return preview?.key === modelsKey ? preview.result : null;
 }
 
 /**
@@ -893,6 +916,7 @@ export default function DecisionModelSection({
   t,
   config,
   stepModels,
+  previewRoot,
   inventoryProviders = [],
   onChange,
 }: {
@@ -900,6 +924,7 @@ export default function DecisionModelSection({
   config: Record<string, unknown>;
   /** Plain `provider/model` step strings of the combo being edited. */
   stepModels: string[];
+  previewRoot?: PreviewRoot;
   inventoryProviders?: Parameters<typeof TaskIntelligenceFields>[0]["inventoryProviders"];
   onChange: (decision: DecisionDraft) => void;
 }) {
@@ -909,7 +934,7 @@ export default function DecisionModelSection({
   // same weights as parseAutoConfig for combos without an explicit modePack.
   const savedModePack =
     typeof config.modePack === "string" && config.modePack.trim() ? config.modePack : undefined;
-  const preview = useDecisionPreview(stepModels);
+  const preview = useDecisionPreview(stepModels, previewRoot);
   const update: UpdateDraft = (patch) => onChange(patchDecisionDraft(draft, patch));
 
   return (
@@ -948,7 +973,7 @@ export default function DecisionModelSection({
         {preview && (
           <p className="mt-1 text-xs text-text-muted">
             {getI18nOrFallback(t, "decisionCandidateConfigured", "Models in configured preview")}:{" "}
-            {preview.menu.length}
+            {preview.configuredModels?.length ?? preview.menu.length}
             {" · "}
             {getI18nOrFallback(
               t,
@@ -1012,6 +1037,7 @@ export default function DecisionModelSection({
           t={t}
           draft={draft}
           stepModels={stepModels}
+          previewRoot={previewRoot}
           policy={{
             ...(savedModePack ? { modePack: savedModePack } : {}),
             weights: routing.weights,

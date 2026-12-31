@@ -38,7 +38,7 @@ export interface DecisionDraft {
   includeModelCosts?: boolean;
   economyModel?: string;
   strategicModel?: string;
-  modelRoles?: Record<string, DecisionSpecialistRole>;
+  modelRoles?: Record<string, DecisionAssignedRole>;
   confidenceFloor?: number;
   confidenceMargin?: number;
   decisionOnlyModels?: string[];
@@ -98,8 +98,8 @@ export function readDecisionDraft(config: unknown): DecisionDraft {
     economyModel: text(raw.economyModel),
     strategicModel: text(raw.strategicModel),
     modelRoles: isRecord(raw.modelRoles) ? Object.fromEntries(
-      Object.entries(raw.modelRoles).filter((entry): entry is [string, DecisionSpecialistRole] =>
-        SPECIALIST_ROLES.includes(entry[1] as DecisionSpecialistRole))
+      Object.entries(raw.modelRoles).filter((entry): entry is [string, DecisionAssignedRole] =>
+        ASSIGNED_ROLES.includes(entry[1] as DecisionAssignedRole))
     ) : undefined,
     confidenceFloor: finite(raw.confidenceFloor),
     confidenceMargin: finite(raw.confidenceMargin),
@@ -162,19 +162,52 @@ export function patchDecisionDraft(
   );
   if (descriptions.length) cleaned.descriptions = Object.fromEntries(descriptions);
   const roles = Object.entries(next.modelRoles ?? {}).filter(([key, role]) =>
-    key.trim() && key !== next.economyModel && key !== next.strategicModel && SPECIALIST_ROLES.includes(role));
+    key.trim() &&
+    (next.decider === "systemone"
+      ? ASSIGNED_ROLES.includes(role)
+      : SPECIALIST_ROLES.includes(role as DecisionSpecialistRole) &&
+        key !== next.economyModel && key !== next.strategicModel));
   if (roles.length) cleaned.modelRoles = Object.fromEntries(roles);
   return cleaned;
+}
+
+/** Keep historical non-security preferences until storage is actually full.
+ * Qualified legacy keys are retained if their model is still configured. */
+export function inactivePreferenceKey(
+  keys: readonly string[],
+  activeIds: readonly string[] | undefined
+): string | undefined {
+  if (!activeIds) return undefined;
+  const active = new Set(activeIds);
+  return keys.find(key => !active.has(key) &&
+    !activeIds.some(id => key.endsWith("/" + id)));
+}
+
+function makePreferenceRoom<T>(
+  preferences: Record<string, T>,
+  id: string,
+  activeIds: readonly string[] | undefined
+): boolean {
+  if (Object.hasOwn(preferences, id) ||
+      Object.keys(preferences).length < MAX_DECISION_DESCRIPTIONS) return true;
+  const inactive = inactivePreferenceKey(Object.keys(preferences), activeIds);
+  if (!inactive) return false;
+  delete preferences[inactive];
+  return true;
 }
 
 /** Set (or, with blank text, remove) one description. */
 export function setDecisionDescription(
   draft: DecisionDraft,
   key: string,
-  text: string
+  text: string,
+  activeIds?: readonly string[]
 ): DecisionDraft {
   const descriptions = { ...(draft.descriptions ?? {}) };
-  if (text.trim()) Object.defineProperty(descriptions, key, { value: text, enumerable: true, configurable: true, writable: true });
+  if (text.trim()) {
+    if (draft.decider === "systemone" && !makePreferenceRoom(descriptions, key, activeIds)) return draft;
+    Object.defineProperty(descriptions, key, { value: text, enumerable: true, configurable: true, writable: true });
+  }
   else delete descriptions[key];
   return patchDecisionDraft(draft, { descriptions });
 }
@@ -190,24 +223,43 @@ export function setDecisionOnlyModel(draft: DecisionDraft, id: string, enabled: 
 /** UI projection of existing model preferences; no new persisted fields. */
 export const SPECIALIST_ROLES = ["advanced", "large-scale", "specialist", "research"] as const;
 export type DecisionSpecialistRole = (typeof SPECIALIST_ROLES)[number];
-export type DecisionModelRole = "standard" | "economy" | "strategic" | "both" | DecisionSpecialistRole;
+export const ASSIGNED_ROLES = [...SPECIALIST_ROLES, "economy", "strategic", "both"] as const;
+export type DecisionAssignedRole = (typeof ASSIGNED_ROLES)[number];
+export type DecisionModelRole = "standard" | DecisionAssignedRole;
 
 export function getDecisionModelRole(draft: DecisionDraft, id: string): DecisionModelRole {
+  const assigned = draft.modelRoles && Object.hasOwn(draft.modelRoles, id) ? draft.modelRoles[id] : undefined;
+  if (draft.decider === "systemone" && assigned) return assigned;
   const economy = draft.economyModel === id;
   const strategic = draft.strategicModel === id;
-  const specialist = draft.modelRoles && Object.hasOwn(draft.modelRoles, id) ? draft.modelRoles[id] : undefined;
-  return economy && strategic ? "both" : economy ? "economy" : strategic ? "strategic" : specialist ?? "standard";
+  return economy && strategic ? "both" : economy ? "economy" : strategic ? "strategic" : assigned ?? "standard";
 }
 
 /** Assigning a role moves that preference only. Economy must allow ordinary fallback. */
 export function setDecisionModelRole(
   draft: DecisionDraft,
   id: string,
-  role: DecisionModelRole
+  role: DecisionModelRole,
+  activeIds?: readonly string[]
 ): DecisionDraft {
   const economy = role === "economy" || role === "both";
   const strategic = role === "strategic" || role === "both";
   const modelRoles = { ...draft.modelRoles };
+  if (draft.decider === "systemone") {
+    if (role === "standard") delete modelRoles[id];
+    else {
+      if (!makePreferenceRoom(modelRoles, id, activeIds)) return draft;
+      Object.defineProperty(modelRoles, id, { value: role, enumerable: true, configurable: true, writable: true });
+    }
+    return patchDecisionDraft(draft, {
+      modelRoles,
+      economyModel: draft.economyModel === id ? undefined : draft.economyModel,
+      strategicModel: draft.strategicModel === id ? undefined : draft.strategicModel,
+      decisionOnlyModels: economy
+        ? (draft.decisionOnlyModels ?? []).filter((model) => model !== id)
+        : draft.decisionOnlyModels,
+    });
+  }
   if (SPECIALIST_ROLES.includes(role as DecisionSpecialistRole)) {
     Object.defineProperty(modelRoles, id, { value: role, enumerable: true, configurable: true, writable: true });
   }
@@ -236,12 +288,51 @@ export function toDecisionPreviewModels(steps: unknown[]): string[] {
 export function decisionDescriptionRows(
   menu: string[],
   descriptions: Record<string, string> | undefined,
-  pendingKeys: string[]
+  pendingKeys: string[],
+  includeOutsideMenu = true
 ): Array<{ key: string; inMenu: boolean }> {
   const rows = new Map<string, boolean>();
   for (const id of menu) rows.set(id, true);
+  if (!includeOutsideMenu) return [...rows.keys()].map((key) => ({ key, inMenu: true }));
   for (const key of [...Object.keys(descriptions ?? {}), ...pendingKeys]) {
     if (!rows.has(key)) rows.set(key, false);
   }
   return [...rows.entries()].map(([key, inMenu]) => ({ key, inMenu }));
+}
+
+
+/** Native Jev always follows Steps; no separate provider selector. */
+export function followsDecisionSteps(config: unknown): boolean {
+  return isRecord(config) && config.routerStrategy === "decision" &&
+    readDecisionDraft(config).decider === "systemone";
+}
+
+
+/** Minimal inventory projection for the authenticated preview endpoint.
+ * No per-step prompt, account ID, or arbitrary metadata is needed. */
+export type DecisionPreviewStep = string | { kind: "combo-ref"; comboName: string } |
+  { kind: "model"; model: string; providerId?: string };
+
+export function toDecisionPreviewSteps(steps: unknown[]): DecisionPreviewStep[] {
+  const result: DecisionPreviewStep[] = [];
+  for (const step of steps) {
+    if (typeof step === "string" && step.trim()) {
+      result.push(step.trim());
+      continue;
+    }
+    if (!isRecord(step)) continue;
+    if (step.kind === "combo-ref" && typeof step.comboName === "string" && step.comboName.trim()) {
+      result.push({ kind: "combo-ref", comboName: step.comboName.trim() });
+      continue;
+    }
+    if (step.kind !== undefined && step.kind !== "model") continue;
+    if (typeof step.model !== "string" || !step.model.trim()) continue;
+    const model = step.model.trim();
+    const providerId = typeof step.providerId === "string" && step.providerId.trim()
+      ? step.providerId.trim() : undefined;
+    if (step.kind === "model" || providerId) {
+      result.push({ kind: "model", model, ...(providerId ? { providerId } : {}) });
+    } else result.push(model);
+  }
+  return result;
 }

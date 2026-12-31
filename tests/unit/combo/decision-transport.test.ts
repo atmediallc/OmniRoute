@@ -196,3 +196,18 @@ test("Retry-After accepts standard HTTP dates but rejects ambiguous numeric stri
     if (!result.ok) assert.equal(result.retryAfterMs, expected);
   }
 });
+
+
+test("a response returned after a blocked event loop cannot beat the deadline", async () => {
+  let signal: AbortSignal | undefined;
+  const result = await postDecisionJson({
+    url: "https://decider.invalid/x", headers: {}, body: {}, timeoutMs: 5,
+    transport: async (_url, init) => {
+      signal = init.signal;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+      return ok({ late: true });
+    },
+  });
+  assert.equal(!result.ok && result.reason, "timeout");
+  assert.equal(signal?.aborted, true);
+});

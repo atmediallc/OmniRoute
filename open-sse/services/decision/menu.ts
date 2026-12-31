@@ -9,6 +9,8 @@ import type { ProviderCandidate } from "../autoCombo/scoring.ts";
 import { stripHarnessWrappers } from "../specificityRules.ts";
 import { MAX_DECISION_MENU_ITEMS } from "./types.ts";
 import { describeNativeCatalogRates } from "./nativePricingEvidence.ts";
+import { selectNativeMenu } from "./candidateMenu.ts";
+import type { DecisionRoutingConfig } from "./schema.ts";
 
 /** Menu cap shared by every decider (and by the `descriptions` schema). */
 export { MAX_DECISION_MENU_ITEMS } from "./types.ts";
@@ -210,13 +212,16 @@ export function extractDecisionUserText(body: unknown): string | null {
 
 /** Unique pool models in pool order, capped at `MAX_DECISION_MENU_ITEMS`. */
 export function buildDecisionMenu(
-  candidates: Pick<ProviderCandidate, "model">[],
-  maxCandidates = MAX_DECISION_MENU_ITEMS
+  candidates: (Pick<ProviderCandidate, "model"> & Partial<Pick<ProviderCandidate, "provider" | "costPer1MTokens" | "pricingSource">>)[],
+  maxCandidates = MAX_DECISION_MENU_ITEMS,
+  config?: Pick<DecisionRoutingConfig, "decider" | "economyModel" | "strategicModel" | "modelRoles">
 ): string[] {
   const limit = Number.isInteger(maxCandidates)
     ? Math.min(MAX_DECISION_MENU_ITEMS, Math.max(2, maxCandidates))
     : MAX_DECISION_MENU_ITEMS;
-  return [...new Set(candidates.map((item) => item.model))].slice(0, limit);
+  return config?.decider === "systemone"
+    ? selectNativeMenu(candidates, limit, config)
+    : [...new Set(candidates.map((item) => item.model))].slice(0, limit);
 }
 
 /**
@@ -234,30 +239,57 @@ export function describeDecisionMenu(
   includeModelCosts = false,
   nativeCatalogRates = false
 ): Record<string, string> {
+  const nativeRates = includeModelCosts && nativeCatalogRates;
   const costs = new Map<string, number>();
+  const groups = new Map<string, typeof candidates>();
+  const selected = new Set(menu);
   for (const item of candidates) {
+    if (!selected.has(item.model)) continue;
+    let group = groups.get(item.model);
+    if (!group) groups.set(item.model, (group = []));
+    group.push(item);
+    if (nativeRates) continue; // Native evidence uses unblended input/output rates, not cost ranks.
     const cost = item.costPer1MTokens;
     if (item.pricingSource === "unknown") continue;
     if (!Number.isFinite(cost) || cost < 0) continue;
     costs.set(item.model, Math.min(costs.get(item.model) ?? Infinity, cost));
   }
-  const ranked = [...new Set(menu.map((id) => costs.get(id)).filter((c) => c !== undefined))].sort(
+  const ranked = nativeRates ? [] : [...new Set(menu.map((id) => costs.get(id)).filter((c) => c !== undefined))].sort(
     (a, b) => a - b
   );
+  const costRanks = new Map(ranked.map((cost, index) => [cost, index + 1]));
   return Object.fromEntries(
     menu.map((id) => {
-      const operator =
-        (descriptions && Object.hasOwn(descriptions, id) ? descriptions[id] : undefined) ??
-        candidates
-          .filter((item) => item.model === id)
-          .map((item) => {
-            const key = `${item.provider}/${id}`;
-            return descriptions && Object.hasOwn(descriptions, key) ? descriptions[key] : undefined;
-          })
-          .find(Boolean);
-      if (includeModelCosts && nativeCatalogRates) {
-        const rates = describeNativeCatalogRates(candidates.filter((item) => item.model === id));
-        return [id, `${operator || `Model ${id}`}; ${rates}`];
+      const group = groups.get(id) ?? [];
+      let operator = descriptions && Object.hasOwn(descriptions, id) ? descriptions[id] : undefined;
+      if (operator === undefined && descriptions) {
+        for (const item of group) {
+          const key = `${item.provider}/${id}`;
+          if (Object.hasOwn(descriptions, key) && descriptions[key]) {
+            operator = descriptions[key];
+            break;
+          }
+        }
+      }
+      if (nativeRates) {
+        const rates = describeNativeCatalogRates(group);
+        // Distinguish route metadata without changing the accepted semantic key.
+        // Never include account identity or make a provider-specific price promise.
+        const routes = new Map<string, typeof candidates>();
+        for (const item of group) {
+          let route = routes.get(item.provider);
+          if (!route) routes.set(item.provider, (route = []));
+          route.push(item);
+        }
+        const routeEvidence = routes.size > 1
+          ? "; eligible provider routes: " + [...routes].slice(0, 8).map(([provider, items]) => {
+              const key = `${provider}/${id}`;
+              const routeDescription = descriptions && Object.hasOwn(descriptions, key)
+                ? descriptions[key] : undefined;
+              return `${JSON.stringify(provider)}: ${describeNativeCatalogRates(items)}${routeDescription ? `; ${routeDescription}` : ""}`;
+            }).join(" | ") + (routes.size > 8 ? `; ${routes.size - 8} additional routes` : "")
+          : "";
+        return [id, `${operator || `Model ${id}`}; ${rates}${routeEvidence}`];
       }
       if (operator && !includeModelCosts) return [id, operator];
       const cost = costs.get(id);
@@ -276,7 +308,7 @@ export function describeDecisionMenu(
       return [
         id,
         `${description}; estimated cost $${Number(cost.toPrecision(3))} per 1M tokens (cost rank ${
-          ranked.indexOf(cost) + 1
+          costRanks.get(cost)
         } of ${ranked.length}, 1 = cheapest)`,
       ];
     })
