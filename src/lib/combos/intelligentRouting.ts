@@ -1,6 +1,3 @@
-// modePacks only imports scoring types; safe in the client bundle.
-import { codingPackDefaults, resolveModePackWeights, isEditableCodingPack } from "@omniroute/open-sse/services/autoCombo/modePacks.ts";
-
 type JsonRecord = Record<string, unknown>;
 
 export const INTELLIGENT_STRATEGIES = ["auto", "lkgp"] as const;
@@ -75,12 +72,6 @@ export const MODE_PACK_OPTIONS = [
   { id: "custom", label: "Custom / None (Use Sliders)", emoji: "tune" },
   { id: "ship-fast", label: "Ship Fast", emoji: "rocket_launch" },
   { id: "cost-saver", label: "Cost Saver", emoji: "savings" },
-  { id: "agentic-coding", label: "Agentic Coding", emoji: "code" },
-  { id: "agentic-coding-custom", label: "Agentic Coding (Custom)", emoji: "tune" },
-  { id: "quality-cost-balanced", label: "Quality–Cost Balanced", emoji: "target" },
-  { id: "quality-cost-economy", label: "Quality–Cost Economy", emoji: "savings" },
-  { id: "quality-cost-quality", label: "Quality–Cost Quality First", emoji: "target" },
-  { id: "quality-cost-custom", label: "Quality–Cost (Custom)", emoji: "tune" },
   { id: "quality-first", label: "Quality First", emoji: "target" },
   { id: "offline-friendly", label: "Offline Friendly", emoji: "cloud_off" },
   { id: "reliability-first", label: "Reliability First", emoji: "shield" },
@@ -159,14 +150,7 @@ export function filterCombosByStrategyCategory<T extends { strategy?: unknown }>
 
 export function normalizeIntelligentRoutingConfig(config: unknown): IntelligentRoutingConfig {
   const configRecord = isRecord(config) ? config : {};
-  const mode = typeof configRecord.modePack === "string" ? configRecord.modePack : "";
-  const stored = isRecord(configRecord.weights) ? configRecord.weights : {};
-  const defaults = codingPackDefaults(mode);
-  // Fixed coding packs display their actual runtime weights, even if older
-  // saved drafts contain an unrelated set of sliders.
-  const rawWeights = defaults
-    ? resolveModePackWeights(mode, stored) ?? defaults
-    : stored;
+  const rawWeights = isRecord(configRecord.weights) ? configRecord.weights : {};
   const rawSla = isRecord(configRecord.sla) ? configRecord.sla : {};
   const slaTargetP95Ms = configRecord.slaTargetP95Ms ?? rawSla.targetP95Ms;
   const slaMaxErrorRate = toFiniteNumber(configRecord.slaMaxErrorRate ?? rawSla.maxErrorRate);
@@ -254,48 +238,17 @@ export function applyIntelligentRoutingConfigPatch(
 ): Record<string, unknown> & IntelligentRoutingConfig {
   const normalized = normalizeIntelligentRoutingConfig(config);
   const weightPatch = isRecord(patch.weights) ? patch.weights : null;
-  const requestedMode = (patch.modePack as string | undefined) ?? normalized.modePack;
-  const nextMode = weightPatch === null ? requestedMode
-    : isEditableCodingPack(requestedMode)
-      ? requestedMode.startsWith("quality-cost-") ? "quality-cost-custom" : "agentic-coding-custom"
-      : "custom";
-  const nextWeights = weightPatch === null && patch.modePack !== undefined && isEditableCodingPack(requestedMode)
-    ? normalizeIntelligentRoutingConfig({ modePack: requestedMode }).weights
-    : { ...normalized.weights, ...(weightPatch ?? {}) };
   return {
     ...config,
     ...normalized,
     ...patch,
-    modePack: nextMode,
-    weights: isEditableCodingPack(nextMode) ? normalizeCodingWeights(nextWeights, nextMode) : nextWeights,
+    modePack:
+      weightPatch !== null
+        ? "custom"
+        : ((patch.modePack as string | undefined) ?? normalized.modePack),
+    weights: {
+      ...normalized.weights,
+      ...(weightPatch ?? {}),
+    },
   };
-}
-
-/** Exact percentage allocation in basis points, including zero-weight factors. */
-export function normalizeCodingWeights(weights: IntelligentRoutingWeights, mode: string): IntelligentRoutingWeights {
-  const keys = Object.keys(DEFAULT_INTELLIGENT_WEIGHTS) as Array<keyof IntelligentRoutingWeights>;
-  const values = keys.map((key) => Math.max(0, Number.isFinite(weights[key]) ? weights[key] : 0));
-  const total = values.reduce((sum, v) => sum + v, 0);
-  if (!Number.isFinite(total) || total <= 0) {
-    const defaults = { ...DEFAULT_INTELLIGENT_WEIGHTS, ...codingPackDefaults(mode) };
-    return normalizeCodingWeights(defaults, mode);
-  }
-  const exact = values.map((v) => v / total * 10000);
-  const units = exact.map(Math.floor);
-  let remaining = 10000 - units.reduce((sum, v) => sum + v, 0);
-  for (const i of keys.map((_, i) => i).sort((a, b) => (exact[b] - units[b]) - (exact[a] - units[a]))) {
-    if (remaining-- <= 0) break;
-    units[i]++;
-  }
-  return Object.fromEntries(keys.map((key, i) => [key, units[i] / 10000])) as IntelligentRoutingWeights;
-}
-
-/** Set the requested share; redistribute the rest proportionally. */
-export function setCodingWeight(weights: IntelligentRoutingWeights, key: keyof IntelligentRoutingWeights, share: number, mode: string): IntelligentRoutingWeights {
-  const value = Math.min(1, Math.max(0, Number.isFinite(share) ? share : 0));
-  const others = Object.keys(weights).filter((k) => k !== key) as Array<keyof IntelligentRoutingWeights>;
-  const total = others.reduce((sum, k) => sum + Math.max(0, weights[k]), 0);
-  const next = { ...weights, [key]: value };
-  for (const k of others) next[k] = (1 - value) * (total > 0 ? Math.max(0, weights[k]) / total : 1 / others.length);
-  return normalizeCodingWeights(next, mode);
 }

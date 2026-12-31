@@ -61,19 +61,3 @@ test("resolveRequestMemoryOwnerId drops the owner for the header and for classif
   // The marker only identifies the classifier on the Claude wire format.
   assert.equal(resolve({}, "openai", classifierBody), "key-1");
 });
-
-
-test("trusted task intelligence disables memory and skills regardless of caller headers", async () => {
-  const { resolveRequestMemoryOwnerId } =
-    await import("../../open-sse/handlers/chatCore/memoryExtraction.ts");
-  for (const sourceFormat of ["claude", "openai", "openai-responses", "gemini"]) {
-    const input = {
-      apiKeyInfo: { id: "key-1" },
-      headers: { "x-omniroute-no-memory": "false" },
-      sourceFormat,
-      body: { messages: [{ role: "user", content: "Classify task evidence" }] },
-    };
-    assert.equal(resolveRequestMemoryOwnerId(input), "key-1");
-    assert.equal(resolveRequestMemoryOwnerId({ ...input, taskIntelligenceAuxiliary: true }), null);
-  }
-});

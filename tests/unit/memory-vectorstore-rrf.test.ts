@@ -293,26 +293,3 @@ test("searchHybrid: handles control symbols and system reminder tags without FTS
     assert.ok(Array.isArray(hits));
   }, "should not throw FTS5 syntax error on control symbols or XML-like tags");
 });
-
-test("vector and hybrid search bind API-key scope in both branches, including empty FTS", async (t) => {
-  const store = getStoreOrSkip(t);
-  if (!store) return;
-  await setupTable(store);
-  const db = core.getDbInstance();
-  insertMemoryWithFts(db, "scope-vector", "scope-a", "unrelated");
-  insertMemoryWithFts(db, "scope-text", "scope-a", "searchword");
-  insertMemoryWithFts(db, "other-both", "scope-b", "searchword");
-  const vector = makeVec(1, 0, 0, 0);
-  await store.upsertVector("scope-vector", vector);
-  await store.upsertVector("other-both", vector);
-  assert.deepEqual((await store.searchVector(vector, 10, "scope-a")).map((hit) => hit.memoryId), ["scope-vector"]);
-  assert.deepEqual(
-    (await store.searchHybrid(vector, "searchword", 10, "scope-a")).map((hit) => hit.memoryId).sort(),
-    ["scope-text", "scope-vector"]
-  );
-  assert.deepEqual(
-    (await store.searchHybrid(vector, "", 10, "scope-a")).map((hit) => hit.memoryId),
-    ["scope-vector"]
-  );
-  assert.ok((await store.searchHybrid(vector, "searchword", 10)).some((hit) => hit.memoryId === "other-both"));
-});

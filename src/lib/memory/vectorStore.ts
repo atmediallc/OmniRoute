@@ -266,11 +266,11 @@ class VectorStoreImpl implements VectorStore {
          FROM vec_memories v
          JOIN memories m ON m.rowid = v.rowid
          WHERE v.embedding MATCH ${vecValueExpr(q)}
-           AND (? IS NULL OR m.api_key_id = ?)
+           AND ($apiKeyId IS NULL OR m.api_key_id = $apiKeyId)
            AND k = ?
          ORDER BY v.distance ASC`
       )
-      .all(encodeVector(vector), apiKeyId ?? null, apiKeyId ?? null, k) as Array<{
+      .all(encodeVector(vector), { apiKeyId: apiKeyId ?? null }, k) as Array<{
       memory_id: string;
       distance: number;
     }>;
@@ -295,15 +295,11 @@ class VectorStoreImpl implements VectorStore {
     const safeFtsQuery = sanitizeFts5Query(queryText);
     const ftsMatchClause = safeFtsQuery ? "fts.memory_fts MATCH ?" : "0 = 1";
 
-    // Use only positional bindings: Bun's SQLite driver does not accept a
-    // named-parameter object mixed with positional values. Keep both branches
-    // scoped to the same API key, including the FTS-only path.
-    const scope = apiKeyId ?? null;
-    const params: unknown[] = [encodeVector(vector), scope, scope, k];
+    const params: unknown[] = [encodeVector(vector), { apiKeyId: apiKeyId ?? null }, k];
     if (safeFtsQuery) {
       params.push(safeFtsQuery);
     }
-    params.push(scope, scope, k, k);
+    params.push(k, k);
 
     // SQLite does not support FULL OUTER JOIN — use UNION ALL + GROUP BY (RRF recipe).
     // Reference: https://alexgarcia.xyz/blog/2024/sqlite-vec-hybrid-search/
@@ -316,7 +312,7 @@ class VectorStoreImpl implements VectorStore {
            FROM vec_memories v
            JOIN memories m ON m.rowid = v.rowid
            WHERE v.embedding MATCH ${vecValueExpr(q)}
-             AND (? IS NULL OR m.api_key_id = ?)
+             AND ($apiKeyId IS NULL OR m.api_key_id = $apiKeyId)
              AND k = ?
          ),
          fts_results AS (
@@ -326,7 +322,7 @@ class VectorStoreImpl implements VectorStore {
            FROM memory_fts fts
            JOIN memories m ON m.memory_id = fts.rowid
            WHERE ${ftsMatchClause}
-             AND (? IS NULL OR m.api_key_id = ?)
+             AND ($apiKeyId IS NULL OR m.api_key_id = $apiKeyId)
            LIMIT ?
          ),
          fused AS (

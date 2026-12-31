@@ -26,7 +26,6 @@ import { cooldownUntilMs } from "@omniroute/open-sse/services/accountFallback.ts
 import { readStoredVerificationUrl } from "@omniroute/open-sse/services/antigravityVerification.ts";
 import { isAutomatedTestProcess } from "@/shared/utils/testProcess";
 import { EXPIRED_REPROBE_BLOCKLIST } from "./expiredReprobeBlocklist";
-import { INVALID_CREDENTIAL_DIAGNOSES } from "@/lib/credentialHealth/cache";
 
 /**
  * The transient-cooldown status written by `markAccountUnavailable()` for a
@@ -156,9 +155,6 @@ export function isRecoverableCooldownConnection(
   // Not stale noise: Google still blocks the account until it is verified, and a passing
   // connection test (which drops the stored link) is what clears this label.
   if (connection.verificationPending === true) return false;
-  // A cooldown is not proof that a missing, rejected or expired credential recovered.
-  const errorType = normalizeStatus(connection.lastErrorType);
-  if (INVALID_CREDENTIAL_DIAGNOSES.has(errorType) || EXPIRED_REPROBE_BLOCKLIST.has(errorType)) return false;
   if (status === RECOVERABLE_COOLDOWN_STATUS) {
     return hasElapsedCooldown(connection.rateLimitedUntil, nowMs);
   }
@@ -349,12 +345,7 @@ const TRUE_ENV_VALUES = new Set(["1", "true", "yes", "on"]);
 
 declare global {
   var __omnirouteConnRecovery:
-    {
-      initialized: boolean;
-      interval: ReturnType<typeof setInterval> | null;
-      startupTimer?: ReturnType<typeof setTimeout> | null;
-      running?: boolean;
-    } | undefined;
+    { initialized: boolean; interval: ReturnType<typeof setInterval> | null } | undefined;
 }
 
 function getRecoveryState() {
@@ -414,12 +405,10 @@ export function initConnectionRecoveryScheduler(): void {
   };
 
   const runTick = () => {
-    if (!state.initialized || state.running) return;
-    state.running = true;
-    void runConnectionRecoveryTick({ logger: tickLogger }).catch((err: unknown) => {
+    runConnectionRecoveryTick({ logger: tickLogger }).catch((err: unknown) => {
       const msg = err instanceof Error ? err.message : String(err);
       console.warn(`${RECOVERY_LOG_PREFIX} tick error (non-fatal): ${msg}`);
-    }).finally(() => { state.running = false; });
+    });
   };
 
   console.log(
@@ -428,21 +417,16 @@ export function initConnectionRecoveryScheduler(): void {
 
   // Delay the first tick a little so it never piles onto cold-start work.
   const timer = setTimeout(() => {
-    if (!state.initialized || state.startupTimer !== timer) return;
-    state.startupTimer = null;
     runTick();
     state.interval = setInterval(runTick, tickMs);
     (state.interval as { unref?: () => void } | undefined)?.unref?.();
   }, 15_000);
-  state.startupTimer = timer;
   (timer as { unref?: () => void } | undefined)?.unref?.();
 }
 
 /** Stop the scheduler (tests / hot-reload). */
 export function stopConnectionRecoveryScheduler(): void {
   const state = getRecoveryState();
-  if (state.startupTimer) clearTimeout(state.startupTimer);
-  state.startupTimer = null;
   if (state.interval) {
     clearInterval(state.interval);
     state.interval = null;

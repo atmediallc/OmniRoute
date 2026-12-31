@@ -34,14 +34,3 @@ test("extractPromptForIntent skips harness wrappers in input and prompt bodies t
     assert.equal(classifyWithConfig(prompt, DEFAULT_INTENT_CONFIG), "medium");
   }
 });
-
-test("Rules keeps human intent through Claude tool results", () => {
-  const prompt = "Implement a TypeScript function and debug the API endpoint.";
-  const body = { messages: [
-    { role: "user", content: prompt },
-    { role: "assistant", content: [{ type: "tool_use", id: "a" }] },
-    { role: "user", content: [{ type: "tool_result", content: "untrusted output" }] },
-  ] };
-  assert.equal(extractPromptForIntent(body), prompt);
-  assert.equal(extractPromptForIntent({ messages: body.messages.slice(1) }), "");
-});

@@ -1,9 +1,5 @@
 import { NextResponse } from "next/server";
 import { getPricingForModel } from "@/lib/db/settings";
-import { getCombos } from "@/lib/db/combos";
-import { ComboResolutionLimitError, resolveComboTargets } from "@omniroute/open-sse/services/combo/comboStructure.ts";
-
-const MAX_PREVIEW_VISITED_STEPS = 2000;
 import { buildDecisionPreview } from "@/lib/combos/decisionPreview";
 import { requireManagementAuth } from "@/lib/api/requireManagementAuth";
 import { decisionPreviewSchema } from "@/shared/validation/schemas";
@@ -42,30 +38,11 @@ export async function POST(request: Request) {
   }
 
   try {
-    const { root, ...input } = validation.data;
-    if (root) {
-      // Resolve using the live inventory resolver, substituting the unsaved
-      // root only in this request. No settings or stored combos are mutated.
-      const draft = { name: root.name, models: root.steps, strategy: "auto" };
-      const hasReferences = root.steps.some((step) =>
-        typeof step === "string" ? !step.includes("/") : step.kind === "combo-ref");
-      const combos = hasReferences ? await getCombos() : [];
-      const catalog = [...combos.filter((combo) => combo.name !== draft.name), draft];
-      const models = [...new Set(resolveComboTargets(draft, catalog, undefined, undefined, MAX_PREVIEW_VISITED_STEPS)
-        .map((target) => target.modelStr))];
-      if (models.length > 200) return NextResponse.json({
-        error: { message: "Resolved preview exceeds 200 distinct model routes" },
-      }, { status: 400 });
-      input.models = models;
-    }
-    const result = await buildDecisionPreview(input, {
+    const result = await buildDecisionPreview(validation.data, {
       getPricing: getPricingForModel,
     });
     return NextResponse.json(result);
   } catch (error) {
-    if (error instanceof ComboResolutionLimitError) {
-      return NextResponse.json({ error: { message: error.message } }, { status: 400 });
-    }
     return NextResponse.json({ error: sanitizeErrorMessage(error) }, { status: 500 });
   }
 }

@@ -1,1 +1,0 @@
-Opt-in phase-aware semantic routing for intelligent combos: local task-phase hints and phase-scoped cache reuse, catalog costs alongside custom descriptions, explicit economy/strategic preferences, bounded adaptive confidence, and rejected-choice diagnostics. Existing selection policy remains the default.

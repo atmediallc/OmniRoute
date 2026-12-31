@@ -4,7 +4,6 @@ import {
   accountPreferenceAttemptConfig,
   orderAccountPreferences,
   firstAccountPreferenceTier,
-  firstDecisionModelAccountTier,
   readAccountPreferences,
 } from "../../open-sse/services/combo/accountPreferences.ts";
 import { resolveAutoStrategyOrder } from "../../open-sse/services/combo/resolveAutoStrategy.ts";
@@ -230,19 +229,4 @@ test("an excluded native turn binding stops without dispatching to another accou
   } finally {
     clearNativeCodexTurnPinsForTests();
   }
-});
-
-
-test("Jev model-first preferences keep normal new models visible and respect reserve/excluded", () => {
-  const entries = [
-    { model: "sol", connectionId: "a" },
-    { model: "sol", connectionId: "normal-sol" },
-    { model: "deepseek/new", connectionId: "c" },
-    { model: "reserve", connectionId: "d" },
-    { model: "excluded", connectionId: "x" },
-    { model: "unbound", connectionId: null },
-  ];
-  assert.deepEqual(ids(firstDecisionModelAccountTier(entries, prefs)), ["a", "c"]);
-  assert.deepEqual(ids(firstDecisionModelAccountTier(entries.slice(3), prefs)), ["d"]);
-  assert.equal(firstDecisionModelAccountTier(entries, {}), entries);
 });

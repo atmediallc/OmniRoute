@@ -215,10 +215,3 @@ test("isCallLogCategory: type guard", () => {
   assert.ok(!isCallLogCategory(42));
   assert.ok(!isCallLogCategory(null));
 });
-
-
-test("task intelligence is hidden only when the internal filter is applied", () => {
-  assert.equal(isInternalCallLogRow({ requestType: "task-intelligence", path: "/v1/messages" }), true);
-  assert.equal(isInternalCallLogRow({ path: "/v1/messages", sourceFormat: "claude" }), false);
-  assert.ok(buildHideInternalSqlCondition().includes("'task-intelligence'"));
-});

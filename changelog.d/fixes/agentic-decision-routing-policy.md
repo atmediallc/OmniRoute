@@ -1,1 +1,0 @@
-- **feat(combo):** Add optional decision-order precedence, semantic fallback ranking, task-cache TTL and non-content routing hints in the combo editor, plus an Agentic Coding scoring profile. Share confidence validation with the preview; distinguish truncated human instructions by a local full-state digest.

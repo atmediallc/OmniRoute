@@ -70,7 +70,6 @@ describe("POST /api/combos/decision-preview", () => {
     assert.equal(res.status, 200);
     const body = await res.json();
     assert.deepEqual(body.menu, ["gpt-4o-mini", "gpt-4o"]);
-    assert.deepEqual(body.configuredModels, ["gpt-4o-mini", "gpt-4o"]);
     assert.equal(body.test, undefined, "no prompt means no decision call");
   });
 
@@ -118,41 +117,4 @@ describe("POST /api/combos/decision-preview", () => {
       globalThis.fetch = originalFetch;
     }
   });
-});
-
-
-test("authenticated native preview resolves the unsaved root and nested membership", async () => {
-  openAuth();
-  const { createCombo } = await import("../../../src/lib/db/combos.ts");
-  await createCombo({ name: "jev-preview-child", strategy: "priority", models: ["openai/gpt-4o-mini"] });
-  const root = {
-    name: "jev-preview-unsaved",
-    steps: [{ kind: "combo-ref", comboName: "jev-preview-child" }, { kind: "model", model: "openai/gpt-4o" }],
-  };
-  const res = await routeModule.POST(post({ models: [], root }));
-  assert.equal(res.status, 200);
-  const result = await res.json();
-  assert.deepEqual(result.configuredModels, ["gpt-4o-mini", "gpt-4o"]);
-  const edited = await routeModule.POST(post({ models: [], root: { ...root, steps: root.steps.slice(1) } }));
-  assert.equal(edited.status, 200);
-  assert.deepEqual((await edited.json()).configuredModels, ["gpt-4o"]);
-});
-
-
-test("native preview bounds repeated nested expansion before deduplication", async () => {
-  openAuth();
-  const { createCombo } = await import("../../../src/lib/db/combos.ts");
-  await createCombo({
-    name: "jev-preview-budget-child", strategy: "priority",
-    models: Array.from({ length: 100 }, () => "openai/gpt-4o-mini"),
-  });
-  const result = await routeModule.POST(post({
-    models: [],
-    root: {
-      name: "jev-preview-budget-root",
-      steps: Array.from({ length: 21 }, () => ({ kind: "combo-ref", comboName: "jev-preview-budget-child" })),
-    },
-  }));
-  assert.equal(result.status, 400);
-  assert.match((await result.json()).error.message, /expansion exceeds its work limit/);
 });

@@ -1,1 +1,0 @@
-- **feat(combo):** Expose an optional decision candidate limit in Smart Routing, distinguish provider count from model menu size in Review, and apply the same unique-model cap in live decisions and preview without changing ordinary failover.

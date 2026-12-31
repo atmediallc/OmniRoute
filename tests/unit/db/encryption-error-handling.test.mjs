@@ -41,18 +41,3 @@ test("decrypt() with non-encrypted string should return as-is", () => {
   const result = decrypt(plaintext);
   assert.strictEqual(result, plaintext, "Should return plaintext unchanged");
 });
-
-
-test("raw decryption failures are deduplicated, redacted and honor quiet mode", (t) => {
-  const errors = t.mock.method(console, "error", () => {});
-  const corrupt = "enc:v1:1234567890abcdef1234567890abcdef:ab:00000000000000000000000000000000";
-  assert.equal(decrypt(corrupt, { quiet: true }), null);
-  assert.equal(decrypt("enc:v1:malformed-private", { quiet: true }), null);
-  assert.equal(errors.mock.callCount(), 0);
-  for (let i = 0; i < 5; i++) assert.equal(decrypt(corrupt), null);
-  assert.equal(errors.mock.callCount(), 1);
-  const message = String(errors.mock.calls[0].arguments[0]);
-  assert.match(message, /Auth tag validation likely failed/);
-  assert.match(message, /STORAGE_ENCRYPTION_KEY/);
-  assert.doesNotMatch(message, /1234567890abcdef|enc:v1:/);
-});

@@ -251,9 +251,6 @@ async function runStreamingResponseInner(deps: StreamingDeps) {
     toolDisclosure,
     upstreamStream,
     reportSignatureFailure,
-    updateFromHeaders: recordRateLimitHeaders = updateFromHeaders,
-    updateFromResponseBody: recordRateLimitBody = updateFromResponseBody,
-    taskIntelligenceAuxiliary = false,
   } = deps;
   // chatCore passes the once-only release it also uses in its catch; a caller without it releases directly.
   const releasePendingRow: () => void =
@@ -395,8 +392,8 @@ async function runStreamingResponseInner(deps: StreamingDeps) {
         updatePendingStage: (stage, data) => {
           updatePendingScope(pendingScope, { stage, ...(data || {}) });
         },
-        recordRateLimitHeaders: recordRateLimitHeaders,
-        recordRateLimitBody: recordRateLimitBody,
+        recordRateLimitHeaders: updateFromHeaders,
+        recordRateLimitBody: updateFromResponseBody,
         writeTerminalStatus,
         persistConnectionPatch: updateProviderConnection,
         setConnectionRateLimitedUntil: async (id, untilMs) => {
@@ -494,11 +491,10 @@ async function runStreamingResponseInner(deps: StreamingDeps) {
     // A translated Kimi busy error is not a physical quota response. Feeding its synthetic
     // 429 into the rate limiter can disconnect a limiter with pending requests.
     const observeRateLimits =
-      !taskIntelligenceAuxiliary &&
       !isKimiCapacityObservation(providerResponse.headers) &&
       isCodexResponseCurrent(providerResponse, providerResponse.ok);
     if (observeRateLimits)
-      recordRateLimitHeaders(
+      updateFromHeaders(
         provider,
         responseConnectionId,
         providerResponse.headers,

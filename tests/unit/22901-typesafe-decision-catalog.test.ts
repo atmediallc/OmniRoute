@@ -36,7 +36,7 @@ test("#22901: active typesafe connection advertises Jev decision models", async 
   assert.equal(response.status, 200);
   const body = (await response.json()) as { data: Array<Record<string, unknown>> };
 
-  for (const modelId of ["jev-1.16.0", "jev-1.14.0", "jev-1.13.0", "jev-latest"]) {
+  for (const modelId of ["jev-1.14.0", "jev-1.13.0", "jev-latest"]) {
     const entry = body.data.find((m) => m.id === `typesafe/${modelId}`);
     assert.ok(entry, `expected typesafe/${modelId} in catalog`);
     assert.equal(entry!.type, "decisions");
@@ -47,7 +47,7 @@ test("#22901: active typesafe connection advertises Jev decision models", async 
 
   const decisionRows = decisionCatalog.buildDecisionCatalogRows(body.data);
   assert.ok(
-    decisionRows.some((row) => row.id === "typesafe/jev-1.16.0" && row.api_format === "systemone")
+    decisionRows.some((row) => row.id === "typesafe/jev-1.14.0" && row.api_format === "systemone")
   );
 });
 

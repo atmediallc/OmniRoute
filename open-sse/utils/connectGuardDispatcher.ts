@@ -1,5 +1,5 @@
 import dns from "node:dns";
-import { getUndiciRuntime } from "@/shared/network/undiciRuntime";
+import { createRequire } from "node:module";
 import { Agent, type Dispatcher } from "undici";
 import * as undici from "undici";
 import {
@@ -163,7 +163,7 @@ let bunTransport: BunGuardedTransport | null = null;
  */
 function getBunGuardedTransport(): BunGuardedTransport {
   if (!bunTransport) {
-    const real = getUndiciRuntime();
+    const real = createRequire(import.meta.url)("undici/index.js") as typeof undici;
     bunTransport = { fetch: real.fetch, Agent: real.Agent, agents: new Map() };
   }
   return bunTransport;

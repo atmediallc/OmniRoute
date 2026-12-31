@@ -1,5 +1,4 @@
 import { normalizeComboModels, type ComboStep } from "./steps";
-import type { DecisionMetrics } from "../../../open-sse/services/decision/metrics.ts";
 import { resolveProviderAlias } from "../../../open-sse/services/providerAlias.ts";
 
 type JsonRecord = Record<string, unknown>;
@@ -22,8 +21,6 @@ export interface ComboControlCenterCombo {
 }
 
 export interface ComboControlCenterMetrics {
-  decision?: DecisionMetrics;
-  byModel?: Record<string, { requests: number; successes: number; failures: number }>;
   totalRequests?: number;
   totalSuccesses?: number;
   totalFailures?: number;
