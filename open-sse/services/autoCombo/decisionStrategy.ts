@@ -51,6 +51,7 @@ import { buildNativeSemanticRanking, nativeChoiceDiagnostics } from "../decision
 import { selectNativeChoiceAccount } from "../decision/nativeAccountSelection.ts";
 import { decisionDepth } from "../decision/scope.ts";
 import { enrichTaskIntelligence, type TaskIntelligenceResult } from "../decision/taskIntelligence.ts";
+import { TaskIntelligenceGuard } from "../decision/taskIntelligenceGuard.ts";
 import { getDecisionOnlyModels, ordinaryDecisionCandidates } from "../decision/modelPolicy.ts";
 import { decisionFailure, type Decider, type DecisionChoiceSuccess } from "../decision/types.ts";
 import type { ProviderCandidate } from "./scoring.ts";
@@ -111,6 +112,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
   private readonly taskDecisions = lruMap<CachedTaskDecision>(MAX_TASK_DECISIONS);
   private readonly taskKeySecret = randomBytes(32);
   private readonly flights = new DecisionSingleFlight();
+  private readonly analysisGuard = new TaskIntelligenceGuard();
   private readonly taskGenerations = lruMap<symbol>(MAX_TASK_DECISIONS);
   private readonly resultChoices = new WeakMap<DecisionChoiceSuccess, ChosenModel>();
 
@@ -165,7 +167,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
         if (decision.config?.valid && decision.config.taskIntelligenceInvalid) {
           intelligence = { status: "invalid_config", latencyMs: 0 };
         } else if (config.taskIntelligence) {
-          intelligence = await enrichTaskIntelligence(config.taskIntelligence, decision, turn, phase);
+          intelligence = await enrichTaskIntelligence(config.taskIntelligence, decision, turn, phase, this.analysisGuard);
         }
         if (intelligence) {
           recordDecisionMetric(metricName, {
@@ -371,7 +373,9 @@ export class DecisionStrategyImpl implements RouterStrategy {
     const mathDiagnostics = nativeDiagnostics
       ? `; choiceMargin=${formatScore(nativeDiagnostics.margin)}; choiceEntropy=${formatScore(nativeDiagnostics.entropy)}`
       : "";
-    const intelligenceDiagnostics = intelligence ? `; taskIntelligence=${intelligence.status}; taskIntelligencePhase=${intelligence.resolvedPhase ?? "unknown"}; taskIntelligenceMs=${intelligence.latencyMs}` : "";
+    const intelligenceDiagnostics = intelligence ? `; taskIntelligence=${intelligence.status}; taskIntelligencePhase=${intelligence.resolvedPhase ?? "unknown"}; taskIntelligenceMs=${intelligence.latencyMs}${intelligence.abstentionReason ? `; taskIntelligenceAbstention=${intelligence.abstentionReason}` : ""}${intelligence.deferredReason ? `; taskIntelligenceDeferred=${intelligence.deferredReason}` : ""}${intelligence.timeoutStage ? `; taskIntelligenceTimeoutStage=${intelligence.timeoutStage}` : ""}` : "";
+    const menuOmissions = [...new Set(candidates.map((candidate) => candidate.model))].filter((model) => !Object.hasOwn(options, model));
+    const menuDiagnostics = menuOmissions.length ? `; menuLimitExcluded=${JSON.stringify(menuOmissions.slice(0, 20))}; menuLimitExcludedCount=${menuOmissions.length}` : "";
     const activityDiagnostics = phase?.activity
       ? "; " + formatTaskActivityDiagnostics(phase.activity)
       : "";
@@ -397,7 +401,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
       candidatesConsidered: candidates.length,
       reason: `decision(${kind}): selected ${chosen.choice} from ${menuSize}; confidence ${formatScore(
         chosen.confidence
-      )}${model}${reused ? "; task decision reused" : joined ? "; task decision coalesced" : ""}${recovering ? `; task recovery affinity ${picked.provider}/${picked.model}` : ""}${phase ? `; phase=${phase.phase}${phase.lastKnownPhase ? `; previousActivity=${phase.lastKnownPhase}` : ""}${activityDiagnostics}; probabilities=${JSON.stringify(chosen.probabilities ?? {})}` : ""}${contextDiagnostics}${mathDiagnostics}${intelligenceDiagnostics} (${picked.reason})`,
+      )}${model}${reused ? "; task decision reused" : joined ? "; task decision coalesced" : ""}${recovering ? `; task recovery affinity ${picked.provider}/${picked.model}` : ""}${phase ? `; phase=${phase.phase}${phase.lastKnownPhase ? `; previousActivity=${phase.lastKnownPhase}` : ""}${activityDiagnostics}; probabilities=${JSON.stringify(chosen.probabilities ?? {})}` : ""}${contextDiagnostics}${mathDiagnostics}${intelligenceDiagnostics}${menuDiagnostics} (${picked.reason})`,
     };
   }
 

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createChatPipelineHarness } from "../integration/_chatPipelineHarness.ts";
+import { getSystemPromptConfig, setSystemPromptConfig } from "../../open-sse/services/systemPrompt.ts";
 
 const harness = await createChatPipelineHarness("task-intelligence-isolation");
 const {
@@ -16,6 +17,7 @@ const {
 const originalFetch = globalThis.fetch;
 const originalFlag = process.env.COMBO_DECISION_ROUTER_ENABLED;
 const originalKey = process.env.OMNIROUTE_DECISION_API_KEY;
+const originalSystemPrompt = getSystemPromptConfig();
 
 test.beforeEach(async () => {
   await harness.resetStorage();
@@ -26,6 +28,7 @@ test.beforeEach(async () => {
 
 test.afterEach(() => {
   globalThis.fetch = originalFetch;
+  setSystemPromptConfig(originalSystemPrompt);
   if (originalFlag === undefined) delete process.env.COMBO_DECISION_ROUTER_ENABLED;
   else process.env.COMBO_DECISION_ROUTER_ENABLED = originalFlag;
   if (originalKey === undefined) delete process.env.OMNIROUTE_DECISION_API_KEY;
@@ -148,6 +151,10 @@ test("an active classifier account with unreadable quota telemetry is not silent
   let classifierCalls = 0;
   let primaryCalls = 0;
   let jevInstructions = "";
+  let classifierPayload = "";
+  let primaryPayload = "";
+  const sentinel = "GLOBAL_EXECUTION_PROMPT_SENTINEL";
+  setSystemPromptConfig({ enabled: true, prefixPrompt: sentinel, suffixPrompt: "" });
   globalThis.fetch = async (url, init) => {
     const target = String(url);
     if (target.includes("api.typesafe.ai")) {
@@ -167,6 +174,7 @@ test("an active classifier account with unreadable quota telemetry is not silent
     }
     if (target.includes("api.anthropic.com")) {
       classifierCalls += 1;
+      classifierPayload = String(init?.body ?? "");
       return buildClaudeResponse(
         JSON.stringify({
           phase: "debugging",
@@ -178,6 +186,7 @@ test("an active classifier account with unreadable quota telemetry is not silent
     }
     if (target.includes("api.openai.com")) {
       primaryCalls += 1;
+      primaryPayload = String(init?.body ?? "");
       return buildOpenAIResponse("answer", "gpt-4o");
     }
     throw new Error(`unexpected fetch ${target}`);
@@ -196,6 +205,8 @@ test("an active classifier account with unreadable quota telemetry is not silent
 
   assert.equal(response.status, 200);
   assert.equal(classifierCalls, 1, "explicit classifier runs despite unreadable quota telemetry");
+  assert.doesNotMatch(classifierPayload, /GLOBAL_EXECUTION_PROMPT_SENTINEL/);
+  assert.match(primaryPayload, /GLOBAL_EXECUTION_PROMPT_SENTINEL/);
   assert.match(jevInstructions, /Auxiliary estimated complexity: medium/);
   assert.match(jevInstructions, /Auxiliary hypothesis about next work: testing/);
   assert.equal(primaryCalls, 1, "Jev target still serves the request");

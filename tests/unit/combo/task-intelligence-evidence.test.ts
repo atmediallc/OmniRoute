@@ -89,3 +89,18 @@ test("explicit tool failure permits a next-action hypothesis, not a fabricated p
   assert.match(hint, /hypothesis about next work: testing/);
   assert.doesNotMatch(hint, /inferred work phase|estimated complexity/);
 });
+
+
+test("a completed newer tool batch does not inherit an older failure", () => {
+  const body = { messages: [
+    { role: "user", content: "goal" },
+    { role: "assistant", content: "first attempt" },
+    { role: "tool", is_error: true },
+    { role: "assistant", content: "next attempt" },
+    { role: "tool", is_error: false },
+  ] };
+  const turn = { state: "goal", source: "messages" as const, index: 0, continuation: true };
+  const data = collectTaskEvidence(body, turn);
+  assert.equal(data.reportedErrors, 0);
+  assert.equal(data.reportedSuccesses, 1);
+});

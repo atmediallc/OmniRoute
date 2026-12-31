@@ -1791,7 +1791,7 @@ async function handleChatCoreInner({
   };
   // Strict model proofs cannot invoke auxiliary compression providers or prewarmers.
   // This trusted in-process fence is never accepted from a client header/body.
-  if (!validationExecutorFence && body && Array.isArray(allMessages) && allMessages.length > 0) {
+  if (!validationExecutorFence && !taskIntelligenceAuxiliary && body && Array.isArray(allMessages) && allMessages.length > 0) {
     const countedMessages = contextMessagesForEstimate(allMessages, omitKiroThinking);
     let estimatedTokens = await estimateTokensOffload(countedMessages, () =>
       estimateTokens(countedMessages)
@@ -3421,6 +3421,7 @@ async function handleChatCoreInner({
 
   const { toolDisclosure } = attemptPreparation;
   const executeProviderRequestDeps = {
+    taskIntelligenceAuxiliary,
     isOpenAIResponsesStoreEnabled,
     automaticOpenAIResponses,
     trustedComboLiveTest,
