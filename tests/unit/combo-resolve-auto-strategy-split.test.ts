@@ -662,4 +662,8 @@ test("empty Jev Steps cannot expand to catalog models", async () => {
     config: { routerStrategy: "decision", decision: { decider: "systemone" } },
   });
   assert.deepEqual(result, []);
+  const invalid = await expandAutoComboCandidatePool([], {
+    config: { routerStrategy: "decision", decision: { decider: "systemone", maxCandidates: -1 } },
+  }, ["restricted-account"]);
+  assert.deepEqual(invalid, []);
 });

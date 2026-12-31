@@ -20,19 +20,18 @@ function readRoutingStrategy(source: Record<string, unknown>): string {
   return "rules";
 }
 
-function isJevDecision(strategy: string, decision: ReturnType<typeof resolveDecisionRoutingConfig>): boolean {
-  return strategy === "decision" && decision?.valid === true && decision.config.decider === "systemone";
-}
-
-/** Keep the native combo inventory closed, including an empty resolved pool. */
+/** Membership is independent of decider health/validation. Invalid stored
+ * Jev settings may fall back to Rules, never to unconfigured catalog models. */
 export function isJevStepConfig(source: Record<string, unknown>): boolean {
   return readRoutingStrategy(source) === "decision" &&
-    isJevDecision("decision", resolveDecisionRoutingConfig(source.decision));
+    isRecord(source.decision) &&
+    source.decision.decider === "systemone";
 }
 
 export function usesNativeDecision(auto: ReturnType<typeof parseAutoConfig> | null): boolean {
   return (
     auto?.followSteps === true &&
+    auto.decisionConfig?.valid === true &&
     isRegisteredFeatureFlagEnabled("COMBO_DECISION_ROUTER_ENABLED")
   );
 }
@@ -60,7 +59,7 @@ export function parseAutoConfig(combo: ComboLike, eligibleTargets: ResolvedCombo
   const decisionConfig = resolveDecisionRoutingConfig(autoConfigSource.decision);
 
   // Native Jev uses current resolved Steps, never a second provider snapshot.
-  const followSteps = isJevDecision(routingStrategy, decisionConfig);
+  const followSteps = isJevStepConfig(autoConfigSource);
   const candidatePool = followSteps
     ? [] // No duplicate provider/alias filter.
     : Array.isArray(autoConfigSource.candidatePool)

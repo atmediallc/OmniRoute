@@ -143,3 +143,13 @@ test("Jev follows Steps automatically despite legacy provider snapshots", () => 
   assert.deepEqual(parseAutoConfig({ name: "programar", config: { ...config, routerStrategy: "rules" } } as never, models).candidatePool, ["openai"]);
   assert.deepEqual(config.candidatePool, ["openai"]);
 });
+
+
+test("invalid stored Jev config retains Steps scope but cannot enable the native decider", () => {
+  const config = { routerStrategy: "decision", decision: { decider: "systemone", maxCandidates: -1 },
+    candidatePool: ["openai"] };
+  const auto = parseAutoConfig({ name: "c", config } as never, []);
+  assert.equal(auto.followSteps, true);
+  assert.deepEqual(auto.candidatePool, []);
+  assert.deepEqual(auto.decisionConfig, { valid: false });
+});

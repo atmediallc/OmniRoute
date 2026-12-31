@@ -646,6 +646,7 @@ export async function expandAutoComboCandidatePool(
   combo: { autoConfig?: unknown; config?: unknown } | null | undefined,
   apiKeyAllowedConnectionIds: string[] | null = null
 ): Promise<ResolvedComboTarget[]> {
+  if (eligibleTargets.length === 0 && isJevStepConfig(resolveLocalAutoConfig(combo))) return [];
   const connectionScope = normalizeAutoConnectionScope(apiKeyAllowedConnectionIds);
   if (connectionScope) {
     return expandRestrictedAutoComboCandidatePool(eligibleTargets, combo, connectionScope);
