@@ -438,7 +438,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
     const phase = config.phaseAware
       ? analyzeTaskPhase(body, turn, config.decider === "systemone")
       : undefined;
-    const menu = buildDecisionMenu(candidates, config.maxCandidates);
+    const menu = buildDecisionMenu(candidates, config.maxCandidates, config);
     // A sole ordinary target needs no decision. A protected target still
     // requires explicit authorization; never turn it into an ordinary fallback.
     const requiresAuthorization =

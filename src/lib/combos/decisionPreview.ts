@@ -174,7 +174,7 @@ export async function buildDecisionPreview(
   const native = config?.decider === "systemone";
   const nativeLimits = native && scenario
     ? await collectNativeContextLimits(
-        buildDecisionMenu(allCandidates, input.decision?.maxCandidates),
+        buildDecisionMenu(allCandidates, input.decision?.maxCandidates, config),
         allCandidates,
         {},
         deps.contextLimit ? {
@@ -237,7 +237,7 @@ export async function buildDecisionPreview(
       ),
     ];
   }
-  const menu = buildDecisionMenu(candidates, input.decision?.maxCandidates);
+  const menu = buildDecisionMenu(candidates, input.decision?.maxCandidates, config);
   const generated = describeDecisionMenu(menu, candidates, undefined);
   const prompt = input.prompt?.trim();
   const configuredModels = [...new Set(targets.map((target) => target.model))];

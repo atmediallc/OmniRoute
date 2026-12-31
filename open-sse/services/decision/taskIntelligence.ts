@@ -35,7 +35,8 @@ export async function enrichTaskIntelligence(
   guard?: TaskIntelligenceGuard
 ): Promise<TaskIntelligenceResult> {
   const start = performance.now();
-  let release: ((status: TaskIntelligenceStatus) => void) | undefined;
+  let release: ((status: TaskIntelligenceStatus, reason?: TaskIntelligenceAbstention) => void) | undefined;
+  let finalAbstention: TaskIntelligenceAbstention | undefined;
   let finalStatus: TaskIntelligenceStatus = "unavailable";
   let stage: TaskIntelligenceStage | undefined;
   const result = (status: TaskIntelligenceStatus, hint?: string, resolvedPhase?: IntelligencePhase): TaskIntelligenceResult => {
@@ -180,9 +181,10 @@ export async function enrichTaskIntelligence(
         return localResult(outcome);
       }
       if (outcome === "unavailable") return localResult("unavailable");
-      const abstain = (abstentionReason: TaskIntelligenceAbstention): TaskIntelligenceResult => ({
-        ...localResult("abstained"), abstentionReason,
-      });
+      const abstain = (abstentionReason: TaskIntelligenceAbstention): TaskIntelligenceResult => {
+        finalAbstention = abstentionReason;
+        return { ...localResult("abstained"), abstentionReason };
+      };
       if (!outcome || outcome === "invalid_response") return abstain("invalid_response");
       if (outcome.confidence < (config.minConfidence ?? TASK_INTELLIGENCE_DEFAULTS.minConfidence))
         return abstain("low_confidence");
@@ -199,5 +201,5 @@ export async function enrichTaskIntelligence(
       detach?.();
     }
   } catch { return result("unavailable"); }
-  finally { release?.(finalStatus); }
+  finally { release?.(finalStatus, finalAbstention); }
 }

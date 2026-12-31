@@ -9,6 +9,8 @@ import type { ProviderCandidate } from "../autoCombo/scoring.ts";
 import { stripHarnessWrappers } from "../specificityRules.ts";
 import { MAX_DECISION_MENU_ITEMS } from "./types.ts";
 import { describeNativeCatalogRates } from "./nativePricingEvidence.ts";
+import { selectNativeMenu } from "./candidateMenu.ts";
+import type { DecisionRoutingConfig } from "./schema.ts";
 
 /** Menu cap shared by every decider (and by the `descriptions` schema). */
 export { MAX_DECISION_MENU_ITEMS } from "./types.ts";
@@ -210,13 +212,16 @@ export function extractDecisionUserText(body: unknown): string | null {
 
 /** Unique pool models in pool order, capped at `MAX_DECISION_MENU_ITEMS`. */
 export function buildDecisionMenu(
-  candidates: Pick<ProviderCandidate, "model">[],
-  maxCandidates = MAX_DECISION_MENU_ITEMS
+  candidates: (Pick<ProviderCandidate, "model"> & Partial<Pick<ProviderCandidate, "provider" | "costPer1MTokens" | "pricingSource">>)[],
+  maxCandidates = MAX_DECISION_MENU_ITEMS,
+  config?: Pick<DecisionRoutingConfig, "decider" | "economyModel" | "strategicModel" | "modelRoles">
 ): string[] {
   const limit = Number.isInteger(maxCandidates)
     ? Math.min(MAX_DECISION_MENU_ITEMS, Math.max(2, maxCandidates))
     : MAX_DECISION_MENU_ITEMS;
-  return [...new Set(candidates.map((item) => item.model))].slice(0, limit);
+  return config?.decider === "systemone"
+    ? selectNativeMenu(candidates, limit, config)
+    : [...new Set(candidates.map((item) => item.model))].slice(0, limit);
 }
 
 /**
