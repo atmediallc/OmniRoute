@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   decisionDescriptionRows,
+  followsDecisionSteps,
   patchDecisionDraft,
   readDecisionDraft,
   setDecisionDescription,
@@ -84,5 +85,17 @@ describe("decision model drafts", () => {
         { model: " " },
       ])
     ).toEqual(["a/one", "b/two", "c/three"]);
+  });
+});
+
+
+describe("Jev candidate source", () => {
+  it("defaults new native drafts to Steps and preserves legacy manual scopes", () => {
+    const config = { routerStrategy: "decision", decision: { decider: "systemone" } };
+    expect(followsDecisionSteps(config)).toBe(true);
+    expect(followsDecisionSteps({ ...config, candidatePool: ["openai"] })).toBe(false);
+    expect(followsDecisionSteps({ ...config, candidatePool: ["openai"], candidatePoolMode: "steps" })).toBe(true);
+    expect(followsDecisionSteps({ ...config, candidatePoolMode: "manual" })).toBe(false);
+    expect(followsDecisionSteps({ ...config, routerStrategy: "rules" })).toBe(false);
   });
 });

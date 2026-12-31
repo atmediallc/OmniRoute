@@ -625,8 +625,17 @@ test("native decision receives the configured provider pool before ordinary reco
     deps.combo.config = { ...deps.combo.config, candidatePoolMode: "steps" };
     const followed = await resolveAutoStrategyOrder(deps);
     assert.ok("orderedTargets" in followed);
-    assert.ok(new Set(offeredProviders).size > 1, "Steps mode must not keep the stale provider list");
-    assert.ok(offeredProviders.includes("openai"));
+    assert.deepEqual(new Set(offeredProviders), new Set(["openai", "anthropic"]));
+
+    deps.combo.config = { ...deps.combo.config, accountPreferences: { "account-a": "preferred" } };
+    const withPreferences = await resolveAutoStrategyOrder(deps);
+    assert.ok("orderedTargets" in withPreferences);
+    assert.deepEqual(new Set(offeredProviders), new Set(["openai", "anthropic"]));
+
+    deps.combo.config = { ...deps.combo.config, accountPreferences: { "account-a": "preferred", "account-b": "excluded" } };
+    const excluded = await resolveAutoStrategyOrder(deps);
+    assert.ok("orderedTargets" in excluded);
+    assert.deepEqual(offeredProviders, ["openai"]);
   } finally {
     registerStrategy("decision", previousStrategy);
     if (previousFlags === undefined) delete flags[flagKey];

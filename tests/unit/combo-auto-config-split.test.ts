@@ -136,8 +136,9 @@ test("Steps mode tracks new providers instead of a stale saved pool", () => {
     candidatePool: ["openai"], candidatePoolMode: "steps" };
   const combo = { name: "programar", config } as never;
   const models = [target("openai", "gpt"), target("orcarouter", "deepseek/deepseek-v4.1-flash-1214-free")];
-  assert.deepEqual(parseAutoConfig(combo, models).candidatePool, ["openai", "orcarouter"]);
-  assert.deepEqual(parseAutoConfig(combo, models.slice(1)).candidatePool, ["orcarouter"]);
+  assert.equal(parseAutoConfig(combo, models).candidatePoolMode, "steps");
+  assert.deepEqual(parseAutoConfig(combo, models).candidatePool, []);
+  assert.deepEqual(parseAutoConfig(combo, models.slice(1)).candidatePool, []);
   assert.deepEqual(parseAutoConfig(combo, []).candidatePool, []);
   assert.deepEqual(parseAutoConfig({ name: "programar", config: { ...config, candidatePoolMode: "manual" } } as never, models).candidatePool, ["openai"]);
   assert.deepEqual(config.candidatePool, ["openai"]);

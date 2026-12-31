@@ -59,3 +59,24 @@ export function firstAccountPreferenceTier<T extends { connectionId?: string | n
     (candidate) => accountPreferenceRank(candidate.connectionId, prefs) === rank
   );
 }
+
+
+/** In model-first Jev Steps mode, prefer accounts within each semantic model.
+ * Reserve accounts stay recovery-only while a non-reserve account is usable.
+ * Excluded/unbound accounts are still rejected by the existing tier policy.
+ */
+export function firstDecisionModelAccountTier<T extends { model: string; connectionId?: string | null }>(
+  candidates: T[],
+  prefs: AccountPreferences
+): T[] {
+  if (Object.keys(prefs).length === 0) return candidates;
+  const ordered = orderAccountPreferences(candidates, prefs);
+  const primary = ordered.filter((candidate) => accountPreferenceRank(candidate.connectionId, prefs) < 2);
+  if (primary.length === 0) return firstAccountPreferenceTier(ordered, prefs);
+  const best = new Map<string, number>();
+  for (const candidate of primary) {
+    const rank = accountPreferenceRank(candidate.connectionId, prefs);
+    best.set(candidate.model, Math.min(best.get(candidate.model) ?? rank, rank));
+  }
+  return primary.filter((candidate) => accountPreferenceRank(candidate.connectionId, prefs) === best.get(candidate.model));
+}

@@ -52,10 +52,11 @@ export function parseAutoConfig(combo: ComboLike, eligibleTargets: ResolvedCombo
   // A live Steps pool follows resolved models (including nested references),
   // never a stale provider snapshot. Legacy/manual lists retain their meaning.
   const candidatePoolMode = autoConfigSource.candidatePoolMode === "steps" ? "steps" : "manual";
-  const candidatePool =
-    candidatePoolMode === "steps" || !Array.isArray(autoConfigSource.candidatePool)
-      ? [...new Set(eligibleTargets.map((target) => target.provider))]
-      : autoConfigSource.candidatePool;
+  const candidatePool = candidatePoolMode === "steps"
+    ? [] // The admitted Steps are the pool; no second provider/alias filter.
+    : Array.isArray(autoConfigSource.candidatePool)
+      ? autoConfigSource.candidatePool
+      : [...new Set(eligibleTargets.map((target) => target.provider))];
 
   const configuredWeights =
     autoConfigSource.weights && typeof autoConfigSource.weights === "object"
@@ -85,6 +86,7 @@ export function parseAutoConfig(combo: ComboLike, eligibleTargets: ResolvedCombo
 
   return {
     routingStrategy,
+    candidatePoolMode,
     candidatePool,
     weights,
     explorationRate,

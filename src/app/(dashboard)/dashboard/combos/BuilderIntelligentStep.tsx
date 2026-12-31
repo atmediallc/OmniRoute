@@ -225,7 +225,7 @@ export default function BuilderIntelligentStep({
       ? normalizedConfig.candidatePool.filter((entry) => entry !== providerId)
       : [...normalizedConfig.candidatePool, providerId];
 
-    updateConfig({ candidatePool: nextCandidatePool, ...(nativeJev && { candidatePoolMode: "manual" }) });
+    updateConfig({ candidatePool: nextCandidatePool, ...((nativeJev || config.candidatePoolMode === "steps") && { candidatePoolMode: "manual" }) });
   };
 
   return (
@@ -286,60 +286,60 @@ export default function BuilderIntelligentStep({
             />
             <p className="text-xs text-text-muted">
               {followSteps
-                ? getI18nOrFallback(t, "decisionFollowStepsHint", "New Steps join Jev automatically, subject to quota, compatibility, account preferences and the model limit. No catalog expansion.")
+                ? getI18nOrFallback(t, "decisionFollowStepsHint", "New Steps join Jev automatically, subject to quota, compatibility and the model limit. Preferred accounts rank within each model; reserve and excluded accounts remain restricted. No catalog expansion.")
                 : getI18nOrFallback(t, "decisionManualProvidersHint", "A saved provider list can omit newly added models. Select Follow combo steps to keep the menu synchronized.")}
             </p>
           </div>
         )}
         {!followSteps && <>
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <p className="text-xs font-semibold text-text-main">
-              {getI18nOrFallback(t, "candidateProviderPoolLabel", "Provider pool")}
-            </p>
-            <p className="text-xs text-text-muted mt-1">
-              {getI18nOrFallback(
-                t,
-                "candidatePoolHint",
-                "Select which providers this engine should evaluate. Leave empty to use all active providers."
-              )}
-            </p>
-          </div>
-          <span className="text-xs text-text-muted">
-            {normalizedConfig.candidatePool.length > 0
-              ? `${normalizedConfig.candidatePool.length} selected`
-              : "All active providers"}
-          </span>
-        </div>
-
-        <div className="mt-3 flex flex-wrap gap-2">
-          {providerOptions.length === 0 && (
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <p className="text-xs font-semibold text-text-main">
+                {getI18nOrFallback(t, "candidateProviderPoolLabel", "Provider pool")}
+              </p>
+              <p className="text-xs text-text-muted mt-1">
+                {getI18nOrFallback(
+                  t,
+                  "candidatePoolHint",
+                  "Select which providers this engine should evaluate. Leave empty to use all active providers."
+                )}
+              </p>
+            </div>
             <span className="text-xs text-text-muted">
-              {getI18nOrFallback(t, "candidatePoolEmpty", "No active providers available yet.")}
+              {normalizedConfig.candidatePool.length > 0
+                ? `${normalizedConfig.candidatePool.length} selected`
+                : "All active providers"}
             </span>
-          )}
+          </div>
 
-          {providerOptions.map((provider) => {
-            const isSelected = normalizedConfig.candidatePool.includes(provider.id);
-            return (
-              <Button
-                key={provider.id}
-                size="sm"
-                variant={isSelected ? "secondary" : "outline"}
-                aria-pressed={isSelected}
-                onClick={() => toggleCandidateProvider(provider.id)}
-                className={cn("rounded-full", isSelected && "border-primary")}
-              >
-                {isSelected && <Icon name="check" size={14} />}
-                {provider.label}
-                <span className="text-xs text-text-muted">
-                  {provider.connectionCount} acct
-                  {provider.connectionCount === 1 ? "" : "s"}
-                </span>
-              </Button>
-            );
-          })}
-        </div>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {providerOptions.length === 0 && (
+              <span className="text-xs text-text-muted">
+                {getI18nOrFallback(t, "candidatePoolEmpty", "No active providers available yet.")}
+              </span>
+            )}
+
+            {providerOptions.map((provider) => {
+              const isSelected = normalizedConfig.candidatePool.includes(provider.id);
+              return (
+                <Button
+                  key={provider.id}
+                  size="sm"
+                  variant={isSelected ? "secondary" : "outline"}
+                  aria-pressed={isSelected}
+                  onClick={() => toggleCandidateProvider(provider.id)}
+                  className={cn("rounded-full", isSelected && "border-primary")}
+                >
+                  {isSelected && <Icon name="check" size={14} />}
+                  {provider.label}
+                  <span className="text-xs text-text-muted">
+                    {provider.connectionCount} acct
+                    {provider.connectionCount === 1 ? "" : "s"}
+                  </span>
+                </Button>
+              );
+            })}
+          </div>
         </>}
       </Card.Section>
 

@@ -80,7 +80,7 @@ import type {
   ResolvedComboTarget,
 } from "./types.ts";
 import { normalizeAutoConnectionScope } from "./autoConnectionScope.ts";
-import { firstAccountPreferenceTier, orderAccountPreferences } from "./accountPreferences.ts";
+import { firstAccountPreferenceTier, firstDecisionModelAccountTier, orderAccountPreferences } from "./accountPreferences.ts";
 
 /**
  * Dependency-injected `buildAutoCandidates` — it lives in `combo.ts` (the host of
@@ -717,7 +717,9 @@ export async function resolveAutoStrategyOrder(
   const poolCandidates = nativeDecision
     ? getSoftBudgetCandidates(primaryCandidates, candidatePool)
     : primaryCandidates;
-  const selectionCandidates = firstAccountPreferenceTier(poolCandidates, accountPreferences);
+  const selectionCandidates = nativeDecision && autoConfig.candidatePoolMode === "steps"
+    ? firstDecisionModelAccountTier(poolCandidates, accountPreferences)
+    : firstAccountPreferenceTier(poolCandidates, accountPreferences);
   // Bound classifier work to an ordinary, admitted route; skip all budgeted
   // requests because their cap does not yet account for an auxiliary leg.
   const classifierModel = nativeDecision && decisionConfig?.valid &&
