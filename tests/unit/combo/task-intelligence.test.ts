@@ -235,3 +235,32 @@ test("hybrid skips concurrent and repeatedly failing analysis without blocking J
   assert.equal((await enrichTaskIntelligence(config, healthy, turn, phase, guard)).status, "classified");
   assert.equal(calls, 4);
 });
+
+
+test("keyless hybrid uses the trusted combo guard and malformed envelopes abstain", async () => {
+  let calls = 0;
+  const guard = new TaskIntelligenceGuard(() => 0);
+  const decision: DecisionRoutingContext = {
+    analysisScope: { apiKeyId: null, comboId: "keyless-combo" },
+    classifierTargets: [target],
+    dispatch: async () => { calls++; return new Response("not JSON"); },
+  };
+  const first = await enrichTaskIntelligence(config, decision, turn, phase, guard);
+  assert.equal(first.status, "abstained");
+  assert.equal(first.abstentionReason, "invalid_response");
+  assert.equal((await enrichTaskIntelligence(config, decision, turn, phase, guard)).deferredReason, "backoff");
+  assert.equal(calls, 1);
+});
+
+test("a response delivered after the monotonic deadline cannot contribute evidence", async () => {
+  const decision: DecisionRoutingContext = {
+    classifierTargets: [target],
+    dispatch: async () => {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 550);
+      return response(answer);
+    },
+  };
+  const result = await enrichTaskIntelligence(config, decision, turn, phase);
+  assert.equal(result.status, "timeout");
+  assert.doesNotMatch(result.hint ?? "", /Auxiliary inferred/);
+});

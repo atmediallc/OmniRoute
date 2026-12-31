@@ -28,15 +28,24 @@ test("auxiliary guard has bounded exponential backoff and resets after success",
   assert.equal(typeof guard.acquire("scope"), "function");
 });
 
-test("late completion of an evicted lease cannot poison a replacement", () => {
+test("active leases are never evicted and logical concurrency is bounded", () => {
   const guard = new TaskIntelligenceGuard(() => 0);
   const old = guard.acquire("scope");
   if (typeof old !== "function") throw Error("expected lease");
-  for (let i = 0; i < 256; i++) guard.acquire("other-" + i);
+  for (let i = 0; i < 512; i++) {
+    const release = guard.acquire("completed-" + i);
+    if (typeof release !== "function") throw Error("expected lease");
+    release("classified");
+  }
+  assert.equal(guard.acquire("scope"), "busy");
+  const leases = Array.from({ length: 7 }, (_, i) => guard.acquire("active-" + i));
+  assert.ok(leases.every((lease) => typeof lease === "function"));
+  assert.equal(guard.acquire("overflow"), "capacity");
+  old("classified");
   const replacement = guard.acquire("scope");
   if (typeof replacement !== "function") throw Error("expected replacement");
   old("timeout");
   assert.equal(guard.acquire("scope"), "busy");
   replacement("classified");
-  assert.equal(typeof guard.acquire("scope"), "function");
+  assert.equal(typeof guard.acquire("overflow"), "function");
 });

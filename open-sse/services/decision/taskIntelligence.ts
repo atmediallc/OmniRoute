@@ -32,12 +32,12 @@ export async function enrichTaskIntelligence(
   phase?: TaskPhaseSignal,
   guard?: TaskIntelligenceGuard
 ): Promise<TaskIntelligenceResult> {
-  const start = Date.now();
+  const start = performance.now();
   let release: ((status: TaskIntelligenceStatus) => void) | undefined;
   let finalStatus: TaskIntelligenceStatus = "unavailable";
   const result = (status: TaskIntelligenceStatus, hint?: string, resolvedPhase?: IntelligencePhase): TaskIntelligenceResult => {
     finalStatus = status;
-    return { status, latencyMs: Math.max(0, Date.now() - start), ...(hint && { hint }), ...(resolvedPhase && { resolvedPhase }) };
+    return { status, latencyMs: Math.max(0, Math.round(performance.now() - start)), ...(hint && { hint }), ...(resolvedPhase && { resolvedPhase }) };
   };
   if (!config) return result("disabled");
   if (decision.signal?.aborted) return result("cancelled");
@@ -67,7 +67,8 @@ export async function enrichTaskIntelligence(
         protectedModels.has(parseModel(model).model || model) ||
         isDecisionComboRef(model, decision.allCombos) || decisionDepth() > 0)
       return localResult("unavailable");
-    const scope = decision.analysisScope ?? decision.taskScope;
+    const scope = decision.analysisScope ?? decision.taskScope ??
+      (decision.comboName ? { apiKeyId: null, comboId: decision.comboName } : undefined);
     if (config.mode === "hybrid" && guard && scope) {
       const lease = guard.acquire(JSON.stringify([
         scope.apiKeyId, scope.comboId, model,
@@ -97,10 +98,16 @@ export async function enrichTaskIntelligence(
     const dispatch = decision.dispatch;
     const controller = new AbortController();
     const timeoutMs = config.timeoutMs ?? TASK_INTELLIGENCE_DEFAULTS.timeoutMs;
+    const deadline = performance.now() + timeoutMs;
+    let stopped: "timeout" | "cancelled" | undefined;
+    const termination = (): "timeout" | "cancelled" | undefined =>
+      stopped ?? (decision.signal?.aborted ? "cancelled" : performance.now() >= deadline ? "timeout" : undefined);
     let timer: ReturnType<typeof setTimeout> | undefined;
     let detach: (() => void) | undefined;
     const stop = new Promise<"timeout" | "cancelled">((resolve) => {
       const finish = (reason: "timeout" | "cancelled") => {
+        if (stopped) return;
+        stopped = reason;
         resolve(reason);
         controller.abort();
       };
@@ -111,11 +118,13 @@ export async function enrichTaskIntelligence(
       if (decision.signal?.aborted) abort();
     });
     const operation = async () => {
-      if (controller.signal.aborted) return undefined;
+      const beforeLookup = termination();
+      if (beforeLookup) return beforeLookup;
       const target = decision.classifierTargets?.find((item) =>
         item.modelStr === model && !!item.connectionId) ??
         await decision.classifierResolver?.(controller.signal);
-      if (controller.signal.aborted) return undefined;
+      const afterLookup = termination();
+      if (afterLookup) return afterLookup;
       if (!target || target.modelStr !== model || !target.connectionId ||
           (decision.apiKeyAllowedConnections?.length && !decision.apiKeyAllowedConnections.includes(target.connectionId)) ||
           (target.allowedConnectionIds != null && !target.allowedConnectionIds.includes(target.connectionId)))
@@ -128,28 +137,45 @@ export async function enrichTaskIntelligence(
           ignoreCachedQuotaExhaustion: false, failoverBeforeRetry: true, modelAbortSignal: controller.signal,
         }), { isolateFailures: true })
       );
-      if (!response.ok || controller.signal.aborted) {
+      const afterDispatch = termination();
+      if (!response.ok || afterDispatch) {
         // Do not wait for a remote cancellation acknowledgement.
         void response.body?.cancel().catch(() => {});
-        return "unavailable" as const;
+        return afterDispatch ?? "unavailable";
       }
-      const json = await readBoundedJson(response, 16 * 1024, controller.signal);
-      return parseTaskAssessment(extractPanelText(json), 0);
+      try {
+        const json = await readBoundedJson(response, 16 * 1024, controller.signal);
+        return termination() ?? parseTaskAssessment(extractPanelText(json), 0);
+      } catch (error) {
+        const ended = termination();
+        if (ended) return ended;
+        if (error instanceof Error && (error.message === "invalid_json" || error.message === "oversized"))
+          return "invalid_response" as const;
+        throw error;
+      }
     };
     try {
       const outcome = await Promise.race([operation(), stop]);
-      if (outcome === "timeout" || outcome === "cancelled" || outcome === "unavailable") return localResult(outcome);
-      if (controller.signal.aborted) return localResult("cancelled");
+      const ended = termination();
+      if (ended || outcome === "timeout" || outcome === "cancelled") {
+        controller.abort();
+        return localResult(ended ?? outcome as "timeout" | "cancelled");
+      }
+      if (outcome === "unavailable") return localResult("unavailable");
       const abstain = (abstentionReason: TaskIntelligenceAbstention): TaskIntelligenceResult => ({
         ...localResult("abstained"), abstentionReason,
       });
-      if (!outcome) return abstain("invalid_response");
+      if (!outcome || outcome === "invalid_response") return abstain("invalid_response");
       if (outcome.confidence < (config.minConfidence ?? TASK_INTELLIGENCE_DEFAULTS.minConfidence))
         return abstain("low_confidence");
       const enriched = taskIntelligenceHint(evidence, outcome);
       if (enriched === local) return abstain("no_new_evidence");
       return result("classified", enriched, resolvedIntelligencePhase(evidence, outcome));
-    } catch { return localResult(controller.signal.aborted ? "cancelled" : "unavailable"); }
+    } catch {
+      const ended = termination();
+      if (ended) controller.abort();
+      return localResult(ended ?? "unavailable");
+    }
     finally {
       if (timer !== undefined) clearTimeout(timer);
       detach?.();

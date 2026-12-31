@@ -1,41 +1,45 @@
 import { lruMap } from "../../utils/lruMap.ts";
 import type { TaskIntelligenceStatus } from "./taskIntelligence.ts";
 
-type Entry = { active?: symbol; failures: number; retryAt: number };
-export type AnalysisDeferral = "busy" | "backoff";
+type Entry = { failures: number; retryAt: number };
+export type AnalysisDeferral = "busy" | "backoff" | "capacity";
+
+const MAX_ACTIVE_ANALYSES = 8;
+const MAX_RECOVERY_SCOPES = 256;
 
 /**
- * Optional analysis only: never waits, never caches decisions or prompt data,
- * never mutates provider health. Each authenticated combo/model scope has its
- * own bounded recovery state. The clock is injectable for deterministic tests.
+ * Process-local admission for optional analysis. Active leases cannot be evicted
+ * by the LRU of completed attempts. This bounds logical waits, not the lifetime
+ * of an upstream that ignores abort. No prompts, decisions or credentials are cached.
  */
 export class TaskIntelligenceGuard {
-  private readonly entries = lruMap<Entry>(256);
+  private readonly recovery = lruMap<Entry>(MAX_RECOVERY_SCOPES);
+  private readonly active = new Map<string, symbol>();
 
   constructor(private readonly now: () => number = Date.now) {}
 
   acquire(key: string): AnalysisDeferral | ((status: TaskIntelligenceStatus) => void) {
-    const previous = this.entries.get(key);
-    if (previous?.active) return "busy";
+    if (this.active.has(key)) return "busy";
+    const previous = this.recovery.get(key);
     if (previous && previous.retryAt > this.now()) return "backoff";
+    if (this.active.size >= MAX_ACTIVE_ANALYSES) return "capacity";
 
     const token = Symbol();
-    const entry: Entry = { active: token, failures: previous?.failures ?? 0, retryAt: 0 };
-    this.entries.set(key, entry);
+    this.active.set(key, token);
     return (status) => {
-      // Ignore completion from an evicted or superseded lease.
-      if (this.entries.get(key)?.active !== token) return;
+      if (this.active.get(key) !== token) return;
+      this.active.delete(key);
       if (status === "classified") {
-        this.entries.set(key, { failures: 0, retryAt: 0 });
+        this.recovery.set(key, { failures: 0, retryAt: 0 });
       } else if (status === "timeout" || status === "unavailable" || status === "abstained") {
-        const failures = Math.min(3, entry.failures + 1);
-        this.entries.set(key, {
+        const failures = Math.min(3, (previous?.failures ?? 0) + 1);
+        this.recovery.set(key, {
           failures,
           retryAt: this.now() + 30_000 * 2 ** (failures - 1),
         });
-      } else {
-        // Client cancellation is not an auxiliary/provider failure.
-        this.entries.set(key, { failures: entry.failures, retryAt: 0 });
+      } else if (previous) {
+        // Client cancellation does not create a new failure or erase prior history.
+        this.recovery.set(key, previous);
       }
     };
   }

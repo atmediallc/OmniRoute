@@ -848,9 +848,10 @@ export async function resolveAutoStrategyOrder(
                 comboName: combo.name,
                 classifierTargets,
                 classifierResolver,
-                analysisScope: relayOptions?.apiKeyId
-                  ? { apiKeyId: relayOptions.apiKeyId, comboId: combo.id || combo.name }
-                  : undefined,
+                analysisScope: {
+                  apiKeyId: relayOptions?.apiKeyId ?? null,
+                  comboId: combo.id || combo.name,
+                },
                 taskScope:
                   relayOptions?.apiKeyId && relayOptions.conversationId
                     ? {

@@ -3421,6 +3421,7 @@ async function handleChatCoreInner({
 
   const { toolDisclosure } = attemptPreparation;
   const executeProviderRequestDeps = {
+    taskIntelligenceAuxiliary,
     isOpenAIResponsesStoreEnabled,
     automaticOpenAIResponses,
     trustedComboLiveTest,
