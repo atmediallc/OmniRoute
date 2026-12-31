@@ -129,3 +129,61 @@ test("mean latency is not reported as percentile latency", () => {
   assert.match(result, /best measured p95 latency 500 ms/);
   assert.match(result, /best measured mean latency 100 ms/);
 });
+
+test("availability returns the original pool when no filtering is necessary", () => {
+  const a = { model: "a", circuitBreakerState: "CLOSED", quotaReadingKnown: false } as ProviderCandidate;
+  const b = { ...a, model: "b", quotaRemaining: 2, quotaReadingKnown: true };
+  const pool = [a, b];
+  assert.equal(preferAvailableNativeRoutes(pool), pool);
+});
+
+test("native state retains recent evidence for very long escaped goals without fingerprinting", () => {
+  const body = { messages: [
+    { role: "user", content: '"\\'.repeat(6000) + "end" },
+    { role: "assistant", content: "Investigating the failing tests." },
+    { role: "tool", content: "AssertionError PRIVATE", exit_code: 1 },
+  ] };
+  const turn = extractDecisionUserTurn(body)!;
+  assert.equal(turn.stateTruncated, true);
+  assert.equal(turn.fullStateDigest, undefined);
+  const state = buildNativeAgentState(body, turn);
+  assert.ok(state.length <= 8000);
+  const parsed = JSON.parse(state);
+  assert.equal(parsed.goalTruncated, true);
+  assert.deepEqual(parsed.agentEvidence.latestToolBatch.matchedErrorIndicators, ["test_failure"]);
+  assert.match(parsed.agentEvidence.visibleAgentProgressNewestFirst[0], /Investigating/);
+  assert.doesNotMatch(state, /PRIVATE/);
+});
+
+test("Responses shell outcome arrays preserve actual failure over completed transport", () => {
+  const body = { input: [
+    { type: "message", role: "user", content: "Verify the fix" },
+    { type: "shell_call_output", status: "completed",
+      output: [{ stdout: "PRIVATE", stderr: "AssertionError", outcome: { type: "exit", exit_code: 1 } }] },
+  ] };
+  const state = buildNativeAgentState(body, extractDecisionUserTurn(body)!);
+  const result = JSON.parse(state).agentEvidence.latestToolBatch;
+  assert.equal(result.reportedErrors, 1);
+  assert.equal(result.reportedSuccesses, 0);
+  assert.deepEqual(result.matchedErrorIndicators, ["test_failure"]);
+  assert.doesNotMatch(state, /PRIVATE/);
+});
+
+test("successful zero-failure summaries do not create false test errors", () => {
+  const body = { messages: [
+    { role: "user", content: "Verify the project" },
+    { role: "tool", content: "0 tests failed; tests failed: 0", exit_code: 0 },
+  ] };
+  const result = JSON.parse(buildNativeAgentState(body, extractDecisionUserTurn(body)!)).agentEvidence.latestToolBatch;
+  assert.deepEqual(result.matchedErrorIndicators, []);
+  assert.equal(result.reportedSuccesses, 1);
+});
+
+test("operational payload omits redundant zero counters and unknown latency fields", () => {
+  const route = { model: "m", quotaReadingKnown: false, quotaRemaining: 100,
+    circuitBreakerState: "CLOSED" } as ProviderCandidate;
+  const evidence = withNativeOperationalEvidence({ m: "Model" }, [route]).m;
+  assert.match(evidence, /headroom among non-penalized routes unknown/);
+  assert.match(evidence, /quota readings 0\/1/);
+  assert.doesNotMatch(evidence, /zero-quota routes|penalized routes 0|latency unknown|open circuit routes/);
+});

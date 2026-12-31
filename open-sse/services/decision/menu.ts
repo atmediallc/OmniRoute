@@ -1,7 +1,7 @@
 /**
  * What a decider is shown: the menu of model ids, one description per entry, and the
- * bounded text of the latest human instruction. Nothing else of the request leaves the process:
- * no system prompt, tools, assistant turns, tool output, headers or account data.
+ * bounded text of the latest human instruction. Native Choice may separately add
+ * bounded recent agent evidence; this module never reads raw tool output or system prompts.
  *
  * Menu and descriptions ported from #18555 (decisionModelStrategy.ts).
  */
@@ -39,6 +39,8 @@ export interface DecisionUserTurn {
   state: string;
   /** Only needed when the transmitted state was truncated; never sent to the decider. */
   fullStateDigest?: string;
+  /** The original goal exceeded the transport ceiling, even without a cache fingerprint. */
+  stateTruncated?: true;
   /** Stable, bounded wire message identity where supplied. Never sent to the decider. */
   messageId?: string;
   source: "messages" | "input";
@@ -51,9 +53,10 @@ type StateFingerprint = (text: string) => string;
 function boundedState(
   text: string,
   fingerprint?: StateFingerprint
-): Pick<DecisionUserTurn, "state" | "fullStateDigest"> {
+): Pick<DecisionUserTurn, "state" | "fullStateDigest" | "stateTruncated"> {
   return {
     state: text.slice(0, MAX_DECISION_STATE_CHARS),
+    ...(text.length > MAX_DECISION_STATE_CHARS && { stateTruncated: true as const }),
     ...(fingerprint && text.length > MAX_DECISION_STATE_CHARS && {
       fullStateDigest: fingerprint(text),
     }),

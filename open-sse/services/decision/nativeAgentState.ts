@@ -1,7 +1,6 @@
 /** Request-local evidence sent directly to native Choice. No model call or raw tool transcript. */
 import { MAX_DECISION_STATE_CHARS, type DecisionUserTurn } from "./menu.ts";
 import type { TaskPhaseSignal } from "./taskPhase.ts";
-import { collectTaskEvidence } from "./taskIntelligenceEvidence.ts";
 
 const MAX_RECENT_ITEMS = 24;
 const MAX_PROGRESS_ITEMS = 3;
@@ -51,8 +50,10 @@ const OUTCOME_INDICATORS = [
 function collectOutcomeIndicators(value: unknown, found: Set<string>): void {
   if (typeof value !== "string") return;
   const text = value.length > 4096 ? value.slice(0, 2048) + "\n" + value.slice(-2048) : value;
+  // Common successful summaries must not be mistaken for failures.
+  const withoutZeroFailures = text.replace(/\b(?:0|zero|no)\s+tests?\s+failed\b|\btests?\s+failed\s*[:=]\s*0\b/gi, "");
   for (const [label, pattern] of OUTCOME_INDICATORS) {
-    if (pattern.test(text)) found.add(label);
+    if (!found.has(label) && pattern.test(label === "test_failure" ? withoutZeroFailures : text)) found.add(label);
   }
 }
 
@@ -62,22 +63,25 @@ function inspectToolResult(
 ): "error" | "completed" | undefined {
   const output = item.output ?? item.content;
   collectOutcomeIndicators(output, indicators);
-  const nested = record(output);
-  if (Array.isArray(output)) {
-    for (const part of output.slice(-8).map(record)) {
-      if (part.type === "text" || part.type === "output_text") collectOutcomeIndicators(part.text, indicators);
+  // Responses shell results can be an array of stdout/stderr/outcome objects.
+  // Inspect only bounded protocol fields; never stringify arbitrary tool data.
+  const parts = Array.isArray(output) ? output.slice(-8).map(record) : [record(output)];
+  let failed = false;
+  let completed = false;
+  for (const part of [item, ...parts]) {
+    if (part !== item) {
+      for (const key of ["stdout", "stderr", "text", "output"] as const)
+        collectOutcomeIndicators(part[key], indicators);
     }
-  } else {
-    for (const key of ["stdout", "stderr", "text", "output"] as const)
-      collectOutcomeIndicators(nested[key], indicators);
+    const outcome = record(part.outcome);
+    const exit = part.exit_code ?? part.exitCode ?? outcome.exit_code ?? outcome.exitCode;
+    const hasExit = typeof exit === "number" && Number.isSafeInteger(exit);
+    failed ||= part.is_error === true || part.status === "failed" || part.status === "error" ||
+      outcome.type === "timeout" || (hasExit && exit !== 0);
+    completed ||= part.is_error === false || part.status === "completed" || (hasExit && exit === 0);
   }
-  const exit = item.exit_code ?? item.exitCode ?? nested.exit_code ?? nested.exitCode;
-  const hasExit = typeof exit === "number" && Number.isSafeInteger(exit);
-  const status = item.status ?? nested.status;
-  if (item.is_error === true || nested.is_error === true || status === "failed" || status === "error" ||
-      (hasExit && exit !== 0)) return "error";
-  if (item.is_error === false || nested.is_error === false || status === "completed" ||
-      (hasExit && exit === 0)) return "completed";
+  if (failed) return "error";
+  if (completed) return "completed";
 }
 
 export function buildNativeAgentState(
@@ -87,7 +91,8 @@ export function buildNativeAgentState(
   try {
     const items = record(body)[turn.source];
     if (!Array.isArray(items)) return turn.state;
-    const evidence = collectTaskEvidence(body, turn, phase);
+    // Phase analysis already produced bounded activity labels. Do not scan
+    // the latest tool-result batch again through the retired auxiliary path.
     const progress: string[] = [];
     const indicators = new Set<string>();
     let latestResultBatch = true;
@@ -118,11 +123,17 @@ export function buildNativeAgentState(
     }
     // Preserve routine work and partial/mixed evidence. Unknown alone is
     // neutral, but a mixed batch must not look like an entirely classified one.
-    const recent = evidence.recent.map((batch) => batch.some((kind) => kind !== "unknown")
-      ? batch : []);
-    const shellFamilies = evidence.shellFamilies.filter((family) => family !== "opaque");
-    const observed = evidence.observedPhaseTrusted && evidence.observedPhase !== "unknown"
-      ? evidence.observedPhase : undefined;
+    const recent = (phase?.recentActivities ?? []).slice(0, 4).map((batch) => {
+      const recognized = [...new Set(batch.filter((kind) => kind !== "administrative"))].slice(0, 10);
+      return recognized.some((kind) => kind !== "unknown") ? recognized : [];
+    });
+    const shellFamilies = (phase?.recentShellFamilies ?? []).slice(0, 7)
+      .filter((family) => family !== "opaque");
+    const activity = phase?.activity;
+    const observed = activity?.source === "observed" && activity.confidence !== "low" &&
+      !activity.unknownReason && phase?.phase !== "unknown" &&
+      (activity.latestActivity === phase?.phase || activity.latestActivity === "mixed")
+      ? phase?.phase : undefined;
     if (!progress.length && !recent.some((batch) => batch.length) && !shellFamilies.length &&
         !observed && !reportedErrors && !reportedSuccesses && !indicators.size) return turn.state;
     const direct = {
@@ -136,27 +147,42 @@ export function buildNativeAgentState(
         reportedSuccesses,
         matchedErrorIndicators: [...indicators],
       },
-      historyTruncated: evidence.historyTruncated || items.length - turn.index - 1 > MAX_RECENT_ITEMS,
+      historyTruncated: Boolean(phase?.activity?.historyTruncated) || items.length - turn.index - 1 > MAX_RECENT_ITEMS,
     };
-    let goalBudget = Math.min(turn.state.length, MAX_GOAL_CHARS);
+    const originalClipped = turn.stateTruncated === true || Boolean(turn.fullStateDigest);
+    const maxGoal = Math.min(turn.state.length, MAX_GOAL_CHARS);
+    const encodeGoal = (budget: number) => {
+      if (budget >= turn.state.length) return JSON.stringify(turn.state);
+      const tail = Math.floor(budget / 3);
+      const end = tail > 0 ? turn.state.slice(-tail) : "";
+      return JSON.stringify(turn.state.slice(0, budget - tail) + "\n[omitted]\n" + end);
+    };
+    // Serialize evidence once on the common path. For pathological escaping,
+    // search only the goal's encoded size, not the complete state repeatedly.
     for (;;) {
-      // Preserve the end of the bounded user instruction too: later constraints
-      // often qualify the original request. Never imply an earlier truncated
-      // source was complete.
-      const clipped = goalBudget < turn.state.length;
-      const tail = Math.floor(goalBudget / 3);
-      const goal = clipped
-        ? turn.state.slice(0, goalBudget - tail) + "\n[omitted]\n" + turn.state.slice(-tail)
-        : turn.state;
-      const state = JSON.stringify({
-        humanGoal: goal,
-        goalTruncated: clipped || Boolean(turn.fullStateDigest),
-        agentEvidence: direct,
-      });
-      if (state.length <= MAX_DECISION_STATE_CHARS) return state;
-      if (goalBudget > 1000) { goalBudget = Math.max(1000, goalBudget - 512); continue; }
-      if (progress.length) { progress.pop(); continue; }
-      return turn.state;
+      const suffix = ',"agentEvidence":' + JSON.stringify(direct) + "}";
+      const prefix = '{"humanGoal":';
+      const pack = (goal: string, clipped: boolean) =>
+        prefix + goal + ',"goalTruncated":' + String(originalClipped || clipped) + suffix;
+      const full = pack(encodeGoal(maxGoal), maxGoal < turn.state.length);
+      if (full.length <= MAX_DECISION_STATE_CHARS) return full;
+      const minimum = Math.min(maxGoal, 1000);
+      let low = minimum;
+      let high = maxGoal - 1;
+      let best: string | undefined;
+      while (low <= high) {
+        const mid = Math.floor((low + high) / 2);
+        const candidate = pack(encodeGoal(mid), true);
+        if (candidate.length <= MAX_DECISION_STATE_CHARS) {
+          best = candidate;
+          low = mid + 1;
+        } else {
+          high = mid - 1;
+        }
+      }
+      if (best !== undefined) return best;
+      if (!progress.length) return turn.state;
+      progress.pop(); // Oldest visible progress first.
     }
   } catch {
     return turn.state;
