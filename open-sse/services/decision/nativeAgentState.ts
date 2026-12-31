@@ -28,6 +28,7 @@ function visibleProgress(item: Record<string, unknown>): string | undefined {
   if (!parts.length || parts.some((part) => part.length > 4096)) return;
   const text = parts.join("\n");
   if (/[\x00-\x08\x0b-\x1f]|(?:api[_ -]?key|password|passwd|secret|access[_ -]?token|refresh[_ -]?token|authorization|bearer|credential|private[_ -]?key|connection[_ -]?string|cookie)\s*[:=]|\b(?:sk-(?:proj-)?[a-z0-9_-]{12,}|gh[pousr]_[a-z0-9_]{12,}|github_pat_[a-z0-9_]{12,}|AKIA[A-Z0-9]{16}|eyJ[a-zA-Z0-9_-]{15,}\.[a-zA-Z0-9_-]{8,})\b|-----BEGIN [A-Z ]+PRIVATE KEY-----|https?:\/\/[^/\s]+:[^/\s]+@|(?:<analysis>|<thinking>|<reasoning>)/i.test(text)) return;
+  if (/\b(?:bearer\s+\S+|(?:password|secret|credential|token|api key)\s+is\s+\S+)|(?:[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s/@]+:[^\s/@]+@)|<\/?(?:system|developer|tool_result|tool_output|function_call|analysis|thinking|reasoning)\b/i.test(text)) return;
   const cleaned = text.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)/g, " ")
     .replace(/\x60[^\x60\n]*\x60/g, " ").replace(/\s+/g, " ").trim();
   return cleaned ? cleaned.slice(0, MAX_PROGRESS_CHARS) : undefined;
@@ -55,6 +56,30 @@ function collectOutcomeIndicators(value: unknown, found: Set<string>): void {
   }
 }
 
+/** Parse only explicit result metadata and bounded text error indicators. */
+function inspectToolResult(
+  item: Record<string, unknown>, indicators: Set<string>
+): "error" | "completed" | undefined {
+  const output = item.output ?? item.content;
+  collectOutcomeIndicators(output, indicators);
+  const nested = record(output);
+  if (Array.isArray(output)) {
+    for (const part of output.slice(-8).map(record)) {
+      if (part.type === "text" || part.type === "output_text") collectOutcomeIndicators(part.text, indicators);
+    }
+  } else {
+    for (const key of ["stdout", "stderr", "text", "output"] as const)
+      collectOutcomeIndicators(nested[key], indicators);
+  }
+  const exit = item.exit_code ?? item.exitCode ?? nested.exit_code ?? nested.exitCode;
+  const hasExit = typeof exit === "number" && Number.isSafeInteger(exit);
+  const status = item.status ?? nested.status;
+  if (item.is_error === true || nested.is_error === true || status === "failed" || status === "error" ||
+      (hasExit && exit !== 0)) return "error";
+  if (item.is_error === false || nested.is_error === false || status === "completed" ||
+      (hasExit && exit === 0)) return "completed";
+}
+
 export function buildNativeAgentState(
   body: unknown, turn: DecisionUserTurn, phase?: TaskPhaseSignal
 ): string {
@@ -66,6 +91,13 @@ export function buildNativeAgentState(
     const progress: string[] = [];
     const indicators = new Set<string>();
     let latestResultBatch = true;
+    let reportedErrors = 0;
+    let reportedSuccesses = 0;
+    const inspect = (item: Record<string, unknown>) => {
+      const outcome = inspectToolResult(item, indicators);
+      if (outcome === "error") reportedErrors++;
+      if (outcome === "completed") reportedSuccesses++;
+    };
     for (let i = items.length - 1; i > turn.index && i >= items.length - MAX_RECENT_ITEMS; i--) {
       const item = record(items[i]);
       if (progress.length < MAX_PROGRESS_ITEMS) {
@@ -75,29 +107,24 @@ export function buildNativeAgentState(
       if (!latestResultBatch) continue;
       if (item.role === "tool" || item.role === "function" ||
           (typeof item.type === "string" && item.type.endsWith("_call_output"))) {
-        collectOutcomeIndicators(item.output ?? item.content, indicators);
+        inspect(item);
       } else if (item.role === "user" && Array.isArray(item.content)) {
         const results = item.content.slice(-16).map(record).filter((part) => part.type === "tool_result");
         if (!results.length) { latestResultBatch = false; continue; }
-        for (const result of results) {
-          collectOutcomeIndicators(result.content, indicators);
-          if (Array.isArray(result.content)) {
-            for (const part of result.content.slice(-8).map(record)) {
-              if (part.type === "text") collectOutcomeIndicators(part.text, indicators);
-            }
-          }
-        }
+        for (const result of results) inspect(result);
       } else {
         latestResultBatch = false;
       }
     }
-    const recent = evidence.recent.map((batch) => batch.filter((kind) =>
-      kind !== "unknown" && kind !== "routine" && kind !== "mixed"));
+    // Preserve routine work and partial/mixed evidence. Unknown alone is
+    // neutral, but a mixed batch must not look like an entirely classified one.
+    const recent = evidence.recent.map((batch) => batch.some((kind) => kind !== "unknown")
+      ? batch : []);
     const shellFamilies = evidence.shellFamilies.filter((family) => family !== "opaque");
     const observed = evidence.observedPhaseTrusted && evidence.observedPhase !== "unknown"
       ? evidence.observedPhase : undefined;
     if (!progress.length && !recent.some((batch) => batch.length) && !shellFamilies.length &&
-        !observed && !evidence.reportedErrors && !evidence.reportedSuccesses && !indicators.size) return turn.state;
+        !observed && !reportedErrors && !reportedSuccesses && !indicators.size) return turn.state;
     const direct = {
       continuation: true,
       ...(observed && { observedPhase: observed }),
@@ -105,17 +132,29 @@ export function buildNativeAgentState(
       shellFamilies,
       visibleAgentProgressNewestFirst: progress,
       latestToolBatch: {
-        reportedErrors: evidence.reportedErrors,
-        reportedSuccesses: evidence.reportedSuccesses,
+        reportedErrors,
+        reportedSuccesses,
         matchedErrorIndicators: [...indicators],
       },
       historyTruncated: evidence.historyTruncated || items.length - turn.index - 1 > MAX_RECENT_ITEMS,
     };
-    let goal = turn.state.slice(0, MAX_GOAL_CHARS);
+    let goalBudget = Math.min(turn.state.length, MAX_GOAL_CHARS);
     for (;;) {
-      const state = JSON.stringify({ humanGoal: goal, goalTruncated: goal.length < turn.state.length, agentEvidence: direct });
+      // Preserve the end of the bounded user instruction too: later constraints
+      // often qualify the original request. Never imply an earlier truncated
+      // source was complete.
+      const clipped = goalBudget < turn.state.length;
+      const tail = Math.floor(goalBudget / 3);
+      const goal = clipped
+        ? turn.state.slice(0, goalBudget - tail) + "\n[omitted]\n" + turn.state.slice(-tail)
+        : turn.state;
+      const state = JSON.stringify({
+        humanGoal: goal,
+        goalTruncated: clipped || Boolean(turn.fullStateDigest),
+        agentEvidence: direct,
+      });
       if (state.length <= MAX_DECISION_STATE_CHARS) return state;
-      if (goal.length > 1000) { goal = goal.slice(0, Math.max(1000, goal.length - 512)); continue; }
+      if (goalBudget > 1000) { goalBudget = Math.max(1000, goalBudget - 512); continue; }
       if (progress.length) { progress.pop(); continue; }
       return turn.state;
     }

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { buildNativeAgentState } from "../../../open-sse/services/decision/nativeAgentState.ts";
 import { extractDecisionUserTurn } from "../../../open-sse/services/decision/menu.ts";
 import { analyzeTaskPhase } from "../../../open-sse/services/decision/taskPhase.ts";
-import { withNativeOperationalEvidence } from "../../../open-sse/services/decision/nativeOperationalEvidence.ts";
+import { preferAvailableNativeRoutes, withNativeOperationalEvidence } from "../../../open-sse/services/decision/nativeOperationalEvidence.ts";
 import type { ProviderCandidate } from "../../../open-sse/services/autoCombo/scoring.ts";
 
 test("native Jev receives recent progress, not raw output, reasoning or credentials", () => {
@@ -67,4 +67,47 @@ test("operational evidence distinguishes reported zero from absent telemetry and
   assert.match(evidence.unknown, /headroom among non-penalized routes unknown/);
   assert.match(evidence.good, /headroom among non-penalized routes 65%/);
   assert.doesNotMatch(JSON.stringify(evidence), /PRIVATE_CONNECTION/);
+});
+
+test("native availability keeps unknown readings and a healthy sibling, defers reported zero and cooldown", () => {
+  const route = (model: string, connectionId: string, remaining: number, known: boolean, statusPenalty = false) => ({
+    model, connectionId, provider: "p", circuitBreakerState: "CLOSED",
+    quotaRemaining: remaining, quotaReadingKnown: known, statusPenalty,
+  }) as ProviderCandidate & { statusPenalty: boolean };
+  const zero = route("sol", "a", 0, true);
+  const sibling = route("sol", "b", 22, true);
+  const unreadable = route("deepseek", "c", 0, false);
+  const blocked = route("terra", "d", 80, true, true);
+  assert.deepEqual(preferAvailableNativeRoutes([zero, sibling, unreadable, blocked]), [sibling, unreadable]);
+  assert.deepEqual(preferAvailableNativeRoutes([zero, blocked]), [zero, blocked]);
+  assert.deepEqual(preferAvailableNativeRoutes([zero, sibling]), [sibling]);
+  const fractional = route("near", "e", 0.12, true);
+  assert.match(withNativeOperationalEvidence({ near: "Near" }, [fractional]).near, /0\.12%/);
+});
+
+test("structured shell result preserves failure metadata without sending its contents", () => {
+  const body = { input: [
+    { type: "message", role: "user", content: "Repair the tests" },
+    { type: "message", role: "assistant", content: [{ type: "output_text", text: "Running the test suite." }] },
+    { type: "shell_call_output", output: { exit_code: 7, stderr: "AssertionError PRIVATE_OUTPUT" }, status: "completed" },
+  ] };
+  const turn = extractDecisionUserTurn(body)!;
+  const state = buildNativeAgentState(body, turn, analyzeTaskPhase(body, turn, true));
+  const evidence = JSON.parse(state).agentEvidence;
+  assert.equal(evidence.latestToolBatch.reportedErrors, 1);
+  assert.equal(evidence.latestToolBatch.reportedSuccesses, 0);
+  assert.deepEqual(evidence.latestToolBatch.matchedErrorIndicators, ["test_failure"]);
+  assert.doesNotMatch(state, /PRIVATE_OUTPUT|AssertionError/);
+});
+
+test("a recognized routine phase is not discarded when projecting the agent state", () => {
+  const body = { messages: [
+    { role: "user", content: "Finish the task" },
+    { role: "tool", content: "done" },
+  ] };
+  const turn = extractDecisionUserTurn(body)!;
+  const state = buildNativeAgentState(body, turn, {
+    phase: "routine", boundary: 1, recentActivities: [["routine", "unknown"]],
+  });
+  assert.deepEqual(JSON.parse(state).agentEvidence.recentActivitiesNewestFirst, [["routine", "unknown"]]);
 });

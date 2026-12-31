@@ -21,6 +21,7 @@ import { recordComboIntent } from "../comboMetrics.ts";
 import { recordDecisionMetric } from "../decision/metrics.ts";
 import { analyzeTaskPhase } from "../decision/taskPhase.ts";
 import { restoreNativeRecoveryOrder } from "../decision/nativeRecoveryOrder.ts";
+import { preferAvailableNativeRoutes } from "../decision/nativeOperationalEvidence.ts";
 import { classifyWithConfig } from "../intentClassifier.ts";
 import type { RoutingHint } from "../manifestAdapter";
 import { parseModel } from "../model.ts";
@@ -724,9 +725,10 @@ export async function resolveAutoStrategyOrder(
   const poolCandidates = nativeDecision
     ? getSoftBudgetCandidates(primaryCandidates, candidatePool)
     : primaryCandidates;
+  const availablePool = nativeDecision ? preferAvailableNativeRoutes(poolCandidates) : poolCandidates;
   const selectionCandidates = nativeDecision
-    ? firstDecisionModelAccountTier(poolCandidates, accountPreferences)
-    : firstAccountPreferenceTier(poolCandidates, accountPreferences);
+    ? firstDecisionModelAccountTier(availablePool, accountPreferences)
+    : firstAccountPreferenceTier(availablePool, accountPreferences);
   const heldCandidate = await findHeldCandidate(deps, eligibleTargets, selectionCandidates);
   // G2: Register candidates so chatCore can mark quotaSoftPenalty via setCandidateQuotaSoftPenalty.
   // The token names this execution's bucket: only this request can release it.
@@ -761,6 +763,7 @@ export async function resolveAutoStrategyOrder(
             ["budget_and_preferences", routableCandidates.map((candidate) => candidate.modelStr)],
             ["status_penalty", primaryCandidates.map((candidate) => candidate.modelStr)],
             ["provider_health", poolCandidates.map((candidate) => candidate.modelStr)],
+            ["native_primary_availability", availablePool.map((candidate) => candidate.modelStr)],
             ["account_preference_tier", selectionCandidates.map((candidate) => candidate.modelStr)],
           ] as const;
           let previous = new Set(stages[0][1]);
@@ -1056,13 +1059,22 @@ export async function resolveAutoStrategyOrder(
       accountPreferences,
       !!nativeModelOrder
     );
-    if (penalisedKeys.size > 0) {
+    // Keep excluded primary-availability routes behind other recovery routes.
+    // Do not mutate hard admission, protected-model authorization or the winner.
+    const recoveryTailKeys = new Set(penalisedKeys);
+    if (nativeDecision && availablePool !== poolCandidates) {
+      const availableKeys = new Set(availablePool.map((candidate) => candidate.executionKey));
+      for (const candidate of poolCandidates) {
+        if (!availableKeys.has(candidate.executionKey)) recoveryTailKeys.add(candidate.executionKey);
+      }
+    }
+    if (recoveryTailKeys.size > 0) {
       const head = nativeModelOrder ? orderedTargets.slice(0, 1) : [];
       const rest = nativeModelOrder ? orderedTargets.slice(1) : orderedTargets;
       orderedTargets = [
         ...head,
-        ...rest.filter((target) => !penalisedKeys.has(target.executionKey)),
-        ...rest.filter((target) => penalisedKeys.has(target.executionKey)),
+        ...rest.filter((target) => !recoveryTailKeys.has(target.executionKey)),
+        ...rest.filter((target) => recoveryTailKeys.has(target.executionKey)),
       ];
     }
     if (hasAccountPreferences) {

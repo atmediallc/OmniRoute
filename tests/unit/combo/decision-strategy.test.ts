@@ -1308,3 +1308,19 @@ test("invalid stored Task Intelligence does not suppress a valid native Jev deci
   assert.equal(result.acceptedDecisionModel, "capable");
   assert.doesNotMatch(result.reason, /taskIntelligence=/);
 });
+
+test("native Jev never receives a reported exhausted model when other models are usable", async () => {
+  const candidatePool = [
+    { ...pool[0], quotaReadingKnown: true, quotaRemaining: 0 },
+    { ...pool[1], quotaReadingKnown: true, quotaRemaining: 42 },
+    { ...pool[2], model: "other", quotaReadingKnown: false, quotaRemaining: 0 },
+  ];
+  const spy = spyDecider({
+    ...picked("capable"), probabilities: { capable: 0.8, other: 0.2 },
+  });
+  const strategy = new DecisionStrategyImpl({ fallback: rules, isEnabled: () => true, createDecider: spy.createDecider });
+  const result = await strategy.selectAsync(candidatePool, context({ decider: "systemone" }));
+  assert.equal(spy.requests.length, 1);
+  assert.deepEqual(Object.keys(spy.requests[0].options), ["capable", "other"]);
+  assert.equal(result.acceptedDecisionModel, "capable");
+});

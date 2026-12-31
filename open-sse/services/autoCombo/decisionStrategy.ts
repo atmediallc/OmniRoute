@@ -51,7 +51,7 @@ import { buildNativeSemanticRanking, nativeChoiceDiagnostics } from "../decision
 import { selectNativeChoiceAccount } from "../decision/nativeAccountSelection.ts";
 import { decisionDepth } from "../decision/scope.ts";
 import { buildNativeAgentState } from "../decision/nativeAgentState.ts";
-import { withNativeOperationalEvidence } from "../decision/nativeOperationalEvidence.ts";
+import { preferAvailableNativeRoutes, withNativeOperationalEvidence } from "../decision/nativeOperationalEvidence.ts";
 import { getDecisionOnlyModels, ordinaryDecisionCandidates } from "../decision/modelPolicy.ts";
 import { decisionFailure, type Decider, type DecisionChoiceSuccess } from "../decision/types.ts";
 import type { ProviderCandidate } from "./scoring.ts";
@@ -129,7 +129,9 @@ export class DecisionStrategyImpl implements RouterStrategy {
 
   async selectAsync(pool: ProviderCandidate[], context: RoutingContext): Promise<RoutingDecision> {
     const healthy = pool.filter((item) => item.circuitBreakerState !== "OPEN");
-    const candidates = healthy.length ? healthy : pool;
+    const breakerPool = healthy.length ? healthy : pool;
+    const native = context.decision?.config?.valid && context.decision.config.config.decider === "systemone";
+    const candidates = native ? preferAvailableNativeRoutes(breakerPool) : breakerPool;
     if (!candidates.length) throw new Error(`[${this.name}] No candidates available`);
     const prepared = this.prepare(candidates, context);
     if ("skip" in prepared) {
