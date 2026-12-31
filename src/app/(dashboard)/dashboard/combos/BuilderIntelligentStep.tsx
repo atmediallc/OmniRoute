@@ -286,14 +286,14 @@ export default function BuilderIntelligentStep({
                 : "All active providers"}
             </span>
           </div>
-  
+
           <div className="mt-3 flex flex-wrap gap-2">
             {providerOptions.length === 0 && (
               <span className="text-xs text-text-muted">
                 {getI18nOrFallback(t, "candidatePoolEmpty", "No active providers available yet.")}
               </span>
             )}
-  
+
             {providerOptions.map((provider) => {
               const isSelected = normalizedConfig.candidatePool.includes(provider.id);
               return (

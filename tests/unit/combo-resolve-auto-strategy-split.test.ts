@@ -5,7 +5,7 @@ import {
   evaluateAutoCandidates,
   resolveAutoStrategyOrder,
 } from "@omniroute/open-sse/services/combo/resolveAutoStrategy.ts";
-import { scoreAutoTargets } from "@omniroute/open-sse/services/combo/autoStrategy.ts";
+import { expandAutoComboCandidatePool, scoreAutoTargets } from "@omniroute/open-sse/services/combo/autoStrategy.ts";
 import { DEFAULT_WEIGHTS } from "@omniroute/open-sse/services/autoCombo/scoring.ts";
 import { buildComplexityRoutingHint } from "@omniroute/open-sse/services/autoCombo/complexityRouter.ts";
 import { setTierConfig } from "@omniroute/open-sse/services/tierResolver.ts";
@@ -631,9 +631,35 @@ test("native decision automatically follows current steps rather than stale prov
     const excluded = await resolveAutoStrategyOrder(deps);
     assert.ok("orderedTargets" in excluded);
     assert.deepEqual(offeredProviders, ["openai"]);
+
+    // Simulate a saved edit removing the old provider, without modifying
+    // its legacy candidatePool. The builder receives only current targets.
+    deps.combo.config = { ...deps.combo.config, accountPreferences: {} };
+    deps.orderedTargets = [target("anthropic", "claude-3")];
+    deps.buildAutoCandidates = (async () =>
+      (decisionCandidates() as Array<{ provider: string }>).filter(c => c.provider === "anthropic")) as never;
+    offeredProviders = [];
+    const removed = await resolveAutoStrategyOrder(deps);
+    assert.ok("orderedTargets" in removed);
+    assert.deepEqual(offeredProviders, ["anthropic"]);
+    assert.ok(removed.orderedTargets.every(t => t.provider === "anthropic"));
+
+    deps.orderedTargets = [target("openai", "gpt-4o"), target("anthropic", "claude-3")];
+    deps.buildAutoCandidates = (async () => decisionCandidates()) as never;
+    const added = await resolveAutoStrategyOrder(deps);
+    assert.ok("orderedTargets" in added);
+    assert.deepEqual(new Set(offeredProviders), new Set(["openai", "anthropic"]));
   } finally {
     registerStrategy("decision", previousStrategy);
     if (previousFlags === undefined) delete flags[flagKey];
     else flags[flagKey] = previousFlags;
   }
+});
+
+
+test("empty Jev Steps cannot expand to catalog models", async () => {
+  const result = await expandAutoComboCandidatePool([], {
+    config: { routerStrategy: "decision", decision: { decider: "systemone" } },
+  });
+  assert.deepEqual(result, []);
 });

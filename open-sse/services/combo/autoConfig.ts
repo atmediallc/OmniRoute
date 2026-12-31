@@ -32,9 +32,7 @@ export function isJevStepConfig(source: Record<string, unknown>): boolean {
 
 export function usesNativeDecision(auto: ReturnType<typeof parseAutoConfig> | null): boolean {
   return (
-    auto?.routingStrategy === "decision" &&
-    auto.decisionConfig?.valid === true &&
-    auto.decisionConfig.config.decider === "systemone" &&
+    auto?.followSteps === true &&
     isRegisteredFeatureFlagEnabled("COMBO_DECISION_ROUTER_ENABLED")
   );
 }
@@ -46,8 +44,8 @@ export function usesNativeDecision(auto: ReturnType<typeof parseAutoConfig> | nu
  * candidate provider pool, scoring weights, exploration rate, budget cap, mode
  * pack, reset-window config, SLA policy, Nadir and decision config from the combo's
  * `autoConfig`/`config`.
- * No side effects, no early returns — extracted verbatim from `handleComboChat`
- * so its behavior is byte-identical to the previous inline block.
+ * No side effects. Native Jev derives its scope from the current Steps;
+ * other routers keep the existing provider-pool policy.
  */
 export function parseAutoConfig(combo: ComboLike, eligibleTargets: ResolvedComboTarget[]) {
   const rawAutoConfigSource =
