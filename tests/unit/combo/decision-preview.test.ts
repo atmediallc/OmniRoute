@@ -448,3 +448,21 @@ test("native preview does not exclude a candidate on an approximate context esti
   assert.match(options["gpt-4o"], /may require context compaction/);
   assert.equal(result.test?.choice, "gpt-4o");
 });
+
+
+test("configured model inventory is independent of menu limit and duplicate steps", async () => {
+  const input = ["openai/gpt-4o-mini", "openai/gpt-4o", "openai/gpt-4o-mini", "anthropic/claude-3"];
+  const result = await buildDecisionPreview(
+    { models: input, decision: { decider: "systemone", maxCandidates: 2 } },
+    { getPricing: pricing }
+  );
+  assert.deepEqual(result.configuredModels, ["gpt-4o-mini", "gpt-4o", "claude-3"]);
+  assert.deepEqual(result.menu, ["gpt-4o-mini", "gpt-4o"]);
+  const removed = await buildDecisionPreview({ models: input.slice(-1) }, { getPricing: pricing });
+  assert.deepEqual(removed.configuredModels, ["claude-3"]);
+  const empty = await buildDecisionPreview({ models: [] }, { getPricing: async () => {
+    assert.fail("empty preview must not look up prices");
+  } });
+  assert.deepEqual(empty.configuredModels, []);
+  assert.deepEqual(empty.menu, []);
+});

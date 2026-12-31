@@ -60,23 +60,30 @@ export function firstAccountPreferenceTier<T extends { connectionId?: string | n
   );
 }
 
-
-/** In model-first Jev Steps mode, prefer accounts within each semantic model.
- * Reserve accounts stay recovery-only while a non-reserve account is usable.
- * Excluded/unbound accounts are still rejected by the existing tier policy.
- */
+/** Native Jev prefers accounts within a semantic model. Keep every ordinary
+ * model eligible, with reserve accounts used only when no ordinary account
+ * remains. With preferences, never admit excluded or unbound accounts. */
 export function firstDecisionModelAccountTier<T extends { model: string; connectionId?: string | null }>(
   candidates: T[],
   prefs: AccountPreferences
 ): T[] {
   if (Object.keys(prefs).length === 0) return candidates;
-  const ordered = orderAccountPreferences(candidates, prefs);
-  const primary = ordered.filter((candidate) => accountPreferenceRank(candidate.connectionId, prefs) < 2);
-  if (primary.length === 0) return firstAccountPreferenceTier(ordered, prefs);
   const best = new Map<string, number>();
-  for (const candidate of primary) {
+  const preferred: T[] = [];
+  const normal: T[] = [];
+  const reserve: T[] = [];
+  for (const candidate of candidates) {
+    if (!candidate.connectionId) continue;
     const rank = accountPreferenceRank(candidate.connectionId, prefs);
+    if (rank === 3) continue;
+    const bound = { ...candidate, allowedConnectionIds: [candidate.connectionId] };
+    if (rank === 2) {
+      reserve.push(bound);
+      continue;
+    }
     best.set(candidate.model, Math.min(best.get(candidate.model) ?? rank, rank));
+    (rank === 0 ? preferred : normal).push(bound);
   }
-  return primary.filter((candidate) => accountPreferenceRank(candidate.connectionId, prefs) === best.get(candidate.model));
+  if (best.size === 0) return reserve;
+  return [...preferred, ...normal.filter((candidate) => best.get(candidate.model) === 1)];
 }

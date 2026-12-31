@@ -355,7 +355,8 @@ export async function resolveAutoStrategyOrder(
   let taskRecoveryFeedback: TaskRecoveryFeedback | undefined;
   let decisionExecutionFeedback: ((winner: ResolvedComboTarget) => void) | undefined;
 
-  const nativeDecision = usesNativeDecision(parseAutoConfig(combo, orderedTargets));
+  const initialAutoConfig = parseAutoConfig(combo, orderedTargets);
+  const nativeDecision = usesNativeDecision(initialAutoConfig);
   const mediaRequirements = deriveRequestCompatibilityRequirements(body);
   const requestHasTools = nativeDecision
     ? mediaRequirements.requiresTools
@@ -536,7 +537,10 @@ export async function resolveAutoStrategyOrder(
   recordComboIntent(combo.name, intent);
   const taskType = mapIntentToTaskType(intent);
 
-  const autoConfig = parseAutoConfig(combo, eligibleTargets);
+  // Native Jev has no derived provider snapshot to recompute after filtering.
+  const autoConfig = initialAutoConfig.followSteps
+    ? initialAutoConfig
+    : parseAutoConfig(combo, eligibleTargets);
   const {
     routingStrategy,
     candidatePool,
@@ -717,7 +721,7 @@ export async function resolveAutoStrategyOrder(
   const poolCandidates = nativeDecision
     ? getSoftBudgetCandidates(primaryCandidates, candidatePool)
     : primaryCandidates;
-  const selectionCandidates = nativeDecision && autoConfig.followSteps
+  const selectionCandidates = nativeDecision
     ? firstDecisionModelAccountTier(poolCandidates, accountPreferences)
     : firstAccountPreferenceTier(poolCandidates, accountPreferences);
   // Bound classifier work to an ordinary, admitted route; skip all budgeted
@@ -801,7 +805,7 @@ export async function resolveAutoStrategyOrder(
             ["quota", unfilteredCandidates.map((candidate) => candidate.modelStr)],
             ["budget_and_preferences", routableCandidates.map((candidate) => candidate.modelStr)],
             ["status_penalty", primaryCandidates.map((candidate) => candidate.modelStr)],
-            ["provider_pool_or_health", poolCandidates.map((candidate) => candidate.modelStr)],
+            ["provider_health", poolCandidates.map((candidate) => candidate.modelStr)],
             ["account_preference_tier", selectionCandidates.map((candidate) => candidate.modelStr)],
           ] as const;
           let previous = new Set(stages[0][1]);
@@ -812,14 +816,7 @@ export async function resolveAutoStrategyOrder(
             if (removed.length) losses.push({ stage, count: removed.length, models: removed.slice(0, 20) });
             previous = current;
           }
-          if (losses.length) {
-            const poolKeys = new Set(poolCandidates.map((candidate) => candidate.modelStr));
-            const providerPoolExcluded = [...new Set(primaryCandidates
-              .filter((candidate) => candidatePool.length > 0 &&
-                !candidatePool.includes(candidate.provider) && !poolKeys.has(candidate.modelStr))
-              .map((candidate) => candidate.modelStr))];
-            log.info("COMBO", `Decision admission losses: ${JSON.stringify(losses)}; providerPoolExcluded=${JSON.stringify(providerPoolExcluded.slice(0, 20))}; providerPoolExcludedCount=${providerPoolExcluded.length}`);
-          }
+          if (losses.length) log.info("COMBO", `Decision admission losses: ${JSON.stringify(losses)}`);
         }
       }
       try {

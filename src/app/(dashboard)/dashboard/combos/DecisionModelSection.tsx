@@ -51,11 +51,12 @@ function getI18nOrFallback(t: any, key: string, fallback: string) {
 }
 
 /** POST to `/api/combos/decision-preview`; rejects on any non-2xx status. */
-async function postPreview(body: Record<string, unknown>): Promise<DecisionPreviewResult> {
+async function postPreview(body: Record<string, unknown>, signal?: AbortSignal): Promise<DecisionPreviewResult> {
   const response = await fetch("/api/combos/decision-preview", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+    signal,
   });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return response.json();
@@ -579,7 +580,8 @@ function DecisionDescriptions({
 }) {
   const [pendingKeys, setPendingKeys] = useState<string[]>([]);
   const [newKey, setNewKey] = useState("");
-  const rows = decisionDescriptionRows(preview?.menu ?? [], draft.descriptions, [
+  const modelIds = draft.decider === "systemone" ? preview?.configuredModels ?? preview?.menu ?? [] : preview?.menu ?? [];
+  const rows = decisionDescriptionRows(modelIds, draft.descriptions, [
     ...pendingKeys,
     ...(draft.decisionOnlyModels ?? []),
     ...(draft.economyModel ? [draft.economyModel] : []),
@@ -867,11 +869,13 @@ function DecisionTestPanel({
 /** Generated menu texts (cost rank), fetched after a short debounce and never stored. */
 function useDecisionPreview(stepModels: string[]): DecisionPreviewResult | null {
   const [preview, setPreview] = useState<{ key: string; result: DecisionPreviewResult } | null>(null);
-  const modelsKey = stepModels.join("\n");
+  const modelsKey = JSON.stringify([...new Set(stepModels)]);
   useEffect(() => {
+    if (modelsKey === "[]") return;
+    const controller = new AbortController();
     let cancelled = false;
     const timer = setTimeout(() => {
-      postPreview({ models: modelsKey ? modelsKey.split("\n") : [] })
+      postPreview({ models: JSON.parse(modelsKey) }, controller.signal)
         .then((result) => {
           if (!cancelled) setPreview({ key: modelsKey, result });
         })
@@ -882,8 +886,10 @@ function useDecisionPreview(stepModels: string[]): DecisionPreviewResult | null 
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      controller.abort();
     };
   }, [modelsKey]);
+  if (modelsKey === "[]") return { configuredModels: [], menu: [], generated: {} };
   return preview?.key === modelsKey ? preview.result : null;
 }
 
@@ -950,7 +956,7 @@ export default function DecisionModelSection({
         {preview && (
           <p className="mt-1 text-xs text-text-muted">
             {getI18nOrFallback(t, "decisionCandidateConfigured", "Models in configured preview")}:{" "}
-            {preview.menu.length}
+            {preview.configuredModels?.length ?? preview.menu.length}
             {" · "}
             {getI18nOrFallback(
               t,
