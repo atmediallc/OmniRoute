@@ -171,3 +171,19 @@ test("hybrid analysis can use explicit tool failures without exposing raw output
   assert.equal(result.status, "classified");
   assert.equal(result.resolvedPhase, "unknown");
 });
+
+
+test("abstention telemetry distinguishes invalid and low-confidence answers without leaking content", async () => {
+  for (const [value, reason] of [
+    [{ ...answer, nextAction: "PRIVATE_OUTPUT" }, "invalid_response"],
+    [{ ...answer, confidence: 0.51 }, "low_confidence"],
+  ] as const) {
+    const result = await enrichTaskIntelligence({ ...config, minConfidence: 0.85 }, {
+      classifierTargets: [target],
+      dispatch: async () => response(value),
+    }, turn, phase);
+    assert.equal(result.status, "abstained");
+    assert.equal(result.abstentionReason, reason);
+    assert.doesNotMatch(JSON.stringify(result), /PRIVATE_OUTPUT/);
+  }
+});

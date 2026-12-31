@@ -14,7 +14,9 @@ import { runAsProbe } from "@/shared/utils/probeOrigin";
 import { collectTaskEvidence, hasRecentTaskEvidence, parseTaskAssessment, taskIntelligenceHint, resolvedIntelligencePhase, TASK_PHASES, DIFFICULTIES, type IntelligencePhase } from "./taskIntelligenceEvidence.ts";
 
 export type TaskIntelligenceStatus = "disabled" | "local" | "classified" | "abstained" | "unavailable" | "timeout" | "cancelled" | "insufficient_evidence" | "invalid_config";
+export type TaskIntelligenceAbstention = "invalid_response" | "low_confidence" | "no_new_evidence";
 export interface TaskIntelligenceResult {
+  abstentionReason?: TaskIntelligenceAbstention;
   status: TaskIntelligenceStatus;
   hint?: string;
   latencyMs: number;
@@ -107,15 +109,20 @@ export async function enrichTaskIntelligence(
         return "unavailable" as const;
       }
       const json = await readBoundedJson(response, 16 * 1024, controller.signal);
-      return parseTaskAssessment(extractPanelText(json), config.minConfidence ?? TASK_INTELLIGENCE_DEFAULTS.minConfidence);
+      return parseTaskAssessment(extractPanelText(json), 0);
     };
     try {
       const outcome = await Promise.race([operation(), stop]);
       if (outcome === "timeout" || outcome === "cancelled" || outcome === "unavailable") return localResult(outcome);
       if (controller.signal.aborted) return localResult("cancelled");
-      if (!outcome) return localResult("abstained");
+      const abstain = (abstentionReason: TaskIntelligenceAbstention): TaskIntelligenceResult => ({
+        ...localResult("abstained"), abstentionReason,
+      });
+      if (!outcome) return abstain("invalid_response");
+      if (outcome.confidence < (config.minConfidence ?? TASK_INTELLIGENCE_DEFAULTS.minConfidence))
+        return abstain("low_confidence");
       const enriched = taskIntelligenceHint(evidence, outcome);
-      if (enriched === local) return localResult("abstained");
+      if (enriched === local) return abstain("no_new_evidence");
       return result("classified", enriched, resolvedIntelligencePhase(evidence, outcome));
     } catch { return localResult(controller.signal.aborted ? "cancelled" : "unavailable"); }
     finally {

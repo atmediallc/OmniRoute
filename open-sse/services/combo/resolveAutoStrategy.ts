@@ -793,6 +793,25 @@ export async function resolveAutoStrategyOrder(
       if (routingStrategy === "decision") {
         const models = [...new Set(selectionCandidates.map((candidate) => candidate.model))];
         log.debug?.("COMBO", `Decision candidate models (${models.length}): ${models.join(", ")}`);
+        if (nativeDecision) {
+          const stages = [
+            ["resolved", deps.orderedTargets.map((target) => target.modelStr)],
+            ["compatible", eligibleTargets.map((target) => target.modelStr)],
+            ["accounts", candidates.map((candidate) => candidate.modelStr)],
+            ["quota", unfilteredCandidates.map((candidate) => candidate.modelStr)],
+            ["budget_and_preferences", routableCandidates.map((candidate) => candidate.modelStr)],
+            ["selection", selectionCandidates.map((candidate) => candidate.modelStr)],
+          ] as const;
+          let previous = new Set(stages[0][1]);
+          const losses = [];
+          for (const [stage, ids] of stages.slice(1)) {
+            const current = new Set(ids);
+            const removed = [...previous].filter((id) => !current.has(id));
+            if (removed.length) losses.push({ stage, count: removed.length, models: removed.slice(0, 20) });
+            previous = current;
+          }
+          if (losses.length) log.info("COMBO", `Decision admission losses: ${JSON.stringify(losses)}`);
+        }
       }
       try {
         const decision = await selectWithStrategyAsync(
