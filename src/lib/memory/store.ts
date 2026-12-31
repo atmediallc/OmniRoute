@@ -8,11 +8,7 @@ import {
   syncSemanticMemoryPoint,
   deleteSemanticMemoryPoint,
   type SemanticMemoryPointInput,
-  getQdrantConfig,
-  sameQdrantIndex,
-  type QdrantConfig,
 } from "./qdrant";
-import { withMemoryIndexLock } from "./indexOperations";
 import { MemoryKeyConflictError } from "./errors";
 import { Memory, MemoryType } from "./types";
 import { logger } from "../../../open-sse/utils/logger.ts";
@@ -54,8 +50,23 @@ const _memoryCache = new Map<string, CacheEntry<Memory | null>>();
 
 // Per-memory-id FIFO chain so concurrent Qdrant writes/deletes for the same memory cannot
 // interleave out of order and revert ownership (`apiKeyId`) to a stale snapshot.
+const _qdrantSyncChains = new Map<string, Promise<void>>();
+
 function enqueueQdrantSync(id: string, task: () => Promise<void>): Promise<void> {
-  return withMemoryIndexLock(id, task);
+  const previous = _qdrantSyncChains.get(id) ?? Promise.resolve();
+  const next = previous
+    .catch(() => {
+      // intentional swallow — prior chain error must not block subsequent syncs for this id
+    })
+    .then(task);
+  let tracked: Promise<void>;
+  tracked = next.finally(() => {
+    if (_qdrantSyncChains.get(id) === tracked) {
+      _qdrantSyncChains.delete(id);
+    }
+  });
+  _qdrantSyncChains.set(id, tracked);
+  return tracked;
 }
 
 // Qdrant is optional and SQLite is the source of truth, so a request waits this long at most. The
@@ -201,44 +212,16 @@ function safeMarkNeedsReindex(id: string, needs: boolean): void {
   }
 }
 
-/** Read the authoritative row, not a possibly stale process-local cache. */
-export function readMemoryForIndex(id: string): Memory | null {
-  const row = getDbInstance().prepare("SELECT * FROM memories WHERE id = ?").get(id) as
-    MemoryRow | undefined;
-  return row ? rowToMemory(row) : null;
-}
-
-/** Caller owns the per-memory index lock. */
-export async function syncMemoryToQdrant(memory: Memory, cfg?: QdrantConfig): Promise<boolean> {
-  const config = cfg ?? await getQdrantConfig();
-  if (!config.enabled) return true;
-  if (!config.host) return false;
-  const result = await upsertSemanticMemoryPoint({
-    id: memory.id,
-    apiKeyId: memory.apiKeyId,
-    sessionId: memory.sessionId,
-    key: memory.key,
-    content: memory.content,
-    metadata: memory.metadata,
-    createdAt: memory.createdAt.toISOString(),
-    expiresAt: memory.expiresAt?.toISOString() ?? null,
-  }, config);
-  if (result.ok) return sameQdrantIndex(config, await getQdrantConfig());
-  log.warn("qdrant.upsert.fail", { id: memory.id, error: sanitizeErrorMessage(result.error ?? "unknown") });
-  return false;
-}
-
-function scheduleVectorUpsert(id: string): void {
-  void withMemoryIndexLock(id, async () => {
-    await new Promise<void>((resolve) => setImmediate(resolve));
+function scheduleVectorUpsert(id: string, content: string): void {
+  setImmediate(async () => {
     try {
       // The upsert is fire-and-forget and embeddings are slow (potion loads
       // lazily). Health-check verification (and user deletes) can remove the
       // memory before this callback runs — skip quietly instead of spamming
       // "memory not found" warnings every sweep interval.
       const db = getDbInstance();
-      const latest = db.prepare("SELECT content FROM memories WHERE id = ?").get(id) as { content: string } | undefined;
-      if (!latest) {
+      const exists = db.prepare("SELECT rowid FROM memories WHERE id = ?").get(id);
+      if (!exists) {
         log.debug("memory.vec.upsert.skipped_deleted", { id });
         return;
       }
@@ -249,7 +232,7 @@ function scheduleVectorUpsert(id: string): void {
 
       // #13601: one retry before giving up — a single transient embed failure
       // must not skip vectorization. The warn below keeps the cause visible.
-      const embeddingResult = await embedWithRetry(latest.content, settings);
+      const embeddingResult = await embedWithRetry(content, settings);
       if (!("vector" in embeddingResult)) {
         log.warn("memory.vec.embed.fail", {
           id,
@@ -294,8 +277,7 @@ function scheduleVectorUpsert(id: string): void {
  * Create a new memory entry (UPSERT: updates existing if same apiKeyId + key)
  */
 export async function createMemory(
-  memory: Omit<Memory, "id" | "createdAt" | "updatedAt" | "accessCount" | "lastAccessedAt">,
-  options: { index?: boolean } = {}
+  memory: Omit<Memory, "id" | "createdAt" | "updatedAt" | "accessCount" | "lastAccessedAt">
 ): Promise<Memory> {
   const db = getDbInstance();
   const now = new Date().toISOString();
@@ -406,10 +388,8 @@ export async function createMemory(
     });
   }
 
-  if (options.index === false) return savedMemory;
-
   // Best-effort vector upsert (fire-and-forget)
-  scheduleVectorUpsert(savedMemory.id);
+  scheduleVectorUpsert(savedMemory.id, memory.content);
 
   // Best-effort sync to semantic memory store (Qdrant, serialized per memory id).
   void enqueueQdrantSync(savedMemory.id, async () => {
@@ -418,10 +398,8 @@ export async function createMemory(
     try {
       const r = await upsertSemanticMemoryPoint(latest);
       if (r.ok) log.debug?.("qdrant.upsert.ok", { id: savedMemory.id, latencyMs: r.latencyMs });
-      else if (r.error && r.error !== "not_configured") {
-        safeMarkNeedsReindex(savedMemory.id, true);
-        log.warn?.("qdrant.upsert.fail", { id: savedMemory.id, error: sanitizeErrorMessage(r.error) });
-      }
+      else if (r.error && r.error !== "not_configured")
+        log.warn?.("qdrant.upsert.fail", { id: savedMemory.id, error: r.error });
     } catch (e) {
       log.warn?.("qdrant.upsert.error", { id: savedMemory.id, error: String(e) });
     }
@@ -517,6 +495,7 @@ export async function updateMemory(
   let apiKeyIdChanged = false;
   let keyChanged = false;
   let contentChanged = false;
+  let nextContent = "";
 
   // Run read + conflict check + UPDATE inside an IMMEDIATE write transaction so concurrent
   // writers cannot slip past the (apiKeyId, key) uniqueness check.
@@ -534,6 +513,7 @@ export async function updateMemory(
     apiKeyIdChanged = updates.apiKeyId !== undefined && nextApiKeyId !== currentApiKeyId;
     keyChanged = updates.key !== undefined && nextKey !== currentKey;
     contentChanged = updates.content !== undefined && updates.content !== currentRow.content;
+    nextContent = updates.content ?? currentRow.content;
 
     if ((apiKeyIdChanged || keyChanged) && nextKey.length > 0) {
       const conflict = findConflictingMemory(db, nextApiKeyId, nextKey, id);
@@ -564,7 +544,7 @@ export async function updateMemory(
   // Regenerate sqlite-vec embedding only when embedded text changed (fire-and-forget);
   // api_key_id filtering in sqlite-vec joins directly against `memories`.
   if (contentChanged || keyChanged) {
-    scheduleVectorUpsert(id);
+    scheduleVectorUpsert(id, nextContent);
   }
 
   // Best-effort Qdrant re-sync serialized per memory id, always reading the latest SQLite row
@@ -583,10 +563,8 @@ export async function updateMemory(
       try {
         const r = await syncSemanticMemoryPoint(latest, { reembed: shouldReembed });
         if (r.ok) log.debug?.("qdrant.sync.ok", { id, mode: r.mode, latencyMs: r.latencyMs });
-        else if (r.error && r.error !== "not_configured") {
-          safeMarkNeedsReindex(id, true);
-          log.warn?.("qdrant.sync.fail", { id, error: sanitizeErrorMessage(r.error) });
-        }
+        else if (r.error && r.error !== "not_configured")
+          log.warn?.("qdrant.sync.fail", { id, error: r.error });
       } catch (e) {
         log.warn?.("qdrant.sync.error", { id, error: String(e) });
       }
@@ -603,51 +581,47 @@ export async function updateMemory(
  * D15 (bug #3): MUST call both vec.deleteVector AND deleteSemanticMemoryPoint
  * before the SQLite DELETE to keep all stores in sync.
  */
-export async function deleteMemory(id: string, options: { index?: boolean } = {}): Promise<boolean> {
+export async function deleteMemory(id: string): Promise<boolean> {
   if (!id || typeof id !== "string") return false;
 
-  // Reindex, local vectors and remote ownership writes share this lease.
-  // Keep the lease until remote cleanup settles, even if the caller's
-  // optional Qdrant wait expires, so a later index cannot resurrect this row.
-  let resolveLocal!: (value: boolean) => void;
-  let rejectLocal!: (reason: unknown) => void;
-  const local = new Promise<boolean>((resolve, reject) => {
-    resolveLocal = resolve;
-    rejectLocal = reject;
-  });
-  const cleanup = withMemoryIndexLock(id, async () => {
-    const vec = options.index !== false ? getVectorStore() : null;
-    if (vec) {
-      await vec.deleteVector(id).catch((e: unknown) =>
-        log.warn("memory.vec.delete.fail", {
+  // 1. Delete from sqlite-vec (best-effort — does not fail if vec not loaded)
+  const vec = getVectorStore();
+  if (vec) {
+    await vec.deleteVector(id).catch((e: unknown) =>
+      log.warn("memory.vec.delete.fail", {
+        id,
+        error: sanitizeErrorMessage(e instanceof Error ? e.message : String(e)),
+      })
+    );
+  }
+
+  // 2. Delete from Qdrant (best-effort, serialized after any in-flight syncs for this id)
+  await waitForQdrantSync(
+    enqueueQdrantSync(id, async () => {
+      await deleteSemanticMemoryPoint(id).catch((e: unknown) =>
+        log.warn("memory.qdrant.delete.fail", {
           id,
           error: sanitizeErrorMessage(e instanceof Error ? e.message : String(e)),
         })
       );
-    }
-    const remote = options.index !== false
-      ? deleteSemanticMemoryPoint(id).then((result) => {
-          if (!result.ok && result.error !== "not_configured") {
-            log.warn("memory.qdrant.delete.fail", { id, error: sanitizeErrorMessage(result.error ?? "unknown") });
-          }
-        }).catch((e: unknown) => {
-          log.warn("memory.qdrant.delete.fail", { id, error: sanitizeErrorMessage(e instanceof Error ? e.message : String(e)) });
-        })
-      : Promise.resolve();
-    try {
-      await waitForQdrantSync(remote);
-      const result = getDbInstance().prepare("DELETE FROM memories WHERE id = ?").run(id);
-      if (result.changes > 0) {
-        invalidateMemoryCache(id);
-        log.info("memory.deleted", { id });
-      }
-      resolveLocal(result.changes > 0);
-    } finally {
-      await remote;
-    }
-  });
-  void cleanup.catch(rejectLocal);
-  return local;
+    })
+  );
+
+  // 3. Delete from SQLite
+  const db = getDbInstance();
+  const stmt = db.prepare("DELETE FROM memories WHERE id = ?");
+  const result = stmt.run(id);
+
+  if (result.changes === 0) {
+    return false;
+  }
+
+  // Invalidate cache for this memory
+  invalidateMemoryCache(id);
+
+  log.info("memory.deleted", { id });
+
+  return true;
 }
 
 /**

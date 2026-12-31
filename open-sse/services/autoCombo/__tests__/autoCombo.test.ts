@@ -207,25 +207,12 @@ describe("Self-Healing", () => {
 });
 
 describe("Mode Packs", () => {
-  it("should ship the curated mode packs", () => {
+  it("should have 6 mode packs", () => {
     // #4235 Phase B added reliability-first (for the `:reliable` tier).
     // chaos-mode added for the `auto/chaos` parallel-dispatch variant.
-    // agentic-coding plus the quality-cost policy presets are opt-in extras.
-    expect(getModePackNames()).toHaveLength(10);
-    for (const pack of [
-      "ship-fast",
-      "cost-saver",
-      "agentic-coding",
-      "quality-cost-balanced",
-      "quality-cost-economy",
-      "quality-cost-quality",
-      "quality-first",
-      "offline-friendly",
-      "reliability-first",
-      "chaos-mode",
-    ]) {
-      expect(getModePackNames()).toContain(pack);
-    }
+    expect(getModePackNames()).toHaveLength(6);
+    expect(getModePackNames()).toContain("reliability-first");
+    expect(getModePackNames()).toContain("chaos-mode");
   });
 
   it("reliability-first should prioritize health and stability", () => {

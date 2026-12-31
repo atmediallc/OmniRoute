@@ -302,7 +302,7 @@ export function buildGlobalModelList(
 
 /**
  * Filters `buildGlobalModelList()` output: every word of the query must appear, in any
- * order, in the provider display name, provider id, model name, model id or qualified id.
+ * order, in the provider display name, provider id, model name or model id.
  * Empty/whitespace-only query returns the full list unfiltered.
  */
 export function filterGlobalModelList(
@@ -312,7 +312,7 @@ export function filterGlobalModelList(
   if (!(query || "").trim()) return entries;
   const matches = createModelSearch(query);
   return entries.filter((item) =>
-    matches([item.providerName, item.providerId, item.modelName, item.modelId, item.step.model])
+    matches([item.providerName, item.providerId, item.modelName, item.modelId])
   );
 }
 

@@ -11,7 +11,6 @@ import {
   isFamilyRecoveryWithinBudget,
 } from "./combo/familyRecoveryBudget.ts";
 import { parseModel, splitSyncedEffortSuffix } from "./model.ts";
-import { isFamilyCandidateAllowedByDecision } from "./combo/decisionFamilyScope.ts";
 import {
   getContextFamilyFallback,
   getEligibleModelFamily,
@@ -80,8 +79,7 @@ export async function getRequestModelFamily(
     typeof policy.connectionId === "function" ? policy.connectionId() : policy.connectionId || "";
   const candidates = getEligibleModelFamily(current, provider, connectionId)
     .slice(1)
-    .filter((candidate) => allowCrossVersion || isSameModelVersion(current, candidate, provider))
-    .filter(isFamilyCandidateAllowedByDecision);
+    .filter((candidate) => allowCrossVersion || isSameModelVersion(current, candidate, provider));
   const budget = getComboFamilyBudget();
   const isAllowed = await loadFamilyFallbackAuthorization(policy);
   if (!isAllowed && !budget) return [current, ...candidates];

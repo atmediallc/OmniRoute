@@ -27,8 +27,6 @@ import type { SpeedCandidate } from "./speedRanking.ts";
 import { NadirStrategyImpl, type NadirRoutingConfig } from "./nadirStrategy.ts";
 import { DecisionStrategyImpl } from "./decisionStrategy.ts";
 import type { DecisionRoutingContext } from "../decision/factory.ts";
-import type { TaskPhase } from "../decision/taskPhase.ts";
-import type { NativeContextRequest } from "../decision/nativeContextEvidence.ts";
 import type { RoutingHint } from "../manifestAdapter.ts";
 
 export interface SlaRoutingPolicy {
@@ -43,8 +41,6 @@ export interface RoutingContext {
   requestHasTools?: boolean;
   requestHasVision?: boolean;
   estimatedInputTokens?: number;
-  /** Native-only advisory context projection; execution gates remain authoritative. */
-  nativeContext?: NativeContextRequest;
   lastKnownGoodProvider?: string;
   lkgpEnabled?: boolean;
   sla?: SlaRoutingPolicy;
@@ -69,17 +65,6 @@ export interface RoutingDecision {
   candidatesConsidered: number;
   finalScore: number;
   connectionId?: string;
-  /** A valid semantic decision may own soft ordering, never eligibility gates. */
-  preserveDecisionOrder?: boolean;
-  /** Exact model id authorized by an accepted decision, absent on Rules or recovery. */
-  acceptedDecisionModel?: string;
-  /** Request-local diagnostics only; never used for target eligibility or ordering. */
-  observedTaskPhase?: TaskPhase;
-  /** Request-local feedback; only actual successful combo failover may call this. */
-  recordTaskRecovery?: (
-    winner: { provider: string; model: string },
-    consecutiveFailures: number
-  ) => boolean;
   /**
    * Full ranking, best first, when the strategy computes one (latency). The auto combo
    * orders its fallback tail by it instead of by the weighted score (#20624).

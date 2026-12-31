@@ -12,7 +12,7 @@ import {
 // what keeps that list honest.
 
 // "custom" is the only option that is not a pack: it means "use the sliders".
-const NOT_A_PACK = new Set(["custom", "agentic-coding-custom", "quality-cost-custom"]);
+const NOT_A_PACK = new Set(["custom"]);
 
 test("every shipped mode pack is offered in the dashboard", () => {
   const offered = MODE_PACK_OPTIONS.map((option) => option.id).filter((id) => !NOT_A_PACK.has(id));

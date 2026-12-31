@@ -23,7 +23,7 @@ import {
   type ScoringWeights,
   validateWeights,
 } from "@omniroute/open-sse/services/autoCombo/scoring.ts";
-import { getModePack, isEditableCodingPack, resolveModePackWeights } from "@omniroute/open-sse/services/autoCombo/modePacks.ts";
+import { getModePack } from "@omniroute/open-sse/services/autoCombo/modePacks.ts";
 import { getTaskFitness } from "@omniroute/open-sse/services/autoCombo/taskFitness.ts";
 import type {
   ComboAutopilotCombo,
@@ -151,22 +151,6 @@ function resolveInspectorWeights(combo: ComboRecord | undefined): InspectorWeigh
   const resolvedModePack = modePack ? getModePack(modePack) : undefined;
   if (resolvedModePack) {
     return { weights: resolvedModePack, source: "mode_pack", modePack };
-  }
-  // Named custom coding profiles inherit their documented defaults exactly
-  // like parseAutoConfig does; falling through to a raw partial weights object
-  // would normalize the missing factors to zero and disagree with runtime.
-  if (modePack && isEditableCodingPack(modePack)) {
-    const namedProfile = resolveModePackWeights(
-      modePack,
-      isRecord(config.weights) ? (config.weights as Partial<ScoringWeights>) : undefined
-    );
-    if (namedProfile) {
-      return {
-        weights: normalizeScoringWeights(namedProfile),
-        source: isRecord(config.weights) ? "explicit" : "mode_pack",
-        modePack,
-      };
-    }
   }
 
   const explicitWeights = resolveExplicitWeights(config);

@@ -3,7 +3,6 @@ import { AsyncLocalStorage } from "node:async_hooks";
 export const INTERNAL_REQUEST_TYPE_MODEL_TEST = "model-test";
 export const INTERNAL_REQUEST_TYPE_COMBO_TEST = "combo-test";
 export const INTERNAL_REQUEST_TYPE_CONNECTION_TEST = "connection-test";
-export const INTERNAL_REQUEST_TYPE_TASK_INTELLIGENCE = "task-intelligence";
 
 type CallLogRequestTypeState = {
   storage: AsyncLocalStorage<string>;

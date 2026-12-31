@@ -3,38 +3,13 @@ import {
   normalizeScoringWeights,
   type ScoringWeights,
 } from "../autoCombo/scoring.ts";
-import { resolveModePackWeights } from "../autoCombo/modePacks.ts";
+import { getModePack } from "../autoCombo/modePacks.ts";
 import { resolveNadirRoutingConfig } from "../autoCombo/nadirStrategy.ts";
 import { resolveDecisionRoutingConfig } from "../decision/schema.ts";
 import { isRecord } from "./comboData.ts";
 import { readAccountPreferences } from "./accountPreferences.ts";
 import { resolveAutoResetWindowConfig, resolveSlaRoutingPolicy } from "./quotaScoring.ts";
 import type { ComboLike, ResolvedComboTarget } from "./types.ts";
-import { isRegisteredFeatureFlagEnabled } from "../../utils/registeredFeatureFlag.ts";
-
-function readRoutingStrategy(source: Record<string, unknown>): string {
-  for (const key of ["routerStrategy", "routingStrategy", "strategyName"]) {
-    const value = source[key];
-    if (typeof value === "string") return value;
-  }
-  return "rules";
-}
-
-/** Membership is independent of decider health/validation. Disabled Jev may
- * fall back within Steps; invalid native policy is refused before dispatch. */
-export function isJevStepConfig(source: Record<string, unknown>): boolean {
-  return readRoutingStrategy(source) === "decision" &&
-    isRecord(source.decision) &&
-    source.decision.decider === "systemone";
-}
-
-export function usesNativeDecision(auto: ReturnType<typeof parseAutoConfig> | null): boolean {
-  return (
-    auto?.followSteps === true &&
-    auto.decisionConfig?.valid === true &&
-    isRegisteredFeatureFlagEnabled("COMBO_DECISION_ROUTER_ENABLED")
-  );
-}
 
 /**
  * Resolve the auto-strategy routing configuration for a combo.
@@ -43,8 +18,8 @@ export function usesNativeDecision(auto: ReturnType<typeof parseAutoConfig> | nu
  * candidate provider pool, scoring weights, exploration rate, budget cap, mode
  * pack, reset-window config, SLA policy, Nadir and decision config from the combo's
  * `autoConfig`/`config`.
- * No side effects. Native Jev derives its scope from the current Steps;
- * other routers keep the existing provider-pool policy.
+ * No side effects, no early returns — extracted verbatim from `handleComboChat`
+ * so its behavior is byte-identical to the previous inline block.
  */
 export function parseAutoConfig(combo: ComboLike, eligibleTargets: ResolvedComboTarget[]) {
   const rawAutoConfigSource =
@@ -55,21 +30,23 @@ export function parseAutoConfig(combo: ComboLike, eligibleTargets: ResolvedCombo
   const autoConfigSource: Record<string, unknown> = isRecord(rawAutoConfigSource)
     ? rawAutoConfigSource
     : {};
-  const routingStrategy = readRoutingStrategy(autoConfigSource);
-  const decisionConfig = resolveDecisionRoutingConfig(autoConfigSource.decision);
+  const routingStrategy =
+    typeof autoConfigSource.routerStrategy === "string"
+      ? autoConfigSource.routerStrategy
+      : typeof autoConfigSource.routingStrategy === "string"
+        ? autoConfigSource.routingStrategy
+        : typeof autoConfigSource.strategyName === "string"
+          ? autoConfigSource.strategyName
+          : "rules";
 
-  // Native Jev uses current resolved Steps, never a second provider snapshot.
-  const followSteps = isJevStepConfig(autoConfigSource);
-  const candidatePool = followSteps
-    ? [] // No duplicate provider/alias filter.
-    : Array.isArray(autoConfigSource.candidatePool)
-      ? autoConfigSource.candidatePool
-      : [...new Set(eligibleTargets.map((target) => target.provider))];
+  const candidatePool = Array.isArray(autoConfigSource.candidatePool)
+    ? autoConfigSource.candidatePool
+    : [...new Set(eligibleTargets.map((target) => target.provider))];
 
   const configuredWeights =
     autoConfigSource.weights && typeof autoConfigSource.weights === "object"
       ? (autoConfigSource.weights as ScoringWeights)
-      : undefined;
+      : DEFAULT_WEIGHTS;
   const explorationRate = Number.isFinite(Number(autoConfigSource.explorationRate))
     ? Number(autoConfigSource.explorationRate)
     : 0.05;
@@ -85,15 +62,15 @@ export function parseAutoConfig(combo: ComboLike, eligibleTargets: ResolvedCombo
   const modePack =
     typeof autoConfigSource.modePack === "string" ? autoConfigSource.modePack : undefined;
   const weights = normalizeScoringWeights(
-    resolveModePackWeights(modePack, configuredWeights) ?? DEFAULT_WEIGHTS
+    modePack ? getModePack(modePack) || configuredWeights : configuredWeights
   );
   const resetWindowConfig = resolveAutoResetWindowConfig(autoConfigSource);
   const slaPolicy = resolveSlaRoutingPolicy(autoConfigSource);
   const nadirConfig = resolveNadirRoutingConfig(autoConfigSource.nadir);
+  const decisionConfig = resolveDecisionRoutingConfig(autoConfigSource.decision);
 
   return {
     routingStrategy,
-    followSteps,
     candidatePool,
     weights,
     explorationRate,

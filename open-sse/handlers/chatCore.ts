@@ -694,7 +694,6 @@ async function handleChatCoreInner({
   isVirtualAutoCombo = false,
   // The serving combo's Logging opt-out, read by the caller off the combo it routed with.
   comboNoLog = false,
-  taskIntelligenceAuxiliary = false,
   routingComboId = null,
   sessionAffinityKey = null,
   comboStepId = null,
@@ -748,14 +747,6 @@ async function handleChatCoreInner({
     modelServiceTier?: ModelServiceTierSelection;
   };
   let { provider, model, extendedContext } = modelInfo;
-  // Auxiliary task-intelligence calls are shadow probes: their rate-limit headers and
-  // bodies must not mutate shared limiter state (learned caps, minTime, 429 eviction).
-  const recordRateLimitHeaders: typeof updateFromHeaders = taskIntelligenceAuxiliary
-    ? () => {}
-    : updateFromHeaders;
-  const recordRateLimitBody: typeof updateFromResponseBody = taskIntelligenceAuxiliary
-    ? () => {}
-    : updateFromResponseBody;
   const getExecutorClientHeaders = () =>
     buildExecutorClientHeaders(clientRawRequest?.headers, userAgent, { provider, body });
   // Keep the selected rule across format conversion, retries and refreshed credentials.
@@ -824,9 +815,7 @@ async function handleChatCoreInner({
   // ── Per-endpoint custom system prompt (port of upstream #2063) ──
   // Extracted to chatCore/customSystemPrompt.ts (chatCore slice 2); reads cachedSettings when the
   // combo/chat layer passed it in, so the hot path does no extra DB read.
-  if (!taskIntelligenceAuxiliary) {
-    body = applyCustomSystemPrompt(body, cachedSettings ?? (await getCachedSettings()), log);
-  }
+  body = applyCustomSystemPrompt(body, cachedSettings ?? (await getCachedSettings()), log);
   // ── Plugin onRequest hook ── extracted to chatCore/pluginRequestGate.ts (chatCore slice 2):
   // a block becomes the labelled 403 `plugin_block` result; a rewrite replaces the body.
   const pluginGate = await runPluginRequestGate({
@@ -1577,7 +1566,6 @@ async function handleChatCoreInner({
   // A fallback can have its own defaults, and the existing cache keys do not cover
   // all of these parameters. Keep requests for this provider out of response reuse.
   const semanticCacheEnabled =
-    !taskIntelligenceAuxiliary &&
     modelRequestDefaultsById.size === 0 && isSemanticCacheEnabled(settings, apiKeyInfo);
 
   const reqLogger = await createRequestLogger(sourceFormat, targetFormat, model, {
@@ -1704,7 +1692,6 @@ async function handleChatCoreInner({
   // Code's classifier turns are excluded (a null owner disables both branches in
   // injectMemoryAndSkills plus extraction). See PRD-2026-06-19-no-memory-header.
   const memoryOwnerId = resolveRequestMemoryOwnerId({
-    taskIntelligenceAuxiliary,
     apiKeyInfo: apiKeyInfo as Record<string, unknown> | null,
     headers: clientRawRequest?.headers ?? null,
     sourceFormat,
@@ -1810,7 +1797,7 @@ async function handleChatCoreInner({
   };
   // Strict model proofs cannot invoke auxiliary compression providers or prewarmers.
   // This trusted in-process fence is never accepted from a client header/body.
-  if (!validationExecutorFence && !taskIntelligenceAuxiliary && body && Array.isArray(allMessages) && allMessages.length > 0) {
+  if (!validationExecutorFence && body && Array.isArray(allMessages) && allMessages.length > 0) {
     const countedMessages = contextMessagesForEstimate(allMessages, omitKiroThinking);
     let estimatedTokens = await estimateTokensOffload(countedMessages, () =>
       estimateTokens(countedMessages)
@@ -3098,9 +3085,7 @@ async function handleChatCoreInner({
       // into the client body BEFORE translation so their user-merge /
       // relocation paths carry the global prompt (baseline coverage of the
       // removed pre-translation pass). The gate writes ONE carrier only.
-      if (!taskIntelligenceAuxiliary) {
-        translatedBody = injectSystemPromptPreTranslation(translatedBody, { targetFormat });
-      }
+      translatedBody = injectSystemPromptPreTranslation(translatedBody, { targetFormat });
       translatedBody = translateRequest(
         sourceFormat,
         targetFormat,
@@ -3444,7 +3429,6 @@ async function handleChatCoreInner({
 
   const { toolDisclosure } = attemptPreparation;
   const executeProviderRequestDeps = {
-    taskIntelligenceAuxiliary,
     isOpenAIResponsesStoreEnabled,
     automaticOpenAIResponses,
     trustedComboLiveTest,
@@ -4104,7 +4088,7 @@ async function handleChatCoreInner({
             message: persistentMessage,
             statusCode,
             cooldownMs: COOLDOWN_MS.gcpProjectRequired ?? 24 * 60 * 60 * 1000,
-            skipCooldownForProbe: taskIntelligenceAuxiliary,
+            skipCooldownForProbe: false,
             label: "GCP project required",
             suffix: "routing to other accounts (enter a Project ID to restore)",
           });
@@ -4141,9 +4125,9 @@ async function handleChatCoreInner({
       }
     }
 
-    if (headers) recordRateLimitHeaders(provider, errorConnectionId, headers, statusCode, targetModel);
+    if (headers) updateFromHeaders(provider, errorConnectionId, headers, statusCode, targetModel);
     if (errorConnectionId && upstreamErrorBody !== null && upstreamErrorBody !== undefined) {
-      recordRateLimitBody(
+      updateFromResponseBody(
         provider,
         errorConnectionId,
         upstreamErrorBody,
@@ -4255,9 +4239,6 @@ async function handleChatCoreInner({
       providerResponse,
       providerUrl,
       translatedBody,
-      updateFromHeaders: recordRateLimitHeaders,
-      updateFromResponseBody: recordRateLimitBody,
-      taskIntelligenceAuxiliary,
     });
     if (streamingOutcome) {
       translatedBody = streamingOutcome.carry.translatedBody;
@@ -4406,8 +4387,8 @@ async function handleChatCoreInner({
       translateRequest,
       translatedBody,
       triedModels,
-      updateFromHeaders: recordRateLimitHeaders,
-      updateFromResponseBody: recordRateLimitBody,
+      updateFromHeaders,
+      updateFromResponseBody,
       updatePendingScope,
       updateProviderConnection,
       videoBridgeObserved,

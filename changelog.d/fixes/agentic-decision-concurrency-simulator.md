@@ -1,1 +1,0 @@
-- **feat(combo):** Coalesce identical scoped external decisions with independent cancellation, preserve retained task message identity across compacted history, add an optional static routing simulation and expose decision counters in the existing combo control center.

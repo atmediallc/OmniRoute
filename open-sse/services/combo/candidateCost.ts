@@ -14,10 +14,6 @@
 export const OUTPUT_TOKEN_RATIO = 0.4;
 const NO_PRICING_FALLBACK = 1;
 
-export interface TokenPricing {
-  input: number;
-  output?: number;
-}
 export type PricingLookup = (
   provider: string,
   model: string
@@ -30,48 +26,30 @@ export interface CostKey {
 
 export const costKey = (provider: string, model: string): string => `${provider}/${model}`;
 
-function rate(value: unknown): number | undefined {
-  if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return undefined;
-  const n = Number(value);
-  return Number.isFinite(n) && n >= 0 ? n : undefined;
-}
-function parsePricing(pricing: Awaited<ReturnType<PricingLookup>>): TokenPricing | undefined {
-  const input = rate(pricing?.input);
-  if (input === undefined) return undefined;
-  return { input, output: rate(pricing?.output) };
-}
-function blendParsedPricing(pricing: TokenPricing): number {
-  return pricing.output === undefined
-    ? pricing.input
-    : pricing.input * (1 - OUTPUT_TOKEN_RATIO) + pricing.output * OUTPUT_TOKEN_RATIO;
-}
-/** Public blended price for upstream opt-in cost sorting; invalid input remains unknown. */
-export function blend(pricing: Awaited<ReturnType<PricingLookup>>): number | null {
-  const parsed = parsePricing(pricing);
-  return parsed ? blendParsedPricing(parsed) : null;
+export function blend(
+  pricing: { input?: unknown; output?: unknown } | null | undefined
+): number | null {
+  const input = Number(pricing?.input);
+  if (!Number.isFinite(input) || input < 0) return null;
+  const output = Number(pricing?.output);
+  if (!Number.isFinite(output) || output < 0) return input;
+  return input * (1 - OUTPUT_TOKEN_RATIO) + output * OUTPUT_TOKEN_RATIO;
 }
 
-async function lookupCandidatePricing(
-  provider: string,
-  model: string,
-  getPricing: PricingLookup
-): Promise<TokenPricing | undefined> {
-  try {
-    const exact = parsePricing(await getPricing(provider, model));
-    if (exact) return exact;
-    const bare = model.includes("/") ? model.split("/").pop() || model : model;
-    return bare !== model ? parsePricing(await getPricing(provider, bare)) : undefined;
-  } catch {
-    return undefined;
-  }
-}
 export async function lookupBlendedCandidateCost(
   provider: string,
   model: string,
   getPricing: PricingLookup
 ): Promise<number | null> {
-  const pricing = await lookupCandidatePricing(provider, model, getPricing);
-  return pricing ? blendParsedPricing(pricing) : null;
+  try {
+    const exact = blend(await getPricing(provider, model));
+    if (exact !== null) return exact;
+    // Same fallback as usage/costCalculator: namespaced ids ("org/model").
+    const bare = model.includes("/") ? model.split("/").pop() || model : model;
+    return bare !== model ? blend(await getPricing(provider, bare)) : null;
+  } catch {
+    return null;
+  }
 }
 
 function median(values: number[]): number {
@@ -83,17 +61,15 @@ function median(values: number[]): number {
 /** Blended $/1M per `provider/model`; unpriced entries get the priced-pool median. */
 export async function resolvePoolCosts(
   items: CostKey[],
-  getPricing: PricingLookup,
-  profiles?: Map<string, TokenPricing>
+  getPricing: PricingLookup
 ): Promise<Map<string, number>> {
   const unique = new Map<string, CostKey>();
   for (const item of items) unique.set(costKey(item.provider, item.model), item);
   const entries = await Promise.all(
-    [...unique.entries()].map(async ([key, item]) => {
-      const pricing = await lookupCandidatePricing(item.provider, item.model, getPricing);
-      if (pricing) profiles?.set(key, pricing);
-      return [key, pricing ? blendParsedPricing(pricing) : null] as const;
-    })
+    [...unique.entries()].map(
+      async ([key, item]) =>
+        [key, await lookupBlendedCandidateCost(item.provider, item.model, getPricing)] as const
+    )
   );
   const priced = entries.filter((e): e is readonly [string, number] => e[1] !== null);
   const neutral = priced.length > 0 ? median(priced.map((e) => e[1])) : NO_PRICING_FALLBACK;

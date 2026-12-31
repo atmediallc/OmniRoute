@@ -687,25 +687,3 @@ test("scoring inspector reports the configured weight source through the dashboa
   assert.equal(dashboard.scoring?.combos[0].modePack, "ship-fast");
   assert.deepEqual(dashboard.scoring?.combos[0].weights, MODE_PACKS["ship-fast"]);
 });
-
-test("scoring inspector resolves named custom coding profiles like runtime", async () => {
-  const config = { modePack: "quality-cost-custom", weights: { quality: 0.5 } };
-  const combo = await combosDb.createCombo({
-    name: "combo-scoring-custom-profile",
-    strategy: "auto",
-    models: ["openai/gpt-4o-mini"],
-    config,
-  });
-  const response = await inspector.buildComboScoringInspectorResponse({
-    range: "24h",
-    horizon: "7d",
-    comboId: String(combo.id),
-    combos: [combo],
-    skipAutopilot: true,
-  });
-  const expected = parseAutoConfig({ name: "combo-scoring-custom-profile", config }, []).weights;
-  assert.equal(response.combos.length, 1);
-  assert.equal(response.combos[0].weightSource, "explicit");
-  assert.equal(response.combos[0].modePack, "quality-cost-custom");
-  assert.deepEqual(response.combos[0].weights, expected);
-});

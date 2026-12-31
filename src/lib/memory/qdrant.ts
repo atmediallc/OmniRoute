@@ -1,9 +1,5 @@
 import { getSettings } from "@/lib/db/settings";
 import { createEmbeddingResponse } from "@/lib/embeddings/service";
-import { getEmbeddingDimension } from "@omniroute/open-sse/config/embeddingRegistry.ts";
-import { assertCollectionWidth, parseCollectionMetadata, type QdrantCollectionMetadata } from "./qdrantCollection";
-
-export type { QdrantCollectionMetadata } from "./qdrantCollection";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -153,14 +149,6 @@ export function normalizeQdrantConfig(settings: Record<string, unknown>): Qdrant
   };
 }
 
-/** Compare index destinations without logging or exposing connection credentials. */
-export function sameQdrantIndex(a: QdrantConfig, b: QdrantConfig): boolean {
-  return a.enabled === b.enabled &&
-    a.host === b.host && a.port === b.port &&
-    a.collection === b.collection && a.embeddingModel === b.embeddingModel &&
-    a.apiKey === b.apiKey;
-}
-
 export async function getQdrantConfig(): Promise<QdrantConfig> {
   const settings = (await getSettings()) as Record<string, unknown>;
   return normalizeQdrantConfig(settings);
@@ -189,34 +177,44 @@ async function qdrantFetch(cfg: QdrantConfig, path: string, init?: RequestInit):
   return fetch(`${baseUrl(cfg)}${path}`, {
     ...init,
     headers,
-    signal: init?.signal ?? AbortSignal.timeout(10_000),
   });
 }
 
-async function readCollection(cfg: QdrantConfig): Promise<QdrantCollectionMetadata | null> {
-  const res = await qdrantFetch(cfg, `/collections/${encodeURIComponent(cfg.collection)}`, {
-    method: "GET",
-  });
-  if (res.status === 404) return { exists: false };
-  if (!res.ok) throw new Error(`Qdrant collection metadata HTTP ${res.status}`);
-  return parseCollectionMetadata(await res.json().catch(() => null));
-}
+export type QdrantCollectionMetadata =
+  { exists: false } | { exists: true; vectorSize: number; vectorName: string | null };
 
 export async function getQdrantCollectionMetadata(options?: {
   allowDisabled?: boolean;
 }): Promise<QdrantCollectionMetadata | null> {
   const cfg = await getQdrantConfig();
   if ((!cfg.enabled && !options?.allowDisabled) || !cfg.host) return null;
-  return readCollection(cfg);
+
+  const res = await qdrantFetch(cfg, `/collections/${encodeURIComponent(cfg.collection)}`, {
+    method: "GET",
+  });
+  if (res.status === 404) return { exists: false };
+  if (!res.ok) return null;
+
+  const data = (await res.json().catch(() => null)) as any;
+  const vectors = data?.result?.config?.params?.vectors;
+  if (!vectors || typeof vectors !== "object" || Array.isArray(vectors)) return null;
+  if (typeof vectors.size === "number") {
+    return { exists: true, vectorSize: vectors.size, vectorName: null };
+  }
+
+  const vectorName = Object.keys(vectors)[0];
+  const vectorSize = vectorName ? vectors[vectorName]?.size : null;
+  if (typeof vectorSize !== "number") return null;
+  return { exists: true, vectorSize, vectorName };
 }
 
-export async function checkQdrantHealth(options?: { allowDisabled?: boolean; config?: QdrantConfig }): Promise<{
+export async function checkQdrantHealth(options?: { allowDisabled?: boolean }): Promise<{
   ok: boolean;
   latencyMs: number;
   error?: string;
   collection?: QdrantCollectionMetadata;
 }> {
-  const cfg = options?.config ?? await getQdrantConfig();
+  const cfg = await getQdrantConfig();
   const start = Date.now();
   if ((!cfg.enabled && !options?.allowDisabled) || !cfg.host) {
     return { ok: false, latencyMs: 0, error: "not_configured" };
@@ -229,18 +227,8 @@ export async function checkQdrantHealth(options?: { allowDisabled?: boolean; con
       const text = await res.text().catch(() => "");
       return { ok: false, latencyMs, error: text.slice(0, 200) || `HTTP ${res.status}` };
     }
-    const collection = await readCollection(cfg);
-    if (!collection) return { ok: false, latencyMs, error: "Qdrant collection vector metadata unavailable" };
-    const expected = getEmbeddingDimension(cfg.embeddingModel);
-    if (collection.exists && typeof expected === "number" && collection.vectorSize !== expected) {
-      try {
-        assertCollectionWidth(collection, expected);
-      } catch (error) {
-        return { ok: false, latencyMs: Date.now() - start, collection,
-          error: error instanceof Error ? error.message : String(error) };
-      }
-    }
-    return { ok: true, latencyMs: Date.now() - start, collection };
+    const collection = await getQdrantCollectionMetadata(options);
+    return { ok: true, latencyMs, ...(collection ? { collection } : {}) };
   } catch (err) {
     return {
       ok: false,
@@ -250,12 +238,15 @@ export async function checkQdrantHealth(options?: { allowDisabled?: boolean; con
   }
 }
 
-async function ensureCollection(cfg: QdrantConfig, vectorSize: number): Promise<string | null> {
-  const metadata = await readCollection(cfg);
-  if (metadata?.exists !== false) return assertCollectionWidth(metadata, vectorSize);
+async function ensureCollection(cfg: QdrantConfig, vectorSize: number): Promise<void> {
+  const getRes = await qdrantFetch(cfg, `/collections/${encodeURIComponent(cfg.collection)}`, {
+    method: "GET",
+  });
+  if (getRes.ok) return;
 
-  // Only a confirmed 404 permits creation. Never recreate or mutate a populated
-  // collection, or try creation after authentication / transport failure.
+  // Quantization only applies to NEW collections — an existing collection is left
+  // untouched (the GET above returns early). Switching modes on a populated
+  // collection is a destructive recreate+reindex that must be an explicit UI action.
   const quantizationConfig = buildQuantizationConfig(cfg.quantization);
   const createRes = await qdrantFetch(cfg, `/collections/${encodeURIComponent(cfg.collection)}`, {
     method: "PUT",
@@ -264,11 +255,32 @@ async function ensureCollection(cfg: QdrantConfig, vectorSize: number): Promise<
       ...(quantizationConfig ? { quantization_config: quantizationConfig } : {}),
     }),
   });
-  if (!createRes.ok && createRes.status !== 409) {
-    throw new Error(`Qdrant collection creation HTTP ${createRes.status}`);
+  if (!createRes.ok) {
+    const text = await createRes.text().catch(() => "");
+    throw new Error(text.slice(0, 300) || `Failed to create collection (${createRes.status})`);
   }
-  // Another request may have created it concurrently with a different width.
-  return assertCollectionWidth(await readCollection(cfg), vectorSize);
+}
+
+async function getCollectionVectorName(cfg: QdrantConfig): Promise<string | null> {
+  const res = await qdrantFetch(cfg, `/collections/${encodeURIComponent(cfg.collection)}`, {
+    method: "GET",
+  });
+  if (!res.ok) return null;
+  const data = (await res.json().catch(() => null)) as any;
+  const vectors = data?.result?.config?.params?.vectors;
+  if (!vectors || typeof vectors !== "object" || Array.isArray(vectors)) {
+    return null;
+  }
+  // Unnamed/single-vector config: { size, distance, ... } (not a named map)
+  if (
+    Object.prototype.hasOwnProperty.call(vectors, "size") &&
+    (typeof vectors.size === "number" || typeof vectors.size === "string")
+  ) {
+    return null;
+  }
+  const names = Object.keys(vectors);
+  if (names.length === 0) return null;
+  return names[0] || null;
 }
 
 async function embedText(cfg: QdrantConfig, text: string): Promise<number[]> {
@@ -287,7 +299,7 @@ async function embedText(cfg: QdrantConfig, text: string): Promise<number[]> {
   }
   const data = (await res.json().catch(() => null)) as any;
   const vec = data?.data?.[0]?.embedding;
-  if (!Array.isArray(vec) || vec.length === 0 || !vec.every((v: unknown) => typeof v === "number" && Number.isFinite(v))) {
+  if (!Array.isArray(vec) || vec.length === 0) {
     throw new Error("Embedding response missing vector");
   }
   return vec as number[];
@@ -305,16 +317,16 @@ export interface SemanticMemoryPointInput {
 }
 
 export async function upsertSemanticMemoryPoint(
-  input: SemanticMemoryPointInput,
-  config?: QdrantConfig
+  input: SemanticMemoryPointInput
 ): Promise<{ ok: boolean; latencyMs: number; error?: string }> {
-  const cfg = config ?? await getQdrantConfig();
+  const cfg = await getQdrantConfig();
   if (!cfg.enabled || !cfg.host) return { ok: false, latencyMs: 0, error: "not_configured" };
 
   const start = Date.now();
   try {
     const vector = await embedText(cfg, `${input.key}\n\n${input.content}`);
-    const vectorName = await ensureCollection(cfg, vector.length);
+    await ensureCollection(cfg, vector.length);
+    const vectorName = await getCollectionVectorName(cfg);
 
     const createdAtUnix = Math.floor(new Date(input.createdAt).getTime() / 1000);
     const expiresAtUnix = input.expiresAt
@@ -400,7 +412,7 @@ export async function syncSemanticMemoryPoint(
   if (!cfg.enabled || !cfg.host) return { ok: false, latencyMs: 0, error: "not_configured" };
 
   if (options.reembed) {
-    const res = await upsertSemanticMemoryPoint(input, cfg);
+    const res = await upsertSemanticMemoryPoint(input);
     return { ...res, ...(res.ok ? { mode: "upsert" as const } : {}) };
   }
 
@@ -414,7 +426,7 @@ export async function syncSemanticMemoryPoint(
     );
     if (existingRes.status === 404) {
       await drainResponseBody(existingRes);
-      const res = await upsertSemanticMemoryPoint(input, cfg);
+      const res = await upsertSemanticMemoryPoint(input);
       return { ...res, ...(res.ok ? { mode: "upsert" as const } : {}) };
     }
     if (!existingRes.ok) {
@@ -465,7 +477,8 @@ export async function searchSemanticMemory(
   const start = Date.now();
   try {
     const vector = await embedText(cfg, query);
-    const vectorName = await ensureCollection(cfg, vector.length);
+    await ensureCollection(cfg, vector.length);
+    const vectorName = await getCollectionVectorName(cfg);
 
     const searchParams = searchQuantizationParams(cfg.quantization);
     const res = await qdrantFetch(
@@ -627,57 +640,5 @@ export async function cleanupSemanticMemoryPoints(input: {
       latencyMs: Date.now() - start,
       error: err instanceof Error ? err.message : String(err),
     };
-  }
-}
-
-/** Explicit write/read/delete probe. Never schedule asynchronous writes for a health check. */
-export async function verifyQdrantPipeline(cfg: QdrantConfig): Promise<void> {
-  if (!cfg.enabled) return;
-  if (!cfg.host) throw new Error("Qdrant enabled but host is missing");
-  const id = crypto.randomUUID();
-  const collection = `/collections/${encodeURIComponent(cfg.collection)}`;
-  const vector = await embedText(cfg, "OmniRoute memory pipeline verification");
-  const name = await ensureCollection(cfg, vector.length);
-  let failed = false;
-  try {
-    const write = await qdrantFetch(cfg, `${collection}/points?wait=true`, {
-      method: "PUT",
-      body: JSON.stringify({ points: [{
-        id, vector: name ? { [name]: vector } : vector,
-        payload: { kind: "omniroute_health_probe" },
-      }] }),
-    });
-    if (!write.ok) throw new Error(`Qdrant verification write HTTP ${write.status}`);
-    const read = await qdrantFetch(cfg, `${collection}/points/search`, {
-      method: "POST",
-      body: JSON.stringify({
-        vector: name ? { name, vector } : vector,
-        limit: 1,
-        filter: { must: [{ has_id: [id] }, { key: "kind", match: { value: "omniroute_health_probe" } }] },
-        with_payload: true,
-      }),
-    });
-    if (!read.ok) throw new Error(`Qdrant verification search HTTP ${read.status}`);
-    const data = await read.json() as {
-      result?: Array<{ id?: unknown; payload?: { kind?: unknown } }>;
-    };
-    if (!Array.isArray(data.result) || !data.result.some(
-      (point) => point.id === id && point.payload?.kind === "omniroute_health_probe"
-    )) {
-      throw new Error("Qdrant verification point was not recovered");
-    }
-  } catch (err) {
-    failed = true;
-    throw err;
-  } finally {
-    try {
-      const cleanup = await qdrantFetch(cfg, `${collection}/points/delete?wait=true`, {
-        method: "POST", body: JSON.stringify({ points: [id] }),
-      });
-      if (!cleanup.ok) throw new Error(`Qdrant verification cleanup HTTP ${cleanup.status}`);
-    } catch (err) {
-      // Preserve the original failure when the write/read already failed.
-      if (!failed) throw err;
-    }
   }
 }

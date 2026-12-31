@@ -250,20 +250,3 @@ describe("connectionRecovery — expired reprobe", () => {
     assert.deepEqual(selected.map((c) => c.id), ["e-1"]);
   });
 });
-
-
-it("elapsed transient cooldown cannot clear confirmed credential errors", () => {
-  const now = 1_700_000_000_000;
-  for (const status of ["error", "unavailable"]) {
-    for (const lastErrorType of ["auth_missing", "upstream_auth_error", "token_expired", "reauth_required", "invalid_grant"]) {
-      assert.equal(isRecoverableCooldownConnection({
-        id: "bad", testStatus: status, lastErrorType,
-        rateLimitedUntil: new Date(now - 1000).toISOString(),
-      }, now), false, lastErrorType);
-    }
-  }
-  assert.equal(isRecoverableCooldownConnection({
-    id: "transient", testStatus: "error", lastErrorType: "network_error",
-    rateLimitedUntil: new Date(now - 1000).toISOString(),
-  }, now), true);
-});

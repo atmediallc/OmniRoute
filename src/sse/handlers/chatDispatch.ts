@@ -10,10 +10,6 @@
  */
 
 import { executeChatWithBreaker } from "./chatHelpers";
-import {
-  INTERNAL_REQUEST_TYPE_TASK_INTELLIGENCE,
-  runWithCallLogRequestType,
-} from "@/lib/usage/callLogRequestTypeContext";
 import { resolveDispatchClientRawRequest } from "./chat/clientRawRequest.ts";
 import { failoverOnlyConnectionIdsForRequest } from "./chat/failoverOnlyResponse.ts";
 import type { ComboFirstOutputHook } from "@omniroute/open-sse/services/combo/nonStreamFirstOutput.ts";
@@ -60,7 +56,6 @@ export function upstreamRetryOptions(
 /** Runtime fields this seam consults; the rest of runtimeOptions is ignored. */
 type DispatchRuntimeOptions = {
   sessionAffinityKey?: string | null;
-  taskIntelligenceAuxiliary?: boolean;
   modelAbortSignal?: AbortSignal | null;
   /** The per-target timer's first-output hook (nonStreamFirstOutput.ts). */
   comboFirstOutput?: ComboFirstOutputHook | null;
@@ -111,26 +106,17 @@ export async function dispatchChatWithAffinityEviction(
 
   let dispatched: Awaited<ReturnType<typeof executeChatWithBreaker>>;
   try {
-    const auxiliary = runtimeOptions.taskIntelligenceAuxiliary === true;
-    const rawRequest = auxiliary
-      ? { ...args.clientRawRequest, body: { model: args.runtimeModelInfo?.model ?? args.model } }
-      : args.clientRawRequest;
-    const execute = () => executeChatWithBreaker({
+    dispatched = await executeChatWithBreaker({
       ...args,
-      taskIntelligenceAuxiliary: auxiliary,
-      ...(auxiliary ? { trafficType: "shadow" as const, comboNoLog: true } : {}),
       usedConnectionIds: failoverOnlyConnectionIdsForRequest(
         runtimeOptions.revokedCredentialFailoverGuard
       ),
       clientRawRequest: resolveDispatchClientRawRequest(
-        rawRequest,
+        args.clientRawRequest,
         runtimeOptions.modelAbortSignal,
         runtimeOptions.comboFirstOutput
       ),
     });
-    dispatched = await (auxiliary
-      ? runWithCallLogRequestType(INTERNAL_REQUEST_TYPE_TASK_INTELLIGENCE, execute)
-      : execute());
   } catch (dispatchErr) {
     stopStallWatch();
     const evicted = evict();

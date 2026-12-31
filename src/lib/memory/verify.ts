@@ -5,8 +5,6 @@
 
 import { createMemory, listMemories, deleteMemory } from "./store";
 import { MemoryType } from "./types";
-import { getQdrantConfig, verifyQdrantPipeline } from "./qdrant";
-import { sanitizeErrorMessage } from "../../../open-sse/utils/error.ts";
 import { logger } from "../../../open-sse/utils/logger.ts";
 
 const log = logger("MEMORY_VERIFY");
@@ -20,20 +18,18 @@ export async function verifyExtractionPipeline(
   let createdMemory: { id: string } | null = null;
 
   try {
-    const key = `__extraction_test__:${crypto.randomUUID()}`;
     createdMemory = await createMemory({
-      key,
+      key: "__extraction_test__",
       content: "pipeline verification test",
       type: MemoryType.FACTUAL,
       apiKeyId,
       sessionId: "",
       metadata: {},
       expiresAt: null,
-    }, { index: false });
+    });
 
     const result = await listMemories({ apiKeyId, page: 1, limit: 100 });
-    const found = result.data.some((m) => m.id === createdMemory?.id);
-    if (found) await verifyQdrantPipeline(await getQdrantConfig());
+    const found = result.data.some((m) => m.key === "__extraction_test__");
 
     const latencyMs = Date.now() - start;
     const working = found;
@@ -43,7 +39,7 @@ export async function verifyExtractionPipeline(
     return { working, latencyMs };
   } catch (err: unknown) {
     const latencyMs = Date.now() - start;
-    const error = sanitizeErrorMessage(err instanceof Error ? err.message : String(err));
+    const error = String(err);
 
     log.info("memory.verify.complete", { working: false, latencyMs });
 
@@ -51,7 +47,7 @@ export async function verifyExtractionPipeline(
   } finally {
     if (createdMemory) {
       try {
-        await deleteMemory(createdMemory.id, { index: false });
+        await deleteMemory(createdMemory.id);
       } catch {
         // Cleanup best-effort — don't mask original error
       }

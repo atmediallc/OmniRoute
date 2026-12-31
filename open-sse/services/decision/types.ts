@@ -48,7 +48,6 @@ export type DecisionChoiceSuccess = {
   /** Model that answered, truncated for logs. */
   backendModel?: string;
   latencyMs: number;
-  usage?: { inputTokens: number; outputTokens: number };
 };
 
 export type DecisionChoiceFailure = {
@@ -117,6 +116,3 @@ export function isDecisionModelRequest(
   }
   return false;
 }
-
-/** Shared menu bounds for the engine, schema and combo editor. */
-export const MAX_DECISION_MENU_ITEMS = 50;

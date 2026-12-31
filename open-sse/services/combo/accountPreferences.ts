@@ -59,31 +59,3 @@ export function firstAccountPreferenceTier<T extends { connectionId?: string | n
     (candidate) => accountPreferenceRank(candidate.connectionId, prefs) === rank
   );
 }
-
-/** Native Jev prefers accounts within a semantic model. Keep every ordinary
- * model eligible, with reserve accounts used only when no ordinary account
- * remains. With preferences, never admit excluded or unbound accounts. */
-export function firstDecisionModelAccountTier<T extends { model: string; connectionId?: string | null }>(
-  candidates: T[],
-  prefs: AccountPreferences
-): T[] {
-  if (Object.keys(prefs).length === 0) return candidates;
-  const best = new Map<string, number>();
-  const preferred: T[] = [];
-  const normal: T[] = [];
-  const reserve: T[] = [];
-  for (const candidate of candidates) {
-    if (!candidate.connectionId) continue;
-    const rank = accountPreferenceRank(candidate.connectionId, prefs);
-    if (rank === 3) continue;
-    const bound = { ...candidate, allowedConnectionIds: [candidate.connectionId] };
-    if (rank === 2) {
-      reserve.push(bound);
-      continue;
-    }
-    best.set(candidate.model, Math.min(best.get(candidate.model) ?? rank, rank));
-    (rank === 0 ? preferred : normal).push(bound);
-  }
-  if (best.size === 0) return reserve;
-  return [...preferred, ...normal.filter((candidate) => best.get(candidate.model) === 1)];
-}

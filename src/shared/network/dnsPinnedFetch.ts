@@ -1,6 +1,6 @@
 import { isIP } from "node:net";
 import dns from "node:dns";
-import { getUndiciRuntime } from "./undiciRuntime";
+import { Agent, fetch as undiciFetch } from "undici";
 
 /**
  * Shared DNS-resolve-then-pin primitives (#12569). Originally written only for
@@ -91,62 +91,56 @@ export function createPinnedFetch(
   family?: number
 ): typeof fetch {
   const pinned = normalizePinnedAddresses(addressOrAddresses, family);
-  return (async (input, init) => {
-    const { Agent, fetch: undiciFetch } = getUndiciRuntime();
-    const dispatcher = new Agent({
-      connect: {
-        ...(pinned.length > 1 ? { autoSelectFamily: true } : {}),
-        // Node's `net.connect`/`tls.connect` invoke a custom `lookup` in one of
-        // two incompatible shapes depending on `options.all`: modern Node
-        // (autoSelectFamily / Happy Eyeballs, on by default since Node 18)
-        // calls `lookup(hostname, { all: true, ... }, callback)` and requires
-        // `callback(err, addresses[])` — an array of `{ address, family }`.
-        // Only when `all` is falsy does it accept the single-address form
-        // `callback(err, address, family)`. Handling only the single-address
-        // form here (as an earlier draft did) throws `ERR_INVALID_IP_ADDRESS`
-        // for every real request once autoSelectFamily kicks in, silently
-        // breaking every pinned fetch — verified by
-        // `tests/unit/remote-image-fetch-pin-dns-connection.test.ts`.
-        lookup: (_hostname, options, callback) => {
-          // Answer on the next tick, as dns.lookup does. A synchronous answer lets an
-          // immediate connect error (ENETUNREACH) fire before undici has wrapped the socket in
-          // TLS; undici then fails on a null socket and the connect error escapes as an
-          // uncaughtException instead of rejecting this fetch.
-          const opts = options && typeof options === "object" ? options : undefined;
-          const all = Boolean(opts && "all" in opts && opts.all);
-          const requestedFamily =
-            opts && "family" in opts && (opts.family === 4 || opts.family === 6)
-              ? opts.family
-              : undefined;
-          const matching = requestedFamily
-            ? pinned.filter((entry) => entry.family === requestedFamily)
-            : pinned;
-          process.nextTick(() => {
-            if (matching.length === 0) {
-              callback(
-                Object.assign(new Error(`No pinned IPv${requestedFamily} address available`), {
-                  code: "ENOTFOUND",
-                }),
-                "",
-                0
-              );
-              return;
-            }
-            if (all)
-              callback(
-                null,
-                matching.map((entry) => ({ ...entry }))
-              );
-            else callback(null, matching[0].address, matching[0].family);
-          });
-        },
+  const dispatcher = new Agent({
+    connect: {
+      ...(pinned.length > 1 ? { autoSelectFamily: true } : {}),
+      // Node's `net.connect`/`tls.connect` invoke a custom `lookup` in one of
+      // two incompatible shapes depending on `options.all`: modern Node
+      // (autoSelectFamily / Happy Eyeballs, on by default since Node 18)
+      // calls `lookup(hostname, { all: true, ... }, callback)` and requires
+      // `callback(err, addresses[])` — an array of `{ address, family }`.
+      // Only when `all` is falsy does it accept the single-address form
+      // `callback(err, address, family)`. Handling only the single-address
+      // form here (as an earlier draft did) throws `ERR_INVALID_IP_ADDRESS`
+      // for every real request once autoSelectFamily kicks in, silently
+      // breaking every pinned fetch — verified by
+      // `tests/unit/remote-image-fetch-pin-dns-connection.test.ts`.
+      lookup: (_hostname, options, callback) => {
+        // Answer on the next tick, as dns.lookup does. A synchronous answer lets an
+        // immediate connect error (ENETUNREACH) fire before undici has wrapped the socket in
+        // TLS; undici then fails on a null socket and the connect error escapes as an
+        // uncaughtException instead of rejecting this fetch.
+        const opts = options && typeof options === "object" ? options : undefined;
+        const all = Boolean(opts && "all" in opts && opts.all);
+        const requestedFamily =
+          opts && "family" in opts && (opts.family === 4 || opts.family === 6)
+            ? opts.family
+            : undefined;
+        const matching = requestedFamily
+          ? pinned.filter((entry) => entry.family === requestedFamily)
+          : pinned;
+        process.nextTick(() => {
+          if (matching.length === 0) {
+            callback(
+              Object.assign(new Error(`No pinned IPv${requestedFamily} address available`), {
+                code: "ENOTFOUND",
+              }),
+              "",
+              0
+            );
+            return;
+          }
+          if (all)
+            callback(
+              null,
+              matching.map((entry) => ({ ...entry }))
+            );
+          else callback(null, matching[0].address, matching[0].family);
+        });
       },
-    });
-    // Never fall back to native fetch for a pinned request. The Bun shim
-    // cannot guarantee that the validated address is used at connect time.
-    if (typeof dispatcher.dispatch !== "function" || typeof dispatcher.close !== "function") {
-      throw new Error("This runtime does not support pinned outbound dispatchers");
-    }
+    },
+  });
+  return (async (input, init) => {
     try {
       return (await undiciFetch(input as string | URL, {
         ...(init as Parameters<typeof undiciFetch>[1]),
