@@ -235,7 +235,13 @@ export function describeDecisionMenu(
   nativeCatalogRates = false
 ): Record<string, string> {
   const costs = new Map<string, number>();
+  const groups = new Map<string, typeof candidates>();
+  const selected = new Set(menu);
   for (const item of candidates) {
+    if (!selected.has(item.model)) continue;
+    let group = groups.get(item.model);
+    if (!group) groups.set(item.model, (group = []));
+    group.push(item);
     const cost = item.costPer1MTokens;
     if (item.pricingSource === "unknown") continue;
     if (!Number.isFinite(cost) || cost < 0) continue;
@@ -244,20 +250,37 @@ export function describeDecisionMenu(
   const ranked = [...new Set(menu.map((id) => costs.get(id)).filter((c) => c !== undefined))].sort(
     (a, b) => a - b
   );
+  const costRanks = new Map(ranked.map((cost, index) => [cost, index + 1]));
   return Object.fromEntries(
     menu.map((id) => {
+      const group = groups.get(id) ?? [];
       const operator =
         (descriptions && Object.hasOwn(descriptions, id) ? descriptions[id] : undefined) ??
-        candidates
-          .filter((item) => item.model === id)
+        group
           .map((item) => {
             const key = `${item.provider}/${id}`;
             return descriptions && Object.hasOwn(descriptions, key) ? descriptions[key] : undefined;
           })
           .find(Boolean);
       if (includeModelCosts && nativeCatalogRates) {
-        const rates = describeNativeCatalogRates(candidates.filter((item) => item.model === id));
-        return [id, `${operator || `Model ${id}`}; ${rates}`];
+        const rates = describeNativeCatalogRates(group);
+        // Distinguish route metadata without changing the accepted semantic key.
+        // Never include account identity or make a provider-specific price promise.
+        const routes = new Map<string, typeof candidates>();
+        for (const item of group) {
+          let route = routes.get(item.provider);
+          if (!route) routes.set(item.provider, (route = []));
+          route.push(item);
+        }
+        const routeEvidence = routes.size > 1
+          ? "; eligible provider routes: " + [...routes].slice(0, 8).map(([provider, items]) => {
+              const key = `${provider}/${id}`;
+              const routeDescription = descriptions && Object.hasOwn(descriptions, key)
+                ? descriptions[key] : undefined;
+              return `${JSON.stringify(provider)}: ${describeNativeCatalogRates(items)}${routeDescription ? `; ${routeDescription}` : ""}`;
+            }).join(" | ") + (routes.size > 8 ? `; ${routes.size - 8} additional routes` : "")
+          : "";
+        return [id, `${operator || `Model ${id}`}; ${rates}${routeEvidence}`];
       }
       if (operator && !includeModelCosts) return [id, operator];
       const cost = costs.get(id);
@@ -276,7 +299,7 @@ export function describeDecisionMenu(
       return [
         id,
         `${description}; estimated cost $${Number(cost.toPrecision(3))} per 1M tokens (cost rank ${
-          ranked.indexOf(cost) + 1
+          costRanks.get(cost)
         } of ${ranked.length}, 1 = cheapest)`,
       ];
     })

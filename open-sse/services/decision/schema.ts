@@ -56,11 +56,11 @@ export const decisionRoutingConfigSchema = z
     includeModelCosts: z.boolean().optional(),
     economyModel: z.string().trim().min(1).max(MAX_DECISION_DESCRIPTION_KEY_CHARS).optional(),
     strategicModel: z.string().trim().min(1).max(MAX_DECISION_DESCRIPTION_KEY_CHARS).optional(),
-    /** Additional reusable specializations; economy/strategic retain their existing fields. */
+    /** Reusable roles; legacy singular economy/strategic preferences remain readable. */
     modelRoles: z
       .record(
         z.string().trim().min(1).max(MAX_DECISION_DESCRIPTION_KEY_CHARS),
-        z.enum(["advanced", "large-scale", "specialist", "research"])
+        z.enum(["advanced", "large-scale", "specialist", "research", "economy", "strategic", "both"])
       )
       .refine((roles) => Object.keys(roles).length <= MAX_DECISION_MENU_ITEMS)
       .optional(),

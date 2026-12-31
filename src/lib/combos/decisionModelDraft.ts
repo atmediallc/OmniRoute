@@ -38,7 +38,7 @@ export interface DecisionDraft {
   includeModelCosts?: boolean;
   economyModel?: string;
   strategicModel?: string;
-  modelRoles?: Record<string, DecisionSpecialistRole>;
+  modelRoles?: Record<string, DecisionAssignedRole>;
   confidenceFloor?: number;
   confidenceMargin?: number;
   decisionOnlyModels?: string[];
@@ -98,8 +98,8 @@ export function readDecisionDraft(config: unknown): DecisionDraft {
     economyModel: text(raw.economyModel),
     strategicModel: text(raw.strategicModel),
     modelRoles: isRecord(raw.modelRoles) ? Object.fromEntries(
-      Object.entries(raw.modelRoles).filter((entry): entry is [string, DecisionSpecialistRole] =>
-        SPECIALIST_ROLES.includes(entry[1] as DecisionSpecialistRole))
+      Object.entries(raw.modelRoles).filter((entry): entry is [string, DecisionAssignedRole] =>
+        ASSIGNED_ROLES.includes(entry[1] as DecisionAssignedRole))
     ) : undefined,
     confidenceFloor: finite(raw.confidenceFloor),
     confidenceMargin: finite(raw.confidenceMargin),
@@ -162,7 +162,8 @@ export function patchDecisionDraft(
   );
   if (descriptions.length) cleaned.descriptions = Object.fromEntries(descriptions);
   const roles = Object.entries(next.modelRoles ?? {}).filter(([key, role]) =>
-    key.trim() && key !== next.economyModel && key !== next.strategicModel && SPECIALIST_ROLES.includes(role));
+    key.trim() && ASSIGNED_ROLES.includes(role) &&
+    (next.decider === "systemone" || (key !== next.economyModel && key !== next.strategicModel)));
   if (roles.length) cleaned.modelRoles = Object.fromEntries(roles);
   return cleaned;
 }
@@ -190,13 +191,16 @@ export function setDecisionOnlyModel(draft: DecisionDraft, id: string, enabled: 
 /** UI projection of existing model preferences; no new persisted fields. */
 export const SPECIALIST_ROLES = ["advanced", "large-scale", "specialist", "research"] as const;
 export type DecisionSpecialistRole = (typeof SPECIALIST_ROLES)[number];
-export type DecisionModelRole = "standard" | "economy" | "strategic" | "both" | DecisionSpecialistRole;
+export const ASSIGNED_ROLES = [...SPECIALIST_ROLES, "economy", "strategic", "both"] as const;
+export type DecisionAssignedRole = (typeof ASSIGNED_ROLES)[number];
+export type DecisionModelRole = "standard" | DecisionAssignedRole;
 
 export function getDecisionModelRole(draft: DecisionDraft, id: string): DecisionModelRole {
+  const assigned = draft.modelRoles && Object.hasOwn(draft.modelRoles, id) ? draft.modelRoles[id] : undefined;
+  if (draft.decider === "systemone" && assigned) return assigned;
   const economy = draft.economyModel === id;
   const strategic = draft.strategicModel === id;
-  const specialist = draft.modelRoles && Object.hasOwn(draft.modelRoles, id) ? draft.modelRoles[id] : undefined;
-  return economy && strategic ? "both" : economy ? "economy" : strategic ? "strategic" : specialist ?? "standard";
+  return economy && strategic ? "both" : economy ? "economy" : strategic ? "strategic" : assigned ?? "standard";
 }
 
 /** Assigning a role moves that preference only. Economy must allow ordinary fallback. */
@@ -208,6 +212,18 @@ export function setDecisionModelRole(
   const economy = role === "economy" || role === "both";
   const strategic = role === "strategic" || role === "both";
   const modelRoles = { ...draft.modelRoles };
+  if (draft.decider === "systemone") {
+    if (role === "standard") delete modelRoles[id];
+    else Object.defineProperty(modelRoles, id, { value: role, enumerable: true, configurable: true, writable: true });
+    return patchDecisionDraft(draft, {
+      modelRoles,
+      economyModel: draft.economyModel === id ? undefined : draft.economyModel,
+      strategicModel: draft.strategicModel === id ? undefined : draft.strategicModel,
+      decisionOnlyModels: economy
+        ? (draft.decisionOnlyModels ?? []).filter((model) => model !== id)
+        : draft.decisionOnlyModels,
+    });
+  }
   if (SPECIALIST_ROLES.includes(role as DecisionSpecialistRole)) {
     Object.defineProperty(modelRoles, id, { value: role, enumerable: true, configurable: true, writable: true });
   }

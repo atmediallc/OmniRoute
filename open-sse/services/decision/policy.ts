@@ -150,14 +150,28 @@ export function phaseDecisionInstructions(
       `Operator preference weights (relative, not traffic quotas): quality ${rounded(w.quality)}, cost ${rounded(w.costInv)}, task fit ${rounded(w.taskFit)}, reliability ${rounded(w.reliability)}. Apply them as preferences when models are otherwise adequate; unknown quality or price is not zero.`
     );
   }
-  if (config.economyModel && Object.hasOwn(options, config.economyModel)) {
+  const economic = new Set<string>();
+  const strategic = new Set<string>();
+  const roles = config.modelRoles ?? {};
+  if (config.economyModel && Object.hasOwn(options, config.economyModel) &&
+      (!native || !Object.hasOwn(roles, config.economyModel))) economic.add(config.economyModel);
+  if (config.strategicModel && Object.hasOwn(options, config.strategicModel) &&
+      (!native || !Object.hasOwn(roles, config.strategicModel))) strategic.add(config.strategicModel);
+  if (native) {
+    for (const [id, role] of Object.entries(roles)) {
+      if (!Object.hasOwn(options, id)) continue;
+      if (role === "economy" || role === "both") economic.add(id);
+      if (role === "strategic" || role === "both") strategic.add(id);
+    }
+  }
+  if (economic.size) {
     hints.push(
-      `Prefer ${JSON.stringify(config.economyModel)} for ordinary implementation, routine tool use and straightforward tests whenever capable. Escalate for substantive complexity, including difficult diagnosis after a test or tool result.`
+      `Prefer ${[...economic].map((id) => JSON.stringify(id)).join(", ")} for ordinary implementation, routine tool use and straightforward tests whenever capable. Escalate for substantive complexity, including difficult diagnosis after a test or tool result.`
     );
   }
-  if (config.strategicModel && Object.hasOwn(options, config.strategicModel)) {
+  if (strategic.size) {
     hints.push(
-      `Prefer ${JSON.stringify(config.strategicModel)} for substantial architectural decisions, planning and strategic review, not routine execution.`
+      `Prefer ${[...strategic].map((id) => JSON.stringify(id)).join(", ")} for substantial architectural decisions, planning and strategic review, not routine execution.`
     );
   }
   const roleHints = {
@@ -169,7 +183,7 @@ export function phaseDecisionInstructions(
   for (const [id, role] of Object.entries(config.modelRoles ?? {})) {
     if (Object.hasOwn(options, id) && Object.hasOwn(roleHints, role)) {
       hints.push(
-        `${JSON.stringify(id)} specializes in ${roleHints[role]}; select only when relevant.`
+        `${JSON.stringify(id)} specializes in ${roleHints[role as keyof typeof roleHints]}; select only when relevant.`
       );
     }
   }
