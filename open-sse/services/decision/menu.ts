@@ -239,6 +239,7 @@ export function describeDecisionMenu(
   includeModelCosts = false,
   nativeCatalogRates = false
 ): Record<string, string> {
+  const nativeRates = includeModelCosts && nativeCatalogRates;
   const costs = new Map<string, number>();
   const groups = new Map<string, typeof candidates>();
   const selected = new Set(menu);
@@ -247,27 +248,30 @@ export function describeDecisionMenu(
     let group = groups.get(item.model);
     if (!group) groups.set(item.model, (group = []));
     group.push(item);
+    if (nativeRates) continue; // Native evidence uses unblended input/output rates, not cost ranks.
     const cost = item.costPer1MTokens;
     if (item.pricingSource === "unknown") continue;
     if (!Number.isFinite(cost) || cost < 0) continue;
     costs.set(item.model, Math.min(costs.get(item.model) ?? Infinity, cost));
   }
-  const ranked = [...new Set(menu.map((id) => costs.get(id)).filter((c) => c !== undefined))].sort(
+  const ranked = nativeRates ? [] : [...new Set(menu.map((id) => costs.get(id)).filter((c) => c !== undefined))].sort(
     (a, b) => a - b
   );
   const costRanks = new Map(ranked.map((cost, index) => [cost, index + 1]));
   return Object.fromEntries(
     menu.map((id) => {
       const group = groups.get(id) ?? [];
-      const operator =
-        (descriptions && Object.hasOwn(descriptions, id) ? descriptions[id] : undefined) ??
-        group
-          .map((item) => {
-            const key = `${item.provider}/${id}`;
-            return descriptions && Object.hasOwn(descriptions, key) ? descriptions[key] : undefined;
-          })
-          .find(Boolean);
-      if (includeModelCosts && nativeCatalogRates) {
+      let operator = descriptions && Object.hasOwn(descriptions, id) ? descriptions[id] : undefined;
+      if (operator === undefined && descriptions) {
+        for (const item of group) {
+          const key = `${item.provider}/${id}`;
+          if (Object.hasOwn(descriptions, key) && descriptions[key]) {
+            operator = descriptions[key];
+            break;
+          }
+        }
+      }
+      if (nativeRates) {
         const rates = describeNativeCatalogRates(group);
         // Distinguish route metadata without changing the accepted semantic key.
         // Never include account identity or make a provider-specific price promise.

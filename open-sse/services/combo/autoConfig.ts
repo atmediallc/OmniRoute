@@ -20,8 +20,8 @@ function readRoutingStrategy(source: Record<string, unknown>): string {
   return "rules";
 }
 
-/** Membership is independent of decider health/validation. Invalid stored
- * Jev settings may fall back to Rules, never to unconfigured catalog models. */
+/** Membership is independent of decider health/validation. Disabled Jev may
+ * fall back within Steps; invalid native policy is refused before dispatch. */
 export function isJevStepConfig(source: Record<string, unknown>): boolean {
   return readRoutingStrategy(source) === "decision" &&
     isRecord(source.decision) &&

@@ -667,3 +667,18 @@ test("empty Jev Steps cannot expand to catalog models", async () => {
   }, ["restricted-account"]);
   assert.deepEqual(invalid, []);
 });
+
+
+test("invalid native Jev policy cannot fall through to ordinary dispatch", async () => {
+  const deps = baseDeps((async () => {
+    assert.fail("invalid Jev policy must not build or dispatch candidates");
+  }) as never);
+  deps.combo.config = {
+    routerStrategy: "decision",
+    decision: { decider: "systemone", maxCandidates: -1, decisionOnlyModels: ["gpt-4o"] },
+  };
+  const result = await resolveAutoStrategyOrder(deps);
+  assert.ok("earlyResponse" in result);
+  assert.equal(result.earlyResponse.status, 503);
+  assert.match(await result.earlyResponse.text(), /Invalid Jev configuration/);
+});

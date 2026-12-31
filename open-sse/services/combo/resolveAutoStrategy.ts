@@ -356,6 +356,9 @@ export async function resolveAutoStrategyOrder(
   let decisionExecutionFeedback: ((winner: ResolvedComboTarget) => void) | undefined;
 
   const initialAutoConfig = parseAutoConfig(combo, orderedTargets);
+  if (initialAutoConfig.followSteps && !initialAutoConfig.decisionConfig?.valid) {
+    return { earlyResponse: unavailableResponse(503, "Invalid Jev configuration; correct the combo settings") };
+  }
   const nativeDecision = usesNativeDecision(initialAutoConfig);
   const mediaRequirements = deriveRequestCompatibilityRequirements(body);
   const requestHasTools = nativeDecision

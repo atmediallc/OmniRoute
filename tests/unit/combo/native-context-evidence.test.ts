@@ -100,3 +100,15 @@ test("shared model context is neutral if any eligible provider has no evidence",
   });
   assert.equal(limits.has("flash"), false);
 });
+
+
+test("optional context evidence arriving after a blocked event loop is not accepted", async () => {
+  const limits = await collectNativeContextLimits(["sol-medium"], candidates, {}, {
+    timeoutMs: 5,
+    lookup: async () => {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+      return { window: 500000, input: 400000 };
+    },
+  });
+  assert.equal(limits.size, 0);
+});

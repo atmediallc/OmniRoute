@@ -37,11 +37,16 @@ export class DecisionSingleFlight {
         return { result: decisionFailure("cooldown"), joined: false };
       }
       const controller = new AbortController();
+      const expiresAt = performance.now() + timeoutMs;
+      const expired = () => performance.now() >= expiresAt;
+      const expire = () => {
+        controller.abort(DECISION_DEADLINE_EXPIRED);
+        return decisionFailure("timeout");
+      };
       let timer: ReturnType<typeof setTimeout>;
       const deadline = new Promise<DecisionChoiceResult>((resolve) => {
         timer = setTimeout(() => {
-          resolve(decisionFailure("timeout"));
-          controller.abort(DECISION_DEADLINE_EXPIRED);
+          resolve(expire());
         }, timeoutMs);
       });
       const created: Flight = {
@@ -50,10 +55,12 @@ export class DecisionSingleFlight {
         promise: Promise.race([
           deadline,
           Promise.resolve()
-            .then(() =>
-              controller.signal.aborted ? decisionFailure("refused") : execute(controller.signal)
-            )
-            .catch(() => decisionFailure("network_error")),
+            .then(() => {
+              if (expired()) return expire();
+              return controller.signal.aborted ? decisionFailure("refused") : execute(controller.signal);
+            })
+            .then((result) => expired() ? expire() : result)
+            .catch(() => expired() ? expire() : decisionFailure("network_error")),
         ]).finally(() => {
           clearTimeout(timer);
           if (this.active.get(key) === created) this.active.delete(key);
@@ -77,7 +84,7 @@ export class DecisionSingleFlight {
             }),
           ])
         : await current.promise;
-      return { result, joined };
+      return { result: signal?.aborted ? decisionFailure("refused") : result, joined };
     } finally {
       detach?.();
       current.waiters -= 1;

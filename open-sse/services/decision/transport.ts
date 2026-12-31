@@ -152,8 +152,8 @@ function retryAfterMs(value: string | null, now: number): number | undefined {
 /** One decision round trip. Never throws. */
 export async function postDecisionJson(options: DecisionPostOptions): Promise<DecisionPostResult> {
   const now = options.now ?? Date.now;
-  const startedAt = now();
-  const elapsed = () => Math.max(0, now() - startedAt);
+  const startedAt = performance.now();
+  const elapsed = () => Math.max(0, Math.round(performance.now() - startedAt));
   if (options.signal?.aborted) return { ok: false, reason: "timeout", latencyMs: 0 };
 
   const controller = new AbortController();
@@ -175,6 +175,8 @@ export async function postDecisionJson(options: DecisionPostOptions): Promise<De
     options.timeoutMs > 0 && options.timeoutMs <= MAX_DECISION_TIMEOUT_MS
       ? options.timeoutMs
       : DEFAULT_DECISION_TIMEOUT_MS;
+  const expiresAt = startedAt + timeoutMs;
+  const expired = () => controller.signal.aborted || options.signal?.aborted || performance.now() >= expiresAt;
   const timer = setTimeout(() => stop("timeout"), timeoutMs);
 
   const operation = async (): Promise<unknown> => {
@@ -191,7 +193,8 @@ export async function postDecisionJson(options: DecisionPostOptions): Promise<De
       signal: controller.signal,
       redirect: "error",
     });
-    if (controller.signal.aborted) {
+    if (expired()) {
+      controller.abort();
       cancelBody(response);
       throw new DecisionTransportError("timeout");
     }
@@ -215,8 +218,16 @@ export async function postDecisionJson(options: DecisionPostOptions): Promise<De
 
   try {
     const data = await Promise.race([operation(), stopped]);
+    if (expired()) {
+      controller.abort();
+      return { ok: false, reason: "timeout", latencyMs: elapsed() };
+    }
     return { ok: true, data, latencyMs: elapsed() };
   } catch (error) {
+    if (expired()) {
+      controller.abort();
+      return { ok: false, reason: "timeout", latencyMs: elapsed() };
+    }
     const failure =
       error instanceof DecisionTransportError
         ? (error as DecisionTransportError & { status?: number; retryAfterMs?: number })

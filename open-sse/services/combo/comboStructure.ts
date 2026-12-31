@@ -387,7 +387,7 @@ export function resolveNestedComboTargets(
 
   for (const step of runtimeSteps) {
     if (step.kind === "combo-ref") {
-      resolved.push(...expandRuntimeStep(step, allCombos, new Set(visited), depth, path, maxDepth, budget));
+      resolved.push(...expandRuntimeStep(step, allCombos, visited, depth, path, maxDepth, budget));
       continue;
     }
     resolved.push(step);

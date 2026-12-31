@@ -105,7 +105,9 @@ export async function collectNativeContextLimits(
   if (!pending.length) return resolved;
   const routeLimits = new Map<string, Map<string, ContextLimits>>();
   const timeoutMs = Math.min(100, Math.max(1, positiveContextLimit(options.timeoutMs) ?? 100));
+  const expiresAt = performance.now() + timeoutMs;
   let closed = false;
+  const stopped = () => closed || signal?.aborted || performance.now() >= expiresAt;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let detach: (() => void) | undefined;
   const stop = new Promise<void>((resolve) => {
@@ -122,9 +124,9 @@ export async function collectNativeContextLimits(
       stop,
       Promise.all(pending.map(async ({ model, provider }) => {
         try {
-          if (closed || signal?.aborted) return;
+          if (stopped()) return;
           const limits = await lookup({ provider, model }, request);
-          if (closed || signal?.aborted || !limits) return;
+          if (stopped() || !limits) return;
           const window = positiveContextLimit(limits.window);
           const input = positiveContextLimit(limits.input);
           let known = routeLimits.get(model);
@@ -140,6 +142,7 @@ export async function collectNativeContextLimits(
     if (timer !== undefined) clearTimeout(timer);
     detach?.();
   }
+  if (signal?.aborted) return resolved;
   for (const [model, group] of providers) {
     const known = routeLimits.get(model);
     if (!known || known.size !== group.size) continue;
