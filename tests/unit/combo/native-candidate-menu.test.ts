@@ -46,3 +46,30 @@ test("multi-role configuration and duplicate accounts stay bounded and stable", 
   assert.deepEqual(result, ["cheap", "strong", "cheap2"]);
   assert.deepEqual(selectNativeMenu(pool, 3, preferences), result);
 });
+
+test("provider diversity considers every route of a shared model", () => {
+  const pool = [
+    { model: "shared", provider: "a" },
+    { model: "shared", provider: "b" },
+    { model: "duplicate-provider", provider: "b" },
+    { model: "diverse", provider: "c" },
+  ];
+  assert.deepEqual(selectNativeMenu(pool, 2, { economyModel: "shared" }), ["shared", "diverse"]);
+});
+
+test("overflow preserves membership, uniqueness and order over deterministic pools", () => {
+  for (let n = 2; n <= 200; n++) {
+    const pool = Array.from({ length: n * 3 }, (_, i) => ({
+      model: `model-${i % n}`, provider: `provider-${i % 7}`,
+      pricingSource: "catalog" as const, costPer1MTokens: i % 11,
+    }));
+    const ids = [...new Set(pool.map(c => c.model))];
+    const limit = Math.min(50, Math.max(2, n % 51));
+    const result = selectNativeMenu(pool, limit, { economyModel: ids[n - 1], strategicModel: ids[n - 2] });
+    assert.equal(result.length, Math.min(n, limit));
+    assert.equal(new Set(result).size, result.length);
+    assert.deepEqual(result, ids.filter(id => result.includes(id)));
+    assert.ok(result.includes(ids[n - 1]));
+    assert.ok(result.includes(ids[n - 2]));
+  }
+});

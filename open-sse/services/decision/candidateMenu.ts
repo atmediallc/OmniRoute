@@ -11,57 +11,82 @@ type Preferences = {
   modelRoles?: Record<string, string>;
 };
 
+const ROLE_ORDER = ["economy", "strategic", "advanced", "large-scale", "specialist", "research"] as const;
+
 export function selectNativeMenu(
   candidates: readonly Candidate[],
   limit: number,
   preferences: Preferences
 ): string[] {
-  const unique = new Map<string, Candidate>();
-  for (const candidate of candidates) {
-    if (!unique.has(candidate.model)) unique.set(candidate.model, candidate);
-  }
-  const ids = [...unique.keys()];
-  if (ids.length <= limit) return ids;
+  // The common path needs no role or provider indexing.
+  const ids = new Set<string>();
+  for (const candidate of candidates) ids.add(candidate.model);
+  if (ids.size <= limit) return [...ids];
 
   const selected = new Set<string>();
   const providers = new Set<string>();
-  const add = (id: string | undefined) => {
-    if (id === undefined || selected.size >= limit || !unique.has(id)) return;
-    selected.add(id);
-    const provider = unique.get(id)?.provider;
-    if (provider) providers.add(provider);
-  };
   const roles = preferences.modelRoles ?? {};
-  const roleOf = (id: string) => Object.hasOwn(roles, id) ? roles[id] :
-    id === preferences.economyModel && id === preferences.strategicModel ? "both" :
-    id === preferences.economyModel ? "economy" :
-    id === preferences.strategicModel ? "strategic" : undefined;
-
-  // Reserve representation, not a winning model or a traffic quota.
-  for (const role of ["economy", "strategic", "advanced", "large-scale", "specialist", "research"]) {
-    if (selected.size >= limit) break;
-    const matching = ids.filter(id => roleOf(id) === role ||
-      ((role === "economy" || role === "strategic") && roleOf(id) === "both"));
-    if (!matching.some(id => selected.has(id))) add(matching[0]);
-  }
-
-  // Keep a known low-cost option if capacity remains. Unknown is never free.
-  let cheapest: Candidate | undefined;
-  for (const candidate of candidates) {
-    const cost = candidate.costPer1MTokens;
-    if (candidate.pricingSource !== "catalog" || typeof cost !== "number" ||
-        !Number.isFinite(cost) || cost < 0) continue;
-    if (!cheapest || cost < cheapest.costPer1MTokens!) cheapest = candidate;
-  }
-  add(cheapest?.model);
-  for (const [id, candidate] of unique) {
-    if (selected.size >= limit) break;
-    if (candidate.provider && !providers.has(candidate.provider)) add(id);
-  }
+  const firstByRole = new Map<string, string>();
+  const both = new Set<string>();
+  const routes = new Map<string, Set<string>>();
   for (const id of ids) {
-    if (selected.size >= limit) break;
-    add(id);
+    const role = Object.hasOwn(roles, id) ? roles[id] :
+      id === preferences.economyModel && id === preferences.strategicModel ? "both" :
+      id === preferences.economyModel ? "economy" :
+      id === preferences.strategicModel ? "strategic" : undefined;
+    if (role === "both") {
+      both.add(id);
+      if (!firstByRole.has("economy")) firstByRole.set("economy", id);
+      if (!firstByRole.has("strategic")) firstByRole.set("strategic", id);
+    } else if (role && !firstByRole.has(role)) firstByRole.set(role, id);
   }
-  // Keep the established pool order for all retained entries.
-  return ids.filter(id => selected.has(id));
+  const add = (id: string | undefined) => {
+    if (id !== undefined && selected.size < limit) selected.add(id);
+  };
+  for (const role of ROLE_ORDER) {
+    if ((role === "economy" || role === "strategic") &&
+        [...selected].some(id => both.has(id))) continue;
+    add(firstByRole.get(role));
+    if (selected.size >= limit) break;
+  }
+
+  // Do not build route indexes or scan prices if roles fill the menu.
+  if (selected.size < limit) {
+    let cheapest: Candidate | undefined;
+    for (const candidate of candidates) {
+      if (candidate.provider) {
+        let group = routes.get(candidate.model);
+        if (!group) routes.set(candidate.model, (group = new Set()));
+        group.add(candidate.provider);
+      }
+      const cost = candidate.costPer1MTokens;
+      if (candidate.pricingSource !== "catalog" || typeof cost !== "number" ||
+          !Number.isFinite(cost) || cost < 0) continue;
+      if (!cheapest || cost < cheapest.costPer1MTokens!) cheapest = candidate;
+    }
+    add(cheapest?.model);
+    const recordProviders = (id: string) => {
+      for (const provider of routes.get(id) ?? []) providers.add(provider);
+    };
+    for (const id of selected) recordProviders(id);
+    for (const id of ids) {
+      if (selected.size >= limit) break;
+      if (selected.has(id)) continue;
+      const group = routes.get(id);
+      if (!group) continue;
+      for (const provider of group) {
+        if (!providers.has(provider)) {
+          add(id);
+          recordProviders(id);
+          break;
+        }
+      }
+    }
+    for (const id of ids) {
+      if (selected.size >= limit) break;
+      add(id);
+    }
+  }
+  // Preserve the original order of retained semantic choices.
+  return [...ids].filter(id => selected.has(id));
 }
