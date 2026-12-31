@@ -714,12 +714,10 @@ export async function resolveAutoStrategyOrder(
   const primaryCandidates = healthyCandidates.length > 0 ? healthyCandidates : routableCandidates;
   // Apply the existing Auto pool/recovery policy before Jev sees the menu.
   // The declared fallback tail is unchanged if the preferred pool is exhausted.
-  const selectionCandidates = firstAccountPreferenceTier(
-    usesNativeDecision(autoConfig)
-      ? getSoftBudgetCandidates(primaryCandidates, candidatePool)
-      : primaryCandidates,
-    accountPreferences
-  );
+  const poolCandidates = nativeDecision
+    ? getSoftBudgetCandidates(primaryCandidates, candidatePool)
+    : primaryCandidates;
+  const selectionCandidates = firstAccountPreferenceTier(poolCandidates, accountPreferences);
   // Bound classifier work to an ordinary, admitted route; skip all budgeted
   // requests because their cap does not yet account for an auxiliary leg.
   const classifierModel = nativeDecision && decisionConfig?.valid &&
@@ -800,7 +798,9 @@ export async function resolveAutoStrategyOrder(
             ["accounts", candidates.map((candidate) => candidate.modelStr)],
             ["quota", unfilteredCandidates.map((candidate) => candidate.modelStr)],
             ["budget_and_preferences", routableCandidates.map((candidate) => candidate.modelStr)],
-            ["selection", selectionCandidates.map((candidate) => candidate.modelStr)],
+            ["status_penalty", primaryCandidates.map((candidate) => candidate.modelStr)],
+            ["provider_pool_or_health", poolCandidates.map((candidate) => candidate.modelStr)],
+            ["account_preference_tier", selectionCandidates.map((candidate) => candidate.modelStr)],
           ] as const;
           let previous = new Set(stages[0][1]);
           const losses = [];
@@ -810,7 +810,14 @@ export async function resolveAutoStrategyOrder(
             if (removed.length) losses.push({ stage, count: removed.length, models: removed.slice(0, 20) });
             previous = current;
           }
-          if (losses.length) log.info("COMBO", `Decision admission losses: ${JSON.stringify(losses)}`);
+          if (losses.length) {
+            const poolKeys = new Set(poolCandidates.map((candidate) => candidate.modelStr));
+            const providerPoolExcluded = [...new Set(primaryCandidates
+              .filter((candidate) => candidatePool.length > 0 &&
+                !candidatePool.includes(candidate.provider) && !poolKeys.has(candidate.modelStr))
+              .map((candidate) => candidate.modelStr))];
+            log.info("COMBO", `Decision admission losses: ${JSON.stringify(losses)}; providerPoolExcluded=${JSON.stringify(providerPoolExcluded.slice(0, 20))}; providerPoolExcludedCount=${providerPoolExcluded.length}`);
+          }
         }
       }
       try {

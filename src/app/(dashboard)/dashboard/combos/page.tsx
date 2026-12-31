@@ -145,7 +145,7 @@ import {
   normalizeIntelligentRoutingFilter,
   normalizeIntelligentRoutingConfig,
 } from "@/lib/combos/intelligentRouting";
-import { readDecisionDraft, toDecisionPreviewModels } from "@/lib/combos/decisionModelDraft";
+import { followsDecisionSteps, readDecisionDraft, toDecisionPreviewModels } from "@/lib/combos/decisionModelDraft";
 import { getComboStepTarget } from "@/lib/combos/steps";
 import {
   countComboStepAllowedAccounts,
@@ -918,9 +918,15 @@ function buildCapabilityRoutes(drafts: CapabilityDrafts, isExpertMode: boolean):
       );
       persistStickyRoundRobinLimit(draft.strategy, routeConfig, draft.config);
       persistConnectionAwareExpansion(draft.strategy, routeConfig, draft.config);
-      if (
+      if (isIntelligentBuilderStrategy(draft.strategy) && followsDecisionSteps(routeConfig)) {
+        // Persist the scope, not a snapshot of provider IDs. The runtime uses
+        // the current resolved Steps, including newly added nested combos.
+        routeConfig.candidatePoolMode = "steps";
+        routeConfig.candidatePool = [];
+      } else if (
         isIntelligentBuilderStrategy(draft.strategy) &&
         !isExpertMode &&
+        routeConfig.candidatePoolMode !== "manual" &&
         (!Array.isArray(routeConfig.candidatePool) || routeConfig.candidatePool.length === 0)
       ) {
         const candidates = deriveCandidatePoolFromModels(draft.models);

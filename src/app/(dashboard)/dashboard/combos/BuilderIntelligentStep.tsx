@@ -23,7 +23,7 @@ import {
   type IntelligentRoutingWeights,
 } from "@/lib/combos/intelligentRouting";
 import { isEditableCodingPack } from "@omniroute/open-sse/services/autoCombo/modePacks.ts";
-import { isDecisionRouterStrategy } from "@/lib/combos/decisionModelDraft";
+import { followsDecisionSteps, isDecisionRouterStrategy, readDecisionDraft } from "@/lib/combos/decisionModelDraft";
 import { AI_PROVIDERS } from "@/shared/constants/providers";
 import { compareTr } from "@/shared/utils/turkishText";
 import DecisionModelSection from "./DecisionModelSection";
@@ -212,6 +212,8 @@ export default function BuilderIntelligentStep({
   const codingWeights = isEditableCodingPack(normalizedConfig.modePack);
   const displayedWeights = codingWeights ? normalizeCodingWeights(normalizedConfig.weights, normalizedConfig.modePack) : normalizedConfig.weights;
   const isSlaAwareStrategy = ["sla-aware", "sla"].includes(normalizedConfig.routerStrategy);
+  const nativeJev = strategy === "auto" && isDecisionRouterStrategy(normalizedConfig.routerStrategy) && readDecisionDraft(config).decider === "systemone";
+  const followSteps = nativeJev && followsDecisionSteps(config);
   const providerOptions = toProviderOptions(activeProviders, normalizedConfig.candidatePool);
 
   const updateConfig = (patch: Record<string, unknown>) => {
@@ -223,7 +225,7 @@ export default function BuilderIntelligentStep({
       ? normalizedConfig.candidatePool.filter((entry) => entry !== providerId)
       : [...normalizedConfig.candidatePool, providerId];
 
-    updateConfig({ candidatePool: nextCandidatePool });
+    updateConfig({ candidatePool: nextCandidatePool, ...(nativeJev && { candidatePoolMode: "manual" }) });
   };
 
   return (
@@ -232,7 +234,7 @@ export default function BuilderIntelligentStep({
         <AccountPreferencesEditor
           value={config.accountPreferences}
           providerIds={
-            normalizedConfig.candidatePool.length
+            !followSteps && normalizedConfig.candidatePool.length
               ? normalizedConfig.candidatePool
               : providerOptions.map((provider) => provider.id)
           }
@@ -265,6 +267,31 @@ export default function BuilderIntelligentStep({
       </Card.Section>
 
       <Card.Section>
+        {nativeJev && (
+          <div className="mb-3 space-y-2">
+            <Select
+              label={getI18nOrFallback(t, "decisionCandidateScope", "Candidate source")}
+              value={followSteps ? "steps" : "manual"}
+              onChange={(event) => {
+                if (event.target.value === "steps") {
+                  updateConfig({ candidatePoolMode: "steps", candidatePool: [] });
+                } else {
+                  updateConfig({ candidatePoolMode: "manual" });
+                }
+              }}
+              options={[
+                { value: "steps", label: getI18nOrFallback(t, "decisionFollowSteps", "Follow combo steps (recommended)") },
+                { value: "manual", label: getI18nOrFallback(t, "decisionManualProviders", "Restrict providers manually") },
+              ]}
+            />
+            <p className="text-xs text-text-muted">
+              {followSteps
+                ? getI18nOrFallback(t, "decisionFollowStepsHint", "New Steps join Jev automatically, subject to quota, compatibility, account preferences and the model limit. No catalog expansion.")
+                : getI18nOrFallback(t, "decisionManualProvidersHint", "A saved provider list can omit newly added models. Select Follow combo steps to keep the menu synchronized.")}
+            </p>
+          </div>
+        )}
+        {!followSteps && <>
         <div className="flex items-start justify-between gap-3">
           <div>
             <p className="text-xs font-semibold text-text-main">
@@ -313,6 +340,7 @@ export default function BuilderIntelligentStep({
             );
           })}
         </div>
+        </>}
       </Card.Section>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">

@@ -257,6 +257,7 @@ export const comboRuntimeConfigSchema = z
     relayMode: z.enum(["schema-locked", "standard"]).optional(),
     // Auto-Combo / LKGP Extensions
     candidatePool: z.array(z.string().min(1)).optional(),
+    candidatePoolMode: z.enum(["steps", "manual"]).optional(),
     accountPreferences: z
       .record(
         z.string().trim().min(1).max(200),

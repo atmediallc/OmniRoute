@@ -940,6 +940,9 @@ function hasOperatorDefinedAutoPool(
   localAutoConfig: Record<string, unknown>,
   combo: AutoComboLike
 ): boolean {
+  // Explicit Steps mode is closed to catalog expansion even after the last
+  // configured step is removed; it is not a request for all catalog models.
+  if (localAutoConfig.candidatePoolMode === "steps") return true;
   if (Array.isArray(localAutoConfig.candidatePool) && localAutoConfig.candidatePool.length > 0) {
     return true;
   }

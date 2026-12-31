@@ -245,3 +245,14 @@ export function decisionDescriptionRows(
   }
   return [...rows.entries()].map(([key, inMenu]) => ({ key, inMenu }));
 }
+
+
+/** Legacy non-empty pools remain manual until the operator explicitly opts in.
+ * New native Jev drafts with no saved provider restriction follow Steps. */
+export function followsDecisionSteps(config: unknown): boolean {
+  if (!isRecord(config) || config.routerStrategy !== "decision" ||
+      readDecisionDraft(config).decider !== "systemone") return false;
+  if (config.candidatePoolMode === "steps") return true;
+  if (config.candidatePoolMode === "manual") return false;
+  return !Array.isArray(config.candidatePool) || config.candidatePool.length === 0;
+}
