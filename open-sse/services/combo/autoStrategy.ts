@@ -21,6 +21,7 @@
  */
 
 import { isRecord } from "./comboData.ts";
+import { isJevStepConfig } from "./autoConfig.ts";
 import { activeAnalysisConnections, admitAnalysisConnections } from "../decision/analysisInventoryAdmission.ts";
 import { logger } from "../../utils/logger.ts";
 import { sanitizeErrorMessage } from "../../utils/error.ts";
@@ -940,9 +941,8 @@ function hasOperatorDefinedAutoPool(
   localAutoConfig: Record<string, unknown>,
   combo: AutoComboLike
 ): boolean {
-  // Explicit Steps mode is closed to catalog expansion even after the last
-  // configured step is removed; it is not a request for all catalog models.
-  if (localAutoConfig.candidatePoolMode === "steps") return true;
+  // Removing the last Jev step must never expand to the active catalog.
+  if (isJevStepConfig(localAutoConfig)) return true;
   if (Array.isArray(localAutoConfig.candidatePool) && localAutoConfig.candidatePool.length > 0) {
     return true;
   }

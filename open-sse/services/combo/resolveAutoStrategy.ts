@@ -717,7 +717,7 @@ export async function resolveAutoStrategyOrder(
   const poolCandidates = nativeDecision
     ? getSoftBudgetCandidates(primaryCandidates, candidatePool)
     : primaryCandidates;
-  const selectionCandidates = nativeDecision && autoConfig.candidatePoolMode === "steps"
+  const selectionCandidates = nativeDecision && autoConfig.followSteps
     ? firstDecisionModelAccountTier(poolCandidates, accountPreferences)
     : firstAccountPreferenceTier(poolCandidates, accountPreferences);
   // Bound classifier work to an ordinary, admitted route; skip all budgeted

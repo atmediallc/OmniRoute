@@ -12,6 +12,24 @@ import { resolveAutoResetWindowConfig, resolveSlaRoutingPolicy } from "./quotaSc
 import type { ComboLike, ResolvedComboTarget } from "./types.ts";
 import { isRegisteredFeatureFlagEnabled } from "../../utils/registeredFeatureFlag.ts";
 
+function readRoutingStrategy(source: Record<string, unknown>): string {
+  for (const key of ["routerStrategy", "routingStrategy", "strategyName"]) {
+    const value = source[key];
+    if (typeof value === "string") return value;
+  }
+  return "rules";
+}
+
+function isJevDecision(strategy: string, decision: ReturnType<typeof resolveDecisionRoutingConfig>): boolean {
+  return strategy === "decision" && decision?.valid === true && decision.config.decider === "systemone";
+}
+
+/** Keep the native combo inventory closed, including an empty resolved pool. */
+export function isJevStepConfig(source: Record<string, unknown>): boolean {
+  return readRoutingStrategy(source) === "decision" &&
+    isJevDecision("decision", resolveDecisionRoutingConfig(source.decision));
+}
+
 export function usesNativeDecision(auto: ReturnType<typeof parseAutoConfig> | null): boolean {
   return (
     auto?.routingStrategy === "decision" &&
@@ -40,20 +58,13 @@ export function parseAutoConfig(combo: ComboLike, eligibleTargets: ResolvedCombo
   const autoConfigSource: Record<string, unknown> = isRecord(rawAutoConfigSource)
     ? rawAutoConfigSource
     : {};
-  const routingStrategy =
-    typeof autoConfigSource.routerStrategy === "string"
-      ? autoConfigSource.routerStrategy
-      : typeof autoConfigSource.routingStrategy === "string"
-        ? autoConfigSource.routingStrategy
-        : typeof autoConfigSource.strategyName === "string"
-          ? autoConfigSource.strategyName
-          : "rules";
+  const routingStrategy = readRoutingStrategy(autoConfigSource);
+  const decisionConfig = resolveDecisionRoutingConfig(autoConfigSource.decision);
 
-  // A live Steps pool follows resolved models (including nested references),
-  // never a stale provider snapshot. Legacy/manual lists retain their meaning.
-  const candidatePoolMode = autoConfigSource.candidatePoolMode === "steps" ? "steps" : "manual";
-  const candidatePool = candidatePoolMode === "steps"
-    ? [] // The admitted Steps are the pool; no second provider/alias filter.
+  // Native Jev uses current resolved Steps, never a second provider snapshot.
+  const followSteps = isJevDecision(routingStrategy, decisionConfig);
+  const candidatePool = followSteps
+    ? [] // No duplicate provider/alias filter.
     : Array.isArray(autoConfigSource.candidatePool)
       ? autoConfigSource.candidatePool
       : [...new Set(eligibleTargets.map((target) => target.provider))];
@@ -82,11 +93,10 @@ export function parseAutoConfig(combo: ComboLike, eligibleTargets: ResolvedCombo
   const resetWindowConfig = resolveAutoResetWindowConfig(autoConfigSource);
   const slaPolicy = resolveSlaRoutingPolicy(autoConfigSource);
   const nadirConfig = resolveNadirRoutingConfig(autoConfigSource.nadir);
-  const decisionConfig = resolveDecisionRoutingConfig(autoConfigSource.decision);
 
   return {
     routingStrategy,
-    candidatePoolMode,
+    followSteps,
     candidatePool,
     weights,
     explorationRate,

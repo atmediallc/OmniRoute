@@ -236,10 +236,12 @@ export function toDecisionPreviewModels(steps: unknown[]): string[] {
 export function decisionDescriptionRows(
   menu: string[],
   descriptions: Record<string, string> | undefined,
-  pendingKeys: string[]
+  pendingKeys: string[],
+  includeOutsideMenu = true
 ): Array<{ key: string; inMenu: boolean }> {
   const rows = new Map<string, boolean>();
   for (const id of menu) rows.set(id, true);
+  if (!includeOutsideMenu) return [...rows.keys()].map((key) => ({ key, inMenu: true }));
   for (const key of [...Object.keys(descriptions ?? {}), ...pendingKeys]) {
     if (!rows.has(key)) rows.set(key, false);
   }
@@ -247,12 +249,8 @@ export function decisionDescriptionRows(
 }
 
 
-/** Legacy non-empty pools remain manual until the operator explicitly opts in.
- * New native Jev drafts with no saved provider restriction follow Steps. */
+/** Native Jev always follows Steps; no separate provider selector. */
 export function followsDecisionSteps(config: unknown): boolean {
-  if (!isRecord(config) || config.routerStrategy !== "decision" ||
-      readDecisionDraft(config).decider !== "systemone") return false;
-  if (config.candidatePoolMode === "steps") return true;
-  if (config.candidatePoolMode === "manual") return false;
-  return !Array.isArray(config.candidatePool) || config.candidatePool.length === 0;
+  return isRecord(config) && config.routerStrategy === "decision" &&
+    readDecisionDraft(config).decider === "systemone";
 }

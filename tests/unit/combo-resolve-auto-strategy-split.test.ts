@@ -579,7 +579,7 @@ test("scoreAutoTargets: the always-on complexity hint (#13386) moves tierAffinit
   }
 });
 
-test("native decision receives the configured provider pool before ordinary recovery", async () => {
+test("native decision automatically follows current steps rather than stale providers", async () => {
   const previousStrategy = getStrategy("decision");
   const flags = globalThis as Record<symbol, unknown>;
   const flagKey = Symbol.for("omniroute.featureFlagResolver");
@@ -619,13 +619,8 @@ test("native decision receives the configured provider pool before ordinary reco
     deps.body = { input: "Review architecture " + "x".repeat(4000) };
     const result = await resolveAutoStrategyOrder(deps);
     assert.ok("orderedTargets" in result);
-    assert.deepEqual(offeredProviders, ["openai"]);
-    assert.ok((offeredInputTokens ?? 0) > 100);
-
-    deps.combo.config = { ...deps.combo.config, candidatePoolMode: "steps" };
-    const followed = await resolveAutoStrategyOrder(deps);
-    assert.ok("orderedTargets" in followed);
     assert.deepEqual(new Set(offeredProviders), new Set(["openai", "anthropic"]));
+    assert.ok((offeredInputTokens ?? 0) > 100);
 
     deps.combo.config = { ...deps.combo.config, accountPreferences: { "account-a": "preferred" } };
     const withPreferences = await resolveAutoStrategyOrder(deps);

@@ -23,7 +23,7 @@ import {
   type IntelligentRoutingWeights,
 } from "@/lib/combos/intelligentRouting";
 import { isEditableCodingPack } from "@omniroute/open-sse/services/autoCombo/modePacks.ts";
-import { followsDecisionSteps, isDecisionRouterStrategy, readDecisionDraft } from "@/lib/combos/decisionModelDraft";
+import { followsDecisionSteps, isDecisionRouterStrategy } from "@/lib/combos/decisionModelDraft";
 import { AI_PROVIDERS } from "@/shared/constants/providers";
 import { compareTr } from "@/shared/utils/turkishText";
 import DecisionModelSection from "./DecisionModelSection";
@@ -212,9 +212,8 @@ export default function BuilderIntelligentStep({
   const codingWeights = isEditableCodingPack(normalizedConfig.modePack);
   const displayedWeights = codingWeights ? normalizeCodingWeights(normalizedConfig.weights, normalizedConfig.modePack) : normalizedConfig.weights;
   const isSlaAwareStrategy = ["sla-aware", "sla"].includes(normalizedConfig.routerStrategy);
-  const nativeJev = strategy === "auto" && isDecisionRouterStrategy(normalizedConfig.routerStrategy) && readDecisionDraft(config).decider === "systemone";
-  const followSteps = nativeJev && followsDecisionSteps(config);
-  const providerOptions = toProviderOptions(activeProviders, normalizedConfig.candidatePool);
+  const followSteps = strategy === "auto" && followsDecisionSteps(config);
+  const providerOptions = toProviderOptions(activeProviders, followSteps ? [] : normalizedConfig.candidatePool);
 
   const updateConfig = (patch: Record<string, unknown>) => {
     onChange(applyIntelligentRoutingConfigPatch(config, patch));
@@ -225,7 +224,7 @@ export default function BuilderIntelligentStep({
       ? normalizedConfig.candidatePool.filter((entry) => entry !== providerId)
       : [...normalizedConfig.candidatePool, providerId];
 
-    updateConfig({ candidatePool: nextCandidatePool, ...((nativeJev || config.candidatePoolMode === "steps") && { candidatePoolMode: "manual" }) });
+    updateConfig({ candidatePool: nextCandidatePool });
   };
 
   return (
@@ -266,32 +265,8 @@ export default function BuilderIntelligentStep({
         </div>
       </Card.Section>
 
-      <Card.Section>
-        {nativeJev && (
-          <div className="mb-3 space-y-2">
-            <Select
-              label={getI18nOrFallback(t, "decisionCandidateScope", "Candidate source")}
-              value={followSteps ? "steps" : "manual"}
-              onChange={(event) => {
-                if (event.target.value === "steps") {
-                  updateConfig({ candidatePoolMode: "steps", candidatePool: [] });
-                } else {
-                  updateConfig({ candidatePoolMode: "manual" });
-                }
-              }}
-              options={[
-                { value: "steps", label: getI18nOrFallback(t, "decisionFollowSteps", "Follow combo steps (recommended)") },
-                { value: "manual", label: getI18nOrFallback(t, "decisionManualProviders", "Restrict providers manually") },
-              ]}
-            />
-            <p className="text-xs text-text-muted">
-              {followSteps
-                ? getI18nOrFallback(t, "decisionFollowStepsHint", "New Steps join Jev automatically, subject to quota, compatibility and the model limit. Preferred accounts rank within each model; reserve and excluded accounts remain restricted. No catalog expansion.")
-                : getI18nOrFallback(t, "decisionManualProvidersHint", "A saved provider list can omit newly added models. Select Follow combo steps to keep the menu synchronized.")}
-            </p>
-          </div>
-        )}
-        {!followSteps && <>
+      {!followSteps && (
+        <Card.Section>
           <div className="flex items-start justify-between gap-3">
             <div>
               <p className="text-xs font-semibold text-text-main">
@@ -311,14 +286,14 @@ export default function BuilderIntelligentStep({
                 : "All active providers"}
             </span>
           </div>
-
+  
           <div className="mt-3 flex flex-wrap gap-2">
             {providerOptions.length === 0 && (
               <span className="text-xs text-text-muted">
                 {getI18nOrFallback(t, "candidatePoolEmpty", "No active providers available yet.")}
               </span>
             )}
-
+  
             {providerOptions.map((provider) => {
               const isSelected = normalizedConfig.candidatePool.includes(provider.id);
               return (
@@ -340,8 +315,8 @@ export default function BuilderIntelligentStep({
               );
             })}
           </div>
-        </>}
-      </Card.Section>
+        </Card.Section>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         <Card.Section>

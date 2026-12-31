@@ -918,15 +918,12 @@ function buildCapabilityRoutes(drafts: CapabilityDrafts, isExpertMode: boolean):
       );
       persistStickyRoundRobinLimit(draft.strategy, routeConfig, draft.config);
       persistConnectionAwareExpansion(draft.strategy, routeConfig, draft.config);
-      if (isIntelligentBuilderStrategy(draft.strategy) && followsDecisionSteps(routeConfig)) {
-        // Persist the scope, not a snapshot of provider IDs. The runtime uses
-        // the current resolved Steps, including newly added nested combos.
-        routeConfig.candidatePoolMode = "steps";
-        routeConfig.candidatePool = [];
+      if (draft.strategy === "auto" && followsDecisionSteps(routeConfig)) {
+        // Steps are authoritative; do not persist a second provider snapshot.
+        delete routeConfig.candidatePool;
       } else if (
         isIntelligentBuilderStrategy(draft.strategy) &&
         !isExpertMode &&
-        routeConfig.candidatePoolMode !== "manual" &&
         (!Array.isArray(routeConfig.candidatePool) || routeConfig.candidatePool.length === 0)
       ) {
         const candidates = deriveCandidatePoolFromModels(draft.models);
@@ -5330,9 +5327,11 @@ function ComboFormModal({
                         {getI18nOrFallback(t, "candidateProviderPoolLabel", "Provider pool")}
                       </dt>
                       <dd className="text-text-main mt-1">
-                        {intelligentConfig.candidatePool.length > 0
-                          ? intelligentConfig.candidatePool.length
-                          : getI18nOrFallback(t, "candidatePoolAllProviders", "All providers")}
+                        {strategy === "auto" && followsDecisionSteps(config)
+                          ? getI18nOrFallback(t, "decisionStepsAutomatic", "Automatic (combo steps)")
+                          : intelligentConfig.candidatePool.length > 0
+                            ? intelligentConfig.candidatePool.length
+                            : getI18nOrFallback(t, "candidatePoolAllProviders", "All providers")}
                       </dd>
                     </div>
                     {intelligentConfig.routerStrategy === "decision" && (

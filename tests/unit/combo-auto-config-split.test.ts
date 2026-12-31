@@ -131,15 +131,15 @@ test("decision config: absent stays undefined; valid parses; plain-text apiKey i
 });
 
 
-test("Steps mode tracks new providers instead of a stale saved pool", () => {
+test("Jev follows Steps automatically despite legacy provider snapshots", () => {
   const config = { routerStrategy: "decision", decision: { decider: "systemone" },
-    candidatePool: ["openai"], candidatePoolMode: "steps" };
+    candidatePool: ["openai"] };
   const combo = { name: "programar", config } as never;
   const models = [target("openai", "gpt"), target("orcarouter", "deepseek/deepseek-v4.1-flash-1214-free")];
-  assert.equal(parseAutoConfig(combo, models).candidatePoolMode, "steps");
+  assert.equal(parseAutoConfig(combo, models).followSteps, true);
   assert.deepEqual(parseAutoConfig(combo, models).candidatePool, []);
   assert.deepEqual(parseAutoConfig(combo, models.slice(1)).candidatePool, []);
   assert.deepEqual(parseAutoConfig(combo, []).candidatePool, []);
-  assert.deepEqual(parseAutoConfig({ name: "programar", config: { ...config, candidatePoolMode: "manual" } } as never, models).candidatePool, ["openai"]);
+  assert.deepEqual(parseAutoConfig({ name: "programar", config: { ...config, routerStrategy: "rules" } } as never, models).candidatePool, ["openai"]);
   assert.deepEqual(config.candidatePool, ["openai"]);
 });

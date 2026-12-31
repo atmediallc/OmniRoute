@@ -89,13 +89,19 @@ describe("decision model drafts", () => {
 });
 
 
-describe("Jev candidate source", () => {
-  it("defaults new native drafts to Steps and preserves legacy manual scopes", () => {
+describe("automatic Jev inventory", () => {
+  it("follows Steps even with legacy provider settings, without changing other routers", () => {
     const config = { routerStrategy: "decision", decision: { decider: "systemone" } };
     expect(followsDecisionSteps(config)).toBe(true);
-    expect(followsDecisionSteps({ ...config, candidatePool: ["openai"] })).toBe(false);
-    expect(followsDecisionSteps({ ...config, candidatePool: ["openai"], candidatePoolMode: "steps" })).toBe(true);
-    expect(followsDecisionSteps({ ...config, candidatePoolMode: "manual" })).toBe(false);
+    expect(followsDecisionSteps({ ...config, candidatePool: ["openai"] })).toBe(true);
     expect(followsDecisionSteps({ ...config, routerStrategy: "rules" })).toBe(false);
+    expect(followsDecisionSteps({ ...config, decision: { decider: "http" } })).toBe(false);
+  });
+
+  it("adds and removes rows from the current menu, ignoring stored orphan roles", () => {
+    const descriptions = { sol: "Advanced", deepseek: "Economy" };
+    expect(decisionDescriptionRows(["sol", "deepseek"], descriptions, [], false).map(r => r.key)).toEqual(["sol", "deepseek"]);
+    expect(decisionDescriptionRows(["deepseek", "terra"], descriptions, ["sol"], false).map(r => r.key)).toEqual(["deepseek", "terra"]);
+    expect(decisionDescriptionRows([], descriptions, ["sol"], false)).toEqual([]);
   });
 });

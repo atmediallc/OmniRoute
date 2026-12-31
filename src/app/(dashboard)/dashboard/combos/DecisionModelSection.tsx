@@ -585,7 +585,7 @@ function DecisionDescriptions({
     ...(draft.economyModel ? [draft.economyModel] : []),
     ...(draft.strategicModel ? [draft.strategicModel] : []),
     ...Object.keys(draft.modelRoles ?? {}),
-  ]);
+  ], draft.decider !== "systemone");
   const descriptionCount = Object.keys(draft.descriptions ?? {}).length;
   const addKey = () => {
     const key = newKey.trim();
@@ -642,14 +642,16 @@ function DecisionDescriptions({
             onChange={onChange}
           />
         ))}
-        <details>
-          <summary className="cursor-pointer text-xs text-text-muted">
-            {getI18nOrFallback(t, "decisionAddCustomDescription", "Add custom model description")}
-          </summary>
-          <div className="mt-2">
-            <AddDescriptionKey t={t} value={newKey} onValue={setNewKey} onAdd={addKey} />
-          </div>
-        </details>
+        {draft.decider !== "systemone" && (
+          <details>
+            <summary className="cursor-pointer text-xs text-text-muted">
+              {getI18nOrFallback(t, "decisionAddCustomDescription", "Add custom model description")}
+            </summary>
+            <div className="mt-2">
+              <AddDescriptionKey t={t} value={newKey} onValue={setNewKey} onAdd={addKey} />
+            </div>
+          </details>
+        )}
       </div>
       <p className="mt-2 text-xs text-warning">
         {getI18nOrFallback(
@@ -864,14 +866,14 @@ function DecisionTestPanel({
 
 /** Generated menu texts (cost rank), fetched after a short debounce and never stored. */
 function useDecisionPreview(stepModels: string[]): DecisionPreviewResult | null {
-  const [preview, setPreview] = useState<DecisionPreviewResult | null>(null);
+  const [preview, setPreview] = useState<{ key: string; result: DecisionPreviewResult } | null>(null);
   const modelsKey = stepModels.join("\n");
   useEffect(() => {
     let cancelled = false;
     const timer = setTimeout(() => {
       postPreview({ models: modelsKey ? modelsKey.split("\n") : [] })
         .then((result) => {
-          if (!cancelled) setPreview(result);
+          if (!cancelled) setPreview({ key: modelsKey, result });
         })
         .catch(() => {
           if (!cancelled) setPreview(null);
@@ -882,7 +884,7 @@ function useDecisionPreview(stepModels: string[]): DecisionPreviewResult | null 
       clearTimeout(timer);
     };
   }, [modelsKey]);
-  return preview;
+  return preview?.key === modelsKey ? preview.result : null;
 }
 
 /**
