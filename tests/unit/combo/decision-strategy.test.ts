@@ -1324,3 +1324,29 @@ test("native Jev never receives a reported exhausted model when other models are
   assert.deepEqual(Object.keys(spy.requests[0].options), ["capable", "other"]);
   assert.equal(result.acceptedDecisionModel, "capable");
 });
+
+test("native Choice receives distinct next-work states for the same goal", async () => {
+  const requests: DecisionChoiceRequest[] = [];
+  const strategy = new DecisionStrategyImpl({ fallback: rules, isEnabled: () => true,
+    createDecider: () => async (request) => {
+      requests.push(request);
+      return picked(request.state.includes("test_failure") ? "capable" : "cheap");
+    },
+  });
+  const make = (progress: string, output: string, exit_code: number) => ({ messages: [
+    { role: "user", content: "Implement and verify the cache" },
+    { role: "assistant", content: progress },
+    { role: "tool", content: output, exit_code },
+  ] });
+  const config = { decider: "systemone", taskIntelligence: { mode: "semantic", model: "p/cheap" } };
+  const routine = await strategy.selectAsync(pool, context(config, make("I will run a routine check.", "ok", 0)));
+  const failure = await strategy.selectAsync(pool, context(config, make("I need to diagnose the failing check.", "AssertionError PRIVATE_OUTPUT", 1)));
+  assert.equal(requests.length, 2);
+  assert.notEqual(requests[0].state, requests[1].state);
+  assert.equal(routine.acceptedDecisionModel, "cheap");
+  assert.equal(failure.acceptedDecisionModel, "capable");
+  assert.match(routine.reason, /agentState=direct/);
+  assert.match(failure.reason, /agentState=direct/);
+  assert.doesNotMatch(JSON.stringify(requests), /PRIVATE_OUTPUT/);
+  assert.doesNotMatch(failure.reason, /diagnose the failing check|AssertionError/);
+});

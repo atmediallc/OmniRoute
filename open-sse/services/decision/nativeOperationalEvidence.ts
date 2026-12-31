@@ -12,7 +12,8 @@ function readableQuota(route: Route): boolean {
  * Keep unknown readings eligible, and let normal recovery handle an all-affected pool. */
 export function preferAvailableNativeRoutes<T extends Route>(routes: T[]): T[] {
   const usable = routes.filter((route) => route.circuitBreakerState !== "OPEN" &&
-    !route.statusPenalty && !(readableQuota(route) && route.quotaRemaining === 0));
+    !route.statusPenalty && !route.nativeCooldownActive &&
+    !(readableQuota(route) && route.quotaRemaining === 0));
   return usable.length ? usable : routes;
 }
 
@@ -30,13 +31,16 @@ export function withNativeOperationalEvidence(
     const routes = groups.get(model) ?? [];
     if (!routes.some((route) => route.quotaReadingKnown !== undefined ||
         route.latencyAssumed === false || route.statusPenalty === true || route.quotaSoftPenalty === true ||
-        route.circuitBreakerState === "OPEN")) {
+        route.circuitBreakerState === "OPEN" || route.nativeCooldownActive === true)) {
       return [model, description];
     }
     let known = 0;
     let zero = 0;
     let bestQuota = -1;
-    let bestLatency = Infinity;
+    let bestP95 = Infinity;
+    let bestMean = Infinity;
+    let bestUnspecified = Infinity;
+    let cooling = 0;
     let statusPenalized = 0;
     let quotaPenalized = 0;
     let open = 0;
@@ -46,15 +50,18 @@ export function withNativeOperationalEvidence(
       if (route.statusPenalty) statusPenalized++;
       if (route.quotaSoftPenalty) quotaPenalized++;
       if (route.circuitBreakerState === "OPEN") open++;
-      if (route.statusPenalty || route.circuitBreakerState === "OPEN") continue;
+      if (route.nativeCooldownActive) cooling++;
+      if (route.statusPenalty || route.nativeCooldownActive || route.circuitBreakerState === "OPEN") continue;
       if (readable) bestQuota = Math.max(bestQuota, route.quotaRemaining);
       if (!(readable && route.quotaRemaining === 0) && route.latencyAssumed === false &&
           Number.isFinite(route.p95LatencyMs) && route.p95LatencyMs > 0) {
-        bestLatency = Math.min(bestLatency, route.p95LatencyMs);
+        if (route.latencyStatistic === "p95") bestP95 = Math.min(bestP95, route.p95LatencyMs);
+        else if (route.latencyStatistic === "mean") bestMean = Math.min(bestMean, route.p95LatencyMs);
+        else bestUnspecified = Math.min(bestUnspecified, route.p95LatencyMs);
       }
     }
     const headroom = bestQuota >= 0 ? Number(bestQuota.toPrecision(3)) + "%" : "unknown";
-    const measured = Number.isFinite(bestLatency) ? Math.round(bestLatency) + " ms" : "unknown";
+    const measured = (value: number) => Number.isFinite(value) ? Math.round(value) + " ms" : "unknown";
     return [model, description + "; operational snapshot: " +
       "best reported quota headroom among non-penalized routes " + headroom +
       "; quota readings " + known + "/" + routes.length +
@@ -62,7 +69,10 @@ export function withNativeOperationalEvidence(
       "; status-penalized routes " + statusPenalized +
       "; soft quota-penalized routes " + quotaPenalized +
       "; open circuit routes " + open +
-      "; best measured p95 latency " + measured +
+      "; routes in observed cooldown " + cooling +
+      "; best measured p95 latency " + measured(bestP95) +
+      "; best measured mean latency " + measured(bestMean) +
+      "; other measured latency (statistic unspecified) " + measured(bestUnspecified) +
       ". Snapshot may be stale; unknown is not zero or unlimited."];
   }));
 }

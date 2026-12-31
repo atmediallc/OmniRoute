@@ -111,3 +111,21 @@ test("a recognized routine phase is not discarded when projecting the agent stat
   });
   assert.deepEqual(JSON.parse(state).agentEvidence.recentActivitiesNewestFirst, [["routine", "unknown"]]);
 });
+
+test("observed cooldown is deferred without equating unknown quota to exhaustion", () => {
+  const available = { model: "cheap", quotaReadingKnown: false, quotaRemaining: 0,
+    circuitBreakerState: "CLOSED" } as ProviderCandidate;
+  const cooling = { ...available, model: "expensive", nativeCooldownActive: true };
+  assert.deepEqual(preferAvailableNativeRoutes([cooling, available]), [available]);
+  assert.deepEqual(preferAvailableNativeRoutes([cooling]), [cooling]);
+});
+
+test("mean latency is not reported as percentile latency", () => {
+  const mean = { model: "model", quotaRemaining: 100, quotaReadingKnown: true,
+    circuitBreakerState: "CLOSED", latencyAssumed: false,
+    latencyStatistic: "mean", p95LatencyMs: 100 } as ProviderCandidate;
+  const percentile = { ...mean, latencyStatistic: "p95" as const, p95LatencyMs: 500 };
+  const result = withNativeOperationalEvidence({ model: "Model" }, [mean, percentile]).model;
+  assert.match(result, /best measured p95 latency 500 ms/);
+  assert.match(result, /best measured mean latency 100 ms/);
+});

@@ -22,6 +22,11 @@ import { recordDecisionMetric } from "../decision/metrics.ts";
 import { analyzeTaskPhase } from "../decision/taskPhase.ts";
 import { restoreNativeRecoveryOrder } from "../decision/nativeRecoveryOrder.ts";
 import { preferAvailableNativeRoutes } from "../decision/nativeOperationalEvidence.ts";
+import { isModelLocked } from "../accountFallback.ts";
+import { isProviderInCooldown } from "../providerCooldownTracker.ts";
+import { getCircuitBreaker } from "../../../src/shared/utils/circuitBreaker";
+import { connectionCircuitBreakerName } from "../connectionCircuitBreaker.ts";
+import { isConnectionCoolingDisabled } from "../coolingOptOut.ts";
 import { classifyWithConfig } from "../intentClassifier.ts";
 import type { RoutingHint } from "../manifestAdapter";
 import { parseModel } from "../model.ts";
@@ -725,6 +730,20 @@ export async function resolveAutoStrategyOrder(
   const poolCandidates = nativeDecision
     ? getSoftBudgetCandidates(primaryCandidates, candidatePool)
     : primaryCandidates;
+  if (nativeDecision) {
+    // Observe the existing dispatch gates without extra quota fetches.
+    // Actual dispatch still rechecks them and retains recovery behavior.
+    for (const candidate of poolCandidates) {
+      const { provider, connectionId, model } = candidate;
+      const providerCooling = resilienceSettings.providerCooldown.enabled &&
+        (isProviderInCooldown(provider, connectionId, resilienceSettings) ||
+         isProviderInCooldown(provider, undefined, resilienceSettings));
+      const accountBreakerOpen = Boolean(connectionId && !isConnectionCoolingDisabled(connectionId) &&
+        getCircuitBreaker(connectionCircuitBreakerName(provider, connectionId)).getStatus().state === "OPEN");
+      candidate.nativeCooldownActive = Boolean(candidate.nativeCooldownActive || providerCooling ||
+        accountBreakerOpen || isModelLocked(provider, connectionId || "", model));
+    }
+  }
   const availablePool = nativeDecision ? preferAvailableNativeRoutes(poolCandidates) : poolCandidates;
   const selectionCandidates = nativeDecision
     ? firstDecisionModelAccountTier(availablePool, accountPreferences)
