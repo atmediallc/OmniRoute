@@ -73,7 +73,7 @@ export default function EngineTab() {
       const res = await fetch("/api/memory/reindex", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ force: false }),
+        body: JSON.stringify({ force: status?.qdrant?.enabled === true }),
       });
       const data: { pending?: number | null } | null = await res.json().catch(() => null);
       if (res.ok) {

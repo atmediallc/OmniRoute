@@ -6,6 +6,8 @@
  * connection (`connectionId`) or the OMNIROUTE_DECISION_API_KEY environment variable.
  */
 
+import { taskIntelligenceConfigSchema, type TaskIntelligenceConfig } from "@omniroute/open-sse/services/decision/taskIntelligenceConfig.ts";
+
 export const DECISION_ROUTER_STRATEGY = "decision";
 export const DECISION_DECIDERS = ["systemone", "http", "combo-model"] as const;
 export const DECISION_WIRE_OPTIONS = ["systemone", "openai-chat"] as const;
@@ -25,6 +27,21 @@ export interface DecisionDraft {
   wire?: DecisionWireOption;
   timeoutMs?: number;
   minConfidence?: number;
+  maxCandidates?: number;
+  semanticFailover?: boolean;
+  preserveDecisionOrder?: boolean;
+  taskCacheMinutes?: number;
+  contextAware?: boolean;
+  phaseAware?: boolean;
+  taskIntelligence?: TaskIntelligenceConfig;
+  decisionMethod?: "choice" | "shadow" | "multi";
+  includeModelCosts?: boolean;
+  economyModel?: string;
+  strategicModel?: string;
+  modelRoles?: Record<string, DecisionSpecialistRole>;
+  confidenceFloor?: number;
+  confidenceMargin?: number;
+  decisionOnlyModels?: string[];
   descriptions?: Record<string, string>;
 }
 
@@ -52,6 +69,7 @@ export function readDecisionDraft(config: unknown): DecisionDraft {
   const wire = DECISION_WIRE_OPTIONS.includes(raw.wire as DecisionWireOption)
     ? (raw.wire as DecisionWireOption)
     : undefined;
+  const intelligence = taskIntelligenceConfigSchema.safeParse(raw.taskIntelligence);
   const descriptions = isRecord(raw.descriptions)
     ? Object.fromEntries(
         Object.entries(raw.descriptions).filter(
@@ -67,6 +85,27 @@ export function readDecisionDraft(config: unknown): DecisionDraft {
     wire,
     timeoutMs: finite(raw.timeoutMs),
     minConfidence: finite(raw.minConfidence),
+    maxCandidates: finite(raw.maxCandidates),
+    semanticFailover: typeof raw.semanticFailover === "boolean" ? raw.semanticFailover : undefined,
+    preserveDecisionOrder:
+      typeof raw.preserveDecisionOrder === "boolean" ? raw.preserveDecisionOrder : undefined,
+    taskCacheMinutes: finite(raw.taskCacheMinutes),
+    contextAware: typeof raw.contextAware === "boolean" ? raw.contextAware : undefined,
+    phaseAware: typeof raw.phaseAware === "boolean" ? raw.phaseAware : undefined,
+    taskIntelligence: intelligence.success ? intelligence.data : undefined,
+    decisionMethod: raw.decisionMethod === "choice" || raw.decisionMethod === "shadow" || raw.decisionMethod === "multi" ? raw.decisionMethod : undefined,
+    includeModelCosts: typeof raw.includeModelCosts === "boolean" ? raw.includeModelCosts : undefined,
+    economyModel: text(raw.economyModel),
+    strategicModel: text(raw.strategicModel),
+    modelRoles: isRecord(raw.modelRoles) ? Object.fromEntries(
+      Object.entries(raw.modelRoles).filter((entry): entry is [string, DecisionSpecialistRole] =>
+        SPECIALIST_ROLES.includes(entry[1] as DecisionSpecialistRole))
+    ) : undefined,
+    confidenceFloor: finite(raw.confidenceFloor),
+    confidenceMargin: finite(raw.confidenceMargin),
+    decisionOnlyModels: Array.isArray(raw.decisionOnlyModels)
+      ? raw.decisionOnlyModels.filter((id): id is string => typeof id === "string")
+      : undefined,
     descriptions,
   };
 }
@@ -81,11 +120,21 @@ export function patchDecisionDraft(
 ): DecisionDraft {
   const next: DecisionDraft = { ...draft, ...patch };
   const cleaned: DecisionDraft = { decider: next.decider };
-  const keepText = (key: "model" | "baseUrl" | "connectionId") => {
+  const keepText = (key: "model" | "baseUrl" | "connectionId" | "economyModel" | "strategicModel") => {
     const value = next[key];
     if (typeof value === "string" && value.trim()) cleaned[key] = value;
   };
   keepText("model");
+  if (next.decider === "systemone" && next.decisionMethod) cleaned.decisionMethod = next.decisionMethod;
+  if (next.decider === "systemone" && next.taskIntelligence) {
+    const intelligence = taskIntelligenceConfigSchema.safeParse(next.taskIntelligence);
+    if (intelligence.success) cleaned.taskIntelligence = intelligence.data;
+  }
+  keepText("economyModel");
+  keepText("strategicModel");
+  for (const key of ["confidenceFloor", "confidenceMargin"] as const) {
+    if (typeof next[key] === "number" && Number.isFinite(next[key])) cleaned[key] = next[key];
+  }
   if (next.decider === "http") {
     keepText("baseUrl");
     if (next.wire) cleaned.wire = next.wire;
@@ -97,10 +146,24 @@ export function patchDecisionDraft(
   if (typeof next.minConfidence === "number" && Number.isFinite(next.minConfidence)) {
     cleaned.minConfidence = next.minConfidence;
   }
+  if (typeof next.maxCandidates === "number" && Number.isInteger(next.maxCandidates)) {
+    cleaned.maxCandidates = next.maxCandidates;
+  }
+  for (const key of ["semanticFailover", "preserveDecisionOrder", "contextAware", "phaseAware", "includeModelCosts"] as const) {
+    if (typeof next[key] === "boolean") cleaned[key] = next[key];
+  }
+  if (typeof next.taskCacheMinutes === "number" && Number.isFinite(next.taskCacheMinutes)) {
+    cleaned.taskCacheMinutes = next.taskCacheMinutes;
+  }
+  const decisionOnlyModels = [...new Set((next.decisionOnlyModels ?? []).map((id) => id.trim()).filter(Boolean))];
+  if (decisionOnlyModels.length) cleaned.decisionOnlyModels = decisionOnlyModels;
   const descriptions = Object.entries(next.descriptions ?? {}).filter(
     ([key, value]) => key.trim() && value.trim()
   );
   if (descriptions.length) cleaned.descriptions = Object.fromEntries(descriptions);
+  const roles = Object.entries(next.modelRoles ?? {}).filter(([key, role]) =>
+    key.trim() && key !== next.economyModel && key !== next.strategicModel && SPECIALIST_ROLES.includes(role));
+  if (roles.length) cleaned.modelRoles = Object.fromEntries(roles);
   return cleaned;
 }
 
@@ -111,9 +174,52 @@ export function setDecisionDescription(
   text: string
 ): DecisionDraft {
   const descriptions = { ...(draft.descriptions ?? {}) };
-  if (text.trim()) descriptions[key] = text;
+  if (text.trim()) Object.defineProperty(descriptions, key, { value: text, enumerable: true, configurable: true, writable: true });
   else delete descriptions[key];
   return patchDecisionDraft(draft, { descriptions });
+}
+
+/** Mark an exact decision-menu model id as requiring an accepted semantic decision. */
+export function setDecisionOnlyModel(draft: DecisionDraft, id: string, enabled: boolean): DecisionDraft {
+  const models = new Set(draft.decisionOnlyModels ?? []);
+  if (enabled) models.add(id);
+  else models.delete(id);
+  return patchDecisionDraft(draft, { decisionOnlyModels: [...models] });
+}
+
+/** UI projection of existing model preferences; no new persisted fields. */
+export const SPECIALIST_ROLES = ["advanced", "large-scale", "specialist", "research"] as const;
+export type DecisionSpecialistRole = (typeof SPECIALIST_ROLES)[number];
+export type DecisionModelRole = "standard" | "economy" | "strategic" | "both" | DecisionSpecialistRole;
+
+export function getDecisionModelRole(draft: DecisionDraft, id: string): DecisionModelRole {
+  const economy = draft.economyModel === id;
+  const strategic = draft.strategicModel === id;
+  const specialist = draft.modelRoles && Object.hasOwn(draft.modelRoles, id) ? draft.modelRoles[id] : undefined;
+  return economy && strategic ? "both" : economy ? "economy" : strategic ? "strategic" : specialist ?? "standard";
+}
+
+/** Assigning a role moves that preference only. Economy must allow ordinary fallback. */
+export function setDecisionModelRole(
+  draft: DecisionDraft,
+  id: string,
+  role: DecisionModelRole
+): DecisionDraft {
+  const economy = role === "economy" || role === "both";
+  const strategic = role === "strategic" || role === "both";
+  const modelRoles = { ...draft.modelRoles };
+  if (SPECIALIST_ROLES.includes(role as DecisionSpecialistRole)) {
+    Object.defineProperty(modelRoles, id, { value: role, enumerable: true, configurable: true, writable: true });
+  }
+  else delete modelRoles[id];
+  return patchDecisionDraft(draft, {
+    modelRoles,
+    economyModel: economy ? id : draft.economyModel === id ? undefined : draft.economyModel,
+    strategicModel: strategic ? id : draft.strategicModel === id ? undefined : draft.strategicModel,
+    decisionOnlyModels: economy
+      ? (draft.decisionOnlyModels ?? []).filter((model) => model !== id)
+      : draft.decisionOnlyModels,
+  });
 }
 
 /** Plain model steps as `provider/model` strings; combo refs and wildcards are skipped. */

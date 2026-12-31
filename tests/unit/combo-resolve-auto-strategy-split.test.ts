@@ -503,6 +503,20 @@ test("per-request X-OmniRoute-Mode override changes the EFFECTIVE weights used f
   );
 });
 
+test("balanced per-request override uses default weights even when the combo stores a custom pack", async () => {
+  const stored = await resolveAutoStrategyOrder(weightSensitiveDeps({ modePack: "quality-first" }));
+  const overridden = await resolveAutoStrategyOrder(
+    weightSensitiveDeps({ modePack: "quality-first" }, "balanced")
+  );
+  const nativeDefault = await resolveAutoStrategyOrder(weightSensitiveDeps({}));
+  assert.ok("orderedTargets" in stored && "orderedTargets" in overridden && "orderedTargets" in nativeDefault);
+  if (!("orderedTargets" in stored && "orderedTargets" in overridden && "orderedTargets" in nativeDefault)) return;
+  assert.deepEqual(
+    overridden.orderedTargets.map((t) => t.provider),
+    nativeDefault.orderedTargets.map((t) => t.provider)
+  );
+});
+
 // Regression for #13386: `resolveAutoStrategyOrder` used to gate the complexity
 // hint behind `config.complexityAwareRouting === true`, but that flag was
 // orphaned by migration 103 (stripped from every persisted combo config) —
@@ -562,5 +576,54 @@ test("scoreAutoTargets: the always-on complexity hint (#13386) moves tierAffinit
     );
   } finally {
     setTierConfig(null);
+  }
+});
+
+test("native decision receives the configured provider pool before ordinary recovery", async () => {
+  const previousStrategy = getStrategy("decision");
+  const flags = globalThis as Record<symbol, unknown>;
+  const flagKey = Symbol.for("omniroute.featureFlagResolver");
+  const previousFlags = flags[flagKey];
+  let offeredProviders: string[] = [];
+  let offeredInputTokens: number | undefined;
+  flags[flagKey] = (name: string) =>
+    name === "COMBO_DECISION_ROUTER_ENABLED" ||
+    (typeof previousFlags === "function" && previousFlags(name));
+  registerStrategy("decision", {
+    name: "decision",
+    description: "record the native selection pool",
+    select: (pool, context) => {
+      offeredProviders = pool.map((candidate) => candidate.provider);
+      offeredInputTokens = context.estimatedInputTokens;
+      const chosen = pool[0];
+      return {
+        provider: chosen.provider,
+        model: chosen.model,
+        connectionId: chosen.connectionId,
+        strategy: "decision",
+        reason: "test choice",
+        candidatesConsidered: pool.length,
+        preserveDecisionOrder: true,
+        acceptedDecisionModel: chosen.model,
+      };
+    },
+  });
+  try {
+    const deps = baseDeps((async () => decisionCandidates()) as never);
+    deps.combo.config = {
+      routerStrategy: "decision",
+      decision: { decider: "systemone" },
+      candidatePool: ["openai"],
+      explorationRate: 0,
+    };
+    deps.body = { input: "Review architecture " + "x".repeat(4000) };
+    const result = await resolveAutoStrategyOrder(deps);
+    assert.ok("orderedTargets" in result);
+    assert.deepEqual(offeredProviders, ["openai"]);
+    assert.ok((offeredInputTokens ?? 0) > 100);
+  } finally {
+    registerStrategy("decision", previousStrategy);
+    if (previousFlags === undefined) delete flags[flagKey];
+    else flags[flagKey] = previousFlags;
   }
 });

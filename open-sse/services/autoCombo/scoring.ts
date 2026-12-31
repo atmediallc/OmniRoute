@@ -113,6 +113,10 @@ export interface ProviderCandidate {
   quotaTotal: number;
   circuitBreakerState: "CLOSED" | "HALF_OPEN" | "OPEN";
   costPer1MTokens: number;
+  /** Optional provenance for adaptive routing; legacy scorer keeps neutral imputation. */
+  pricingSource?: "catalog" | "unknown";
+  /** Unblended catalog rates; not subscription, cache or actual-charge evidence. */
+  catalogPricing?: { input: number; output?: number };
   p95LatencyMs: number;
   /** True when `p95LatencyMs` is a guess: this model has no measured latency yet. */
   latencyAssumed?: boolean;

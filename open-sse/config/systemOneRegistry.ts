@@ -50,9 +50,10 @@ export const TYPESAFE_SYSTEMONE_URL = `${TYPESAFE_SYSTEMONE_BASE_URL}/v1/systemo
 export const TYPESAFE_SYSTEMONE_DEFAULT_MODEL = "jev-latest";
 /**
  * Jev ids advertised as decisions rows in /v1/models and /v1/systemone/models (#22901). Each
- * one has a TypeSafe price row in DEFAULT_PRICING_INFERENCE; jev-latest resolves to jev-1.14.0.
+ * one has a TypeSafe price row in DEFAULT_PRICING_INFERENCE. The latest alias is provider-managed.
  */
 export const TYPESAFE_SYSTEMONE_MODELS = [
+  { id: "jev-1.16.0", name: "Jev 1.16.0 (LTS)" },
   { id: "jev-1.14.0", name: "Jev 1.14.0" },
   { id: "jev-1.13.0", name: "Jev 1.13.0" },
   { id: "jev-latest", name: "Jev latest" },

@@ -381,7 +381,7 @@ first observations land.
 
 ## Mode Packs
 
-6 pre-defined weight profiles in `open-sse/services/autoCombo/modePacks.ts`. Each pack replaces the default weights outright to bias selection toward one goal. Every pack already sums to `1.0` (`0.9999` as printed at four decimals), so `normalizeScoringWeights()` has nothing meaningful to correct when a pack is active — the values below are, to rounding, the ones the scorer applies.
+10 pre-defined weight profiles in `open-sse/services/autoCombo/modePacks.ts` (the six base profiles in the table plus the opt-in `agentic-coding`, `quality-cost-balanced`, `quality-cost-economy`, and `quality-cost-quality` profiles). Each pack replaces the default weights outright to bias selection toward one goal. Every pack already sums to `1.0` (`0.9999` as printed at four decimals), so `normalizeScoringWeights()` has nothing meaningful to correct when a pack is active — the values below are, to rounding, the ones the scorer applies.
 
 | Factor                | ship-fast  | cost-saver | quality-first | offline-friendly | reliability-first | chaos-mode |
 | :-------------------- | :--------- | :--------- | :------------ | :--------------- | :---------------- | :--------- |
@@ -1168,13 +1168,21 @@ off, a `decision` combo reads no credential, makes no call and routes with `rule
 says `fallback (disabled)`. A stored key alone never turns it on. Combos without a decision
 block are not affected at all.
 
-**What leaves the box.** Only the text of the last user message (up to 8000 characters;
+**What leaves the box.** Only the latest human instruction (up to 8000 characters;
 chat/Claude `messages` or Responses `input`) and the menu of model ids with their
-descriptions. Never the system prompt, Responses `instructions`, tools, history, headers or
-account data. Network calls go through the provider outbound guard with no retries, no
+descriptions. Explicit tool-result continuations can refer back to that instruction;
+tool output, system prompts, Responses `instructions`, other history, headers and account
+data are never sent. Network calls go through the provider outbound guard with no retries, no
 redirects and a 64 KB response cap. The `combo-model` call is non-streaming, tool-free,
 `temperature: 0`, with a 256-token budget; a decision started inside a decision call is
 refused.
+
+For authenticated, tracked conversations, tool-result continuations reuse a successful
+model decision for up to 15 minutes when the task, combo configuration, menu and eligible
+targets match. Rules still select the connection. A new human instruction always asks
+again; a cold continuation with human text available asks normally. Untracked requests
+do not share a decision cache. The log marks cache hits with `task decision reused`.
+This is task-level continuity, independent of session-wide model pinning.
 
 **Failure behavior** is fail-open: any failure resolves to the `rules` decision, and the
 reason reads `decision(<decider>): fallback (<reason>)`, with `<reason>` one of
@@ -1347,9 +1355,31 @@ intentionally excluded from CI because they require live credentials and VPS acc
 | `open-sse/services/autoCombo/taskFitness.ts`              | Model × task fitness lookup                                                                               |
 | `open-sse/services/autoCombo/engine.ts`                   | Selection logic, bandit, budget cap                                                                       |
 | `open-sse/services/autoCombo/selfHealing.ts`              | Exclusion, probes, incident mode                                                                          |
-| `open-sse/services/autoCombo/modePacks.ts`                | 6 weight profiles (ship-fast, cost-saver, quality-first, offline-friendly, reliability-first, chaos-mode) |
+| `open-sse/services/autoCombo/modePacks.ts`                | 10 weight profiles (six base plus agentic-coding and three quality-cost profiles)                         |
 | `open-sse/services/autoCombo/autoPrefix.ts`               | `auto/` prefix parser + 6 variants                                                                        |
 | `open-sse/services/autoCombo/virtualFactory.ts`           | Builds in-memory `AutoComboConfig` from live connections                                                  |
 | `open-sse/services/autoCombo/providerRegistryAccessor.ts` | Test hook for mocking provider registry                                                                   |
 | `src/shared/constants/routingStrategies.ts`               | `ROUTING_STRATEGY_VALUES` (22 strategies)                                                                 |
 | `src/sse/handlers/chat.ts`                                | Integration: auto-prefix short-circuit                                                                    |
+
+### Agentic decision options (opt-in)
+
+All legacy `decisionMethod` values (`choice`, `shadow`, `multi`) remain accepted in saved configurations and use one native `choice` question; no auxiliary evaluation questions or weighted comparison are sent. The Decision router panel exposes `preserveDecisionOrder`, `semanticFailover`, `contextAware`, and `taskCacheMinutes` (0–60, default 15). The first skips competing soft session, evaluation and family preferences after an accepted decision; request compatibility, explicit ladder ordering, quota, account and budget policies remain authoritative. The second retains complete normalized probabilities for fallback ordering; incomplete or non-informative answers use the usual order. Enable both options to favor semantic order. The third adds only estimated input size, tool requirements and a coarse task hint to fresh decisions. Zero cache disables task reuse and temporary task recovery. Existing combo defaults are unchanged. The Agentic Coding mode pack is an optional scoring profile. The preview reports a below-threshold choice as fallback, not accepted selection; it is not a live eligibility simulation.
+
+#### Decision-only models
+
+Mark individual model IDs as **Decision only (no automatic fallback)** in the Decision router panel. An accepted decision can admit a protected model; rejected or disabled decisions, normal fallback, task recovery, and inline family fallback cannot promote a protected ID. This is an exact-ID policy: mark each premium variant individually. It is not a global budget cap or alias blacklist. When a System One decision combo is enabled, alternate dispatch preludes (session pin, chaos, pipeline, runtime-unit) and shadow routing are bypassed, and the global fallback is skipped when its model is protected by `decisionOnlyModels` so it cannot bypass the active combo selection policy. Direct requests and independently configured combos are not affected. Existing account, compatibility, and quota checks remain in force. Keep ordinary candidates available for failover; otherwise a rejected decision fails closed.
+
+
+#### Concurrent decisions, simulator and analytics
+
+Identical external decision calls within the same authenticated task share a bounded in-flight operation. Each waiter has independent cancellation; the last waiter aborts the upstream operation. In-process combo-model decisions are not shared. Task cache zero disables this sharing. A retained user message ID permits task identity to survive a shifted history index; if the human boundary is lost, classification fails safely to Rules rather than guessing from tool output. Cache and flight state are local to a process and are not persisted on restart. Sibling-account changes do not invalidate an otherwise identical eligible provider/model set; Rules selects a current account each time. Generation guards prevent late, superseded decisions from replacing newer cache entries.
+
+The existing Test decision panel can optionally simulate estimated input tokens, tool requirements and a strict estimated budget. It uses existing capability/catalog and blended-cost helpers, then reports candidate exclusions, accepted decisions and a protected admissible model order. Unknown catalog prices are not used to exclude a candidate on budget. It does not execute the selected model, reserve quota, emulate account availability or promise the final live execution order. The decider call may be billed. Real request checks remain authoritative.
+
+The combo control center displays process-local semantic counters alongside the existing per-model execution metrics, including fresh attempts, coalesced waiters, cache reuse, accepted decisions, confidence, Rules fallbacks and recovery affinity. These counters are reset by the existing combo metrics reset operation; they do not represent the selected historical time range. Winner correlation compares the accepted semantic model to the winning combo target; inline family substitutions can change the wire model, which is reported by the existing execution/usage metrics. Existing costs and usage screens remain the source of recorded billing data.
+
+
+#### Decision candidate limit
+
+Smart Routing distinguishes the provider pool (`candidatePool`, provider IDs) from the optional decision menu limit (`decision.maxCandidates`, unique model IDs). The decision limit accepts 2–50; unset retains the existing automatic maximum of 50. It keeps the first eligible unique model IDs in current routing order, after the existing candidate filters. Multiple accounts for one model do not consume extra menu slots. The limit is not an execution or retry cap: ordinary models outside the menu remain available to Rules and existing failover policies. Decision-only models still require an accepted decision. The Test decision preview uses the same menu cap, and Review displays both settings separately. Choose automatic or a limit at least as large as the desired model set to avoid hiding specialists.

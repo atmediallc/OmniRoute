@@ -65,6 +65,37 @@ export interface ConnectionFields {
  */
 const loggedDecryptFailures = new Set<string>();
 
+// Generic decrypt callers may be instantiated in several Next.js bundles.
+// Bound the process-wide log witness and retain only ciphertext digests.
+const RAW_DECRYPT_LOG_KEY = Symbol.for("omniroute.encryption.rawFailureLogs.v1");
+const rawLogState = globalThis as typeof globalThis & { [RAW_DECRYPT_LOG_KEY]?: Set<string> };
+const rawFailureLogs = (rawLogState[RAW_DECRYPT_LOG_KEY] ??= new Set<string>());
+const MAX_RAW_FAILURE_LOGS = 4096;
+
+function reportRawDecryptFailure(
+  ciphertext: string,
+  reason: "missing_key" | "malformed" | "authentication",
+  quiet?: boolean
+): void {
+  if (quiet) return;
+  const digest = createHash("sha256").update(reason).update(ciphertext).digest("hex");
+  if (rawFailureLogs.has(digest)) return;
+  if (rawFailureLogs.size >= MAX_RAW_FAILURE_LOGS) {
+    const oldest = rawFailureLogs.values().next().value;
+    if (oldest !== undefined) rawFailureLogs.delete(oldest);
+  }
+  rawFailureLogs.add(digest);
+  if (reason === "missing_key") {
+    console.warn(
+      "[Encryption] Found encrypted data but STORAGE_ENCRYPTION_KEY is not set. Cannot decrypt."
+    );
+  } else if (reason === "malformed") {
+    console.error("[Encryption] Malformed encrypted value");
+  } else {
+    console.error("[Encryption] Decryption failed. Auth tag validation likely failed. " + RECOVERY_HINT);
+  }
+}
+
 function decryptFailureSignature(
   connectionId: string,
   provider: string,
@@ -458,16 +489,14 @@ export function decrypt(
 
   const staticKey = getStaticKey();
   if (!staticKey) {
-    console.warn(
-      "[Encryption] Found encrypted data but STORAGE_ENCRYPTION_KEY is not set. Cannot decrypt."
-    );
+    reportRawDecryptFailure(ciphertext, "missing_key", opts?.quiet);
     return null;
   }
 
   const body = ciphertext.slice(PREFIX.length);
   const parts = body.split(":");
   if (parts.length !== 3) {
-    console.error("[Encryption] Malformed encrypted value");
+    reportRawDecryptFailure(ciphertext, "malformed", opts?.quiet);
     return null;
   }
 
@@ -507,18 +536,10 @@ export function decrypt(
     // #9927 — the low-level generic log is suppressed when called through the
     // connection-decryption path (quiet:true); decryptConnectionFields emits a
     // single enriched message naming the credential + recovery path instead.
-    if (!opts?.quiet) {
-      console.error(
-        `[Encryption] Decryption failed. Ciphertext prefix: ${ciphertext.slice(0, 30)}... ` +
-          `Auth tag validation likely failed.`
-      );
-    }
+    reportRawDecryptFailure(ciphertext, "authentication", opts?.quiet);
     return null;
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
-    if (!opts?.quiet) {
-      console.error("[Encryption] Decryption failed:", message);
-    }
+  } catch {
+    reportRawDecryptFailure(ciphertext, "authentication", opts?.quiet);
     return null;
   }
 }

@@ -23,6 +23,17 @@ import {
 } from "./retrieval/scoring";
 import type { MemoryRow } from "./retrieval/scoring";
 import { isRerankCoolingDown, recordRerankFailure, recordRerankSuccess } from "./rerankBreaker";
+import { getEmbeddingDimension } from "@omniroute/open-sse/config/embeddingRegistry.ts";
+import { getAllRerankModels, parseRerankModel } from "@omniroute/open-sse/config/rerankRegistry.ts";
+
+const declaredRerankIds = new Set(getAllRerankModels().map((model) => model.id));
+
+function isKnownEmbeddingOnlyModel(model: string): boolean {
+  if (typeof getEmbeddingDimension(model) !== "number") return false;
+  const parsed = parseRerankModel(model);
+  return !declaredRerankIds.has(model) &&
+    !(parsed.provider && declaredRerankIds.has(`${parsed.provider}/${parsed.model}`));
+}
 
 const log = logger("MEMORY_RETRIEVAL");
 
@@ -181,7 +192,7 @@ async function applyRerank<T extends { memory: Memory; score: number }>(
   query: string,
   rerankProviderModel: string
 ): Promise<T[]> {
-  if (items.length === 0) return items;
+  if (items.length === 0 || isKnownEmbeddingOnlyModel(rerankProviderModel)) return items;
   if (isRerankCoolingDown(rerankProviderModel)) return items;
 
   try {
@@ -760,12 +771,13 @@ export async function retrievePreview(
               }));
 
               if (settings.rerankEnabled && settings.rerankProviderModel) {
-                items = (await applyRerank(
+                const ranked = await applyRerank(
                   items,
                   query,
                   settings.rerankProviderModel
-                )) as typeof items;
-                rerankApplied = true;
+                );
+                rerankApplied = ranked !== items;
+                items = ranked;
               }
 
               for (const item of items) {
@@ -832,12 +844,13 @@ export async function retrievePreview(
               }));
 
               if (settings.rerankEnabled && settings.rerankProviderModel) {
-                items = (await applyRerank(
+                const ranked = await applyRerank(
                   items,
                   query,
                   settings.rerankProviderModel
-                )) as typeof items;
-                rerankApplied = true;
+                );
+                rerankApplied = ranked !== items;
+                items = ranked;
               }
 
               for (const item of items) {
@@ -880,12 +893,13 @@ export async function retrievePreview(
               });
 
               if (settings.rerankEnabled && settings.rerankProviderModel) {
-                items = (await applyRerank(
+                const ranked = await applyRerank(
                   items,
                   query,
                   settings.rerankProviderModel
-                )) as typeof items;
-                rerankApplied = true;
+                );
+                rerankApplied = ranked !== items;
+                items = ranked;
               }
 
               for (const item of items) {
@@ -1041,8 +1055,10 @@ function rerankStatus(
   let rerankAvailable = false;
   let rerankReason = "rerank disabled";
   if (settings.rerankEnabled && settings.rerankProviderModel) {
-    rerankAvailable = true;
-    rerankReason = `rerank active: ${settings.rerankProviderModel}`;
+    rerankAvailable = !isKnownEmbeddingOnlyModel(settings.rerankProviderModel);
+    rerankReason = rerankAvailable
+      ? `rerank active: ${settings.rerankProviderModel}`
+      : "Selected model supports embeddings, not declared reranking. Select a rerank model.";
   } else if (settings.rerankEnabled && !settings.rerankProviderModel) {
     rerankReason = "rerank enabled but provider not configured";
   }

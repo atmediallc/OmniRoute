@@ -64,6 +64,8 @@ export const CHEAPER_INFERENCE_CLAUDE_5_5_PRICING = {
 
 export const DEFAULT_PRICING_INFERENCE = {
   typesafe: {
+    // Published standard rate: https://typesafe.ai/pricing. Temporary promotions are not baked into estimates.
+    "jev-1.16.0": { input: 0.042, output: 0, cached: 0.042, reasoning: 0 },
     "jev-latest": { input: 0.042, output: 0, cached: 0.042, reasoning: 0 },
     "jev-preview": { input: 0.042, output: 0, cached: 0.042, reasoning: 0 },
     "jev-1.13.0": { input: 0.042, output: 0, cached: 0.042, reasoning: 0 },
