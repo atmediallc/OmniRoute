@@ -19,7 +19,7 @@ export class DecisionSingleFlight {
 
   private readonly capacity: number;
 
-  constructor(capacity = 128) {
+  constructor(capacity = 128, private readonly now: () => number = () => performance.now()) {
     this.capacity = capacity;
   }
 
@@ -37,8 +37,8 @@ export class DecisionSingleFlight {
         return { result: decisionFailure("cooldown"), joined: false };
       }
       const controller = new AbortController();
-      const expiresAt = performance.now() + timeoutMs;
-      const expired = () => performance.now() >= expiresAt;
+      const expiresAt = this.now() + timeoutMs;
+      const expired = () => this.now() >= expiresAt;
       const expire = () => {
         controller.abort(DECISION_DEADLINE_EXPIRED);
         return decisionFailure("timeout");

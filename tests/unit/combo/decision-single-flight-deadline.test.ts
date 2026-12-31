@@ -9,11 +9,13 @@ const answer: DecisionChoiceResult = {
 };
 
 test("late decision cannot win just because a timer was delayed", async () => {
-  const flights = new DecisionSingleFlight();
+  let now = 0;
+  const flights = new DecisionSingleFlight(128, () => now);
   let signal: AbortSignal | undefined;
-  const result = await flights.run("m", undefined, 5, async (upstream) => {
+  const result = await flights.run("m", undefined, 1000, async (upstream) => {
     signal = upstream;
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    // Simulate completion after the monotonic deadline, before the wall timer runs.
+    now = 1001;
     return answer;
   });
   assert.deepEqual(result.result, { ok: false, reason: "timeout" });
@@ -37,4 +39,14 @@ test("joined caller cancellation never discards the other caller's timely result
   const cancelled = await second;
   assert.equal(cancelled.joined, true);
   assert.deepEqual(cancelled.result, { ok: false, reason: "refused" });
+});
+
+test("expired flight never starts an upstream operation", async () => {
+  let now = 0;
+  const flights = new DecisionSingleFlight(128, () => now);
+  const pending = flights.run("m", undefined, 1000, async () => {
+    assert.fail("expired flight must not execute");
+  });
+  now = 1001;
+  assert.deepEqual((await pending).result, { ok: false, reason: "timeout" });
 });
