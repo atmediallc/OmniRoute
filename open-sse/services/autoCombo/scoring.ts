@@ -110,6 +110,8 @@ export interface ProviderCandidate {
   provider: string;
   model: string;
   quotaRemaining: number; // percentage 0..100
+  /** A readable provider quota snapshot, not a default or unreadable-quota score. */
+  quotaReadingKnown?: boolean;
   quotaTotal: number;
   circuitBreakerState: "CLOSED" | "HALF_OPEN" | "OPEN";
   costPer1MTokens: number;

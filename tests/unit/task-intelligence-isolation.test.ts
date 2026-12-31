@@ -39,7 +39,7 @@ test.after(async () => {
   await harness.cleanup();
 });
 
-test("auxiliary task intelligence failures cannot disable or cool a provider connection", async () => {
+test("retired auxiliary configuration makes no provider call and leaves credentials unchanged", async () => {
   const classifier = await seedConnection("openai");
   await seedConnection("claude");
   await combosDb.createCombo({
@@ -107,7 +107,7 @@ test("auxiliary task intelligence failures cannot disable or cool a provider con
   await response.text();
 
   assert.equal(response.status, 200);
-  assert.equal(classifierCalls, 1, "auxiliary classifier ran");
+  assert.equal(classifierCalls, 0, "legacy auxiliary classifier must not run");
   assert.equal(primaryCalls, 1, "primary Jev target served the request");
 
   const row = harness.core
@@ -123,7 +123,7 @@ test("auxiliary task intelligence failures cannot disable or cool a provider con
   assert.equal(row?.rate_limited_until, null, "classification does not cool the connection");
 });
 
-test("an active classifier account with unreadable quota telemetry is not silently skipped", async () => {
+test("legacy auxiliary settings do not dispatch even with a usable inventory account", async () => {
   const classifier = await seedConnection("claude");
   await seedConnection("openai");
   await combosDb.createCombo({
@@ -204,11 +204,10 @@ test("an active classifier account with unreadable quota telemetry is not silent
   await response.text();
 
   assert.equal(response.status, 200);
-  assert.equal(classifierCalls, 1, "explicit classifier runs despite unreadable quota telemetry");
+  assert.equal(classifierCalls, 0, "no auxiliary classifier call");
   assert.doesNotMatch(classifierPayload, /GLOBAL_EXECUTION_PROMPT_SENTINEL/);
   assert.match(primaryPayload, /GLOBAL_EXECUTION_PROMPT_SENTINEL/);
-  assert.match(jevInstructions, /Auxiliary estimated complexity: medium/);
-  assert.match(jevInstructions, /Auxiliary hypothesis about next work: testing/);
+  assert.doesNotMatch(jevInstructions, /Auxiliary estimated complexity|Auxiliary hypothesis/);
   assert.equal(primaryCalls, 1, "Jev target still serves the request");
   const row = harness.core
     .getDbInstance()

@@ -1124,7 +1124,7 @@ test("native deadline and thrown decider errors use only ordinary fallback candi
   }
 });
 
-test("native Jev receives identical inputs for opaque, corroborated and absent activity", async () => {
+test("native Jev receives bounded direct activity evidence without private tool data", async () => {
   const variants = [
     ["PRIVATE_TOOL"],
     ["Read", "Grep", "PRIVATE_TOOL"],
@@ -1145,7 +1145,7 @@ test("native Jev receives identical inputs for opaque, corroborated and absent a
       isEnabled: () => true,
       createDecider: spy.createDecider,
     });
-    let baseline: Pick<DecisionChoiceRequest, "state" | "options" | "instructions"> | undefined;
+    let baseline: DecisionChoiceRequest["options"] | undefined;
     for (const names of variants) {
       const body = {
         messages: [
@@ -1160,8 +1160,9 @@ test("native Jev receives identical inputs for opaque, corroborated and absent a
       const result = await strategy.selectAsync(pool, context(config, body));
       const { state, options, instructions } = spy.requests[spy.requests.length - 1];
       const wire = { state, options, instructions };
-      baseline ??= wire;
-      assert.deepEqual(wire, baseline);
+      baseline ??= options;
+      assert.deepEqual(options, baseline);
+      assert.match(state, /Implement the cache/);
       assert.equal(result.acceptedDecisionModel, winner);
       assert.equal(result.model, winner);
       assert.equal(result.preserveDecisionOrder, true);
@@ -1276,7 +1277,7 @@ test("native tie and local account-scoring fault preserve the explicit Jev model
   assert.doesNotMatch(result.reason, /fallback|PRIVATE_SCORING_FAILURE/);
 });
 
-test("task intelligence enriches Jev without selecting or rejecting its winner", async () => {
+test("legacy semantic analysis configuration never dispatches an auxiliary model", async () => {
   const config = { decider: "systemone", taskIntelligence: { mode: "semantic", model: "p/cheap" } };
   const input = context(config, { messages: [{ role: "user", content: "Review the architecture" }] });
   const target = { kind: "model" as const, stepId: "a", executionKey: "a", modelStr: "p/cheap", provider: "p", providerId: null, connectionId: "a1", weight: 1, label: null };
@@ -1290,9 +1291,9 @@ test("task intelligence enriches Jev without selecting or rejecting its winner",
       return Response.json({ choices: [{ message: { content: JSON.stringify({ phase: "review", complexity: "high", nextAction: "testing", confidence: 0.95 }) } }] });
     } },
   });
-  assert.equal(calls, 1);
+  assert.equal(calls, 0);
   assert.equal(spy.requests.length, 1);
-  assert.match(spy.requests[0].instructions ?? "", /Auxiliary estimated complexity: high/);
+  assert.doesNotMatch(spy.requests[0].instructions ?? "", /Auxiliary estimated complexity/);
   assert.equal(result.acceptedDecisionModel, "capable");
   assert.equal(result.model, "capable");
 });
@@ -1305,5 +1306,5 @@ test("invalid stored Task Intelligence does not suppress a valid native Jev deci
   }));
   assert.equal(spy.requests.length, 1);
   assert.equal(result.acceptedDecisionModel, "capable");
-  assert.match(result.reason, /taskIntelligence=invalid_config/);
+  assert.doesNotMatch(result.reason, /taskIntelligence=/);
 });

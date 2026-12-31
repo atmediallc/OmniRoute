@@ -67,7 +67,6 @@ import {
   _unregisterExecutionCandidates,
   nextExecutionCandidateToken,
   expandAutoComboCandidatePool,
-  resolveAnalysisInventoryTargets,
   extractPromptForIntent,
   getIntentConfig,
   mapIntentToTaskType,
@@ -728,54 +727,6 @@ export async function resolveAutoStrategyOrder(
   const selectionCandidates = nativeDecision
     ? firstDecisionModelAccountTier(poolCandidates, accountPreferences)
     : firstAccountPreferenceTier(poolCandidates, accountPreferences);
-  // Bound classifier work to an ordinary, admitted route; skip all budgeted
-  // requests because their cap does not yet account for an auxiliary leg.
-  const classifierModel = nativeDecision && decisionConfig?.valid &&
-    decisionConfig.config.taskIntelligence?.mode !== "local" &&
-    !(typeof budgetCap === "number" && budgetCap > 0) &&
-    !config.budgetCalls && !config.budgetWindowMs &&
-    !combo.config?.budgetCalls && !combo.config?.budgetWindowMs
-      ? decisionConfig.config.taskIntelligence?.model : undefined;
-  const classifierKeys = new Set(classifierModel ? selectionCandidates.filter((candidate) =>
-    candidate.modelStr === classifierModel && candidate.circuitBreakerState === "CLOSED" &&
-    // An unreadable quota snapshot is telemetry failure, not exhaustion (#15347);
-    // it must not disable the operator's explicit classifier model.
-    (candidate.quotaRemaining > 0 || candidate.quotaUnreadable === true) &&
-    !candidate.quotaCutoffBlocked && !candidate.statusPenalty &&
-    !candidate.quotaSoftPenalty &&
-    !decisionOnly.has(candidate.model)).map((candidate) => candidate.executionKey) : []);
-  const classifierTargets = classifierKeys.size ? scoredTargets
-    .filter(({ target }) => classifierKeys.has(target.executionKey))
-    .map(({ target }) => target) : [];
-  // Never add the auxiliary model to Jev's candidates or its recovery tail.
-  // Preserve a configured member's existing restrictions; only an independent
-  // inventory selection gets its own admission lookup, inside the auxiliary deadline.
-  const classifierResolver = classifierModel &&
-    !deps.orderedTargets.some((target) => target.modelStr === classifierModel) &&
-    !eligibleTargets.some((target) => target.modelStr === classifierModel)
-      ? async (signal: AbortSignal): Promise<ResolvedComboTarget | undefined> => {
-          const targets = await resolveAnalysisInventoryTargets(
-            classifierModel, decisionOnly, deps.apiKeyAllowedConnections ?? null, signal
-          );
-          if (!targets.length || signal.aborted) return undefined;
-          // Do not bypass a member's restrictions via a differently spelled
-          // provider/model address. The resolved inventory id is authoritative.
-          const resolvedId = parseModel(targets[0].stepId).model;
-          if (resolvedId && [...deps.orderedTargets, ...eligibleTargets].some((target) =>
-            parseModel(target.modelStr).model === resolvedId)) return undefined;
-          const candidates = await buildAutoCandidates(
-            targets, combo.name, undefined, resetWindowConfig, resilienceSettings,
-            deps.apiKeyAllowedConnections ?? null
-          );
-          if (signal.aborted) return undefined;
-          const healthy = candidates.filter((candidate) =>
-            candidate.circuitBreakerState === "CLOSED" &&
-            (candidate.quotaRemaining > 0 || candidate.quotaUnreadable === true) &&
-            !candidate.quotaCutoffBlocked && !candidate.statusPenalty &&
-            !candidate.quotaSoftPenalty && !decisionOnly.has(candidate.model));
-          return scoreAutoTargets(targets, healthy, "general", weights)[0]?.target;
-        }
-      : undefined;
   const heldCandidate = await findHeldCandidate(deps, eligibleTargets, selectionCandidates);
   // G2: Register candidates so chatCore can mark quotaSoftPenalty via setCandidateQuotaSoftPenalty.
   // The token names this execution's bucket: only this request can release it.
@@ -856,8 +807,6 @@ export async function resolveAutoStrategyOrder(
               {
                 ...deps.decisionRuntime,
                 comboName: combo.name,
-                classifierTargets,
-                classifierResolver,
                 analysisScope: {
                   apiKeyId: relayOptions?.apiKeyId ?? null,
                   comboId: combo.id || combo.name,
