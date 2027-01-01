@@ -59,7 +59,7 @@ export async function lookupBlendedCandidateCost(
 }
 
 function median(values: number[]): number {
-  const sorted = [...values].sort((a, b) => a - b);
+  const sorted = values.sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
@@ -72,15 +72,32 @@ export async function resolvePoolCosts(
 ): Promise<Map<string, number>> {
   const unique = new Map<string, CostKey>();
   for (const item of items) unique.set(costKey(item.provider, item.model), item);
+  // Deduplicate exact and namespaced fallback reads for this request only.
+  const reads = new Map<string, ReturnType<PricingLookup>>();
+  const lookup: PricingLookup = (provider, model) => {
+    const key = costKey(provider, model);
+    let pending = reads.get(key);
+    if (!pending) {
+      pending = Promise.resolve().then(() => getPricing(provider, model));
+      reads.set(key, pending);
+    }
+    return pending;
+  };
   const entries = await Promise.all(
-    [...unique.entries()].map(
-      async ([key, item]) =>
-        [key, await lookupBlendedCandidateCost(item.provider, item.model, getPricing)] as const
-    )
+    [...unique.entries()].map(async ([key, item]) =>
+      [key, await lookupBlendedCandidateCost(item.provider, item.model, lookup)] as const)
   );
-  const priced = entries.filter((e): e is readonly [string, number] => e[1] !== null);
-  // Keep the original neutral scorer values, but expose which values came from pricing.
-  if (knownCosts) for (const [key] of priced) knownCosts.add(key);
-  const neutral = priced.length > 0 ? median(priced.map((e) => e[1])) : NO_PRICING_FALLBACK;
+  const costs = new Map<string, number>();
+  const missing: string[] = [];
+  for (const [key, cost] of entries) {
+    if (cost === null) missing.push(key);
+    else {
+      costs.set(key, cost);
+      knownCosts?.add(key);
+    }
+  }
+  if (!missing.length) return costs;
+  const neutral = costs.size ? median([...costs.values()]) : NO_PRICING_FALLBACK;
+  // Preserve insertion order, including unknown prices.
   return new Map(entries.map(([key, cost]) => [key, cost ?? neutral]));
 }
