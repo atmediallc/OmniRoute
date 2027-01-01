@@ -83,14 +83,22 @@ test("one half-open candidate among open breakers goes directly to rules", async
   assert.match(result.reason, /single_option/);
 });
 
-test("all-open pools retain the original menu and narrow the rules pool to the chosen model", async () => {
+test("native JEV does not authorize any model when all breakers are open", async () => {
+  const { strategy, menus, pools } = fixture();
+  await assert.rejects(strategy.selectAsync(
+    [candidate("first", "OPEN"), candidate("second", "OPEN")], context
+  ), /No candidates available/);
+  assert.deepEqual(menus, []);
+  assert.deepEqual(pools, []);
+});
+
+test("non-native decision keeps upstream all-open pool behavior", async () => {
   const { strategy, menus, pools } = fixture();
   const result = await strategy.selectAsync(
     [candidate("first", "OPEN"), candidate("second", "OPEN")],
-    context
+    { ...context, decision: { config: resolveDecisionRoutingConfig({ decider: "http", baseUrl: "https://example.invalid" }) } }
   );
   assert.deepEqual(menus, [["first", "second"]]);
   assert.deepEqual(pools, [["second"]]);
   assert.equal(result.candidatesConsidered, 2);
-  assert.match(result.reason, /decision model "judge"/);
 });

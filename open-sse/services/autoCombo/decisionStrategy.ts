@@ -8,7 +8,7 @@
  *
  * The answer narrows the pool to the chosen model and the fallback (`rules`) picks the
  * connection. Every failure — flag off, missing or invalid config, missing credential,
- * timeout, HTTP error, bad answer, out-of-menu choice, low confidence, recursion — returns
+ * timeout, HTTP error, bad answer, out-of-menu choice, non-native low confidence, recursion — returns
  * the `rules` decision with `decision(<kind>): fallback (<reason>)` in the reason. The log
  * line never carries a URL, key, prompt or upstream body.
  *

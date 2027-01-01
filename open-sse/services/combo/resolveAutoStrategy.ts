@@ -631,7 +631,8 @@ export async function resolveAutoStrategyOrder(
   const healthyCandidates = routableCandidates.filter(
     (candidate) => !penalisedKeys.has(candidate.executionKey)
   );
-  const selectionPool = healthyCandidates.length > 0 ? healthyCandidates : routableCandidates;
+  const preferredPool = healthyCandidates.length > 0 ? healthyCandidates : routableCandidates;
+  const selectionPool = nativeJev ? preferredPool.filter((candidate) => candidate.circuitBreakerState !== "OPEN") : preferredPool;
   // For JEV, preferences select an account within each model, not the model itself.
   // Reserve remains a last resort when a non-reserve route is available.
   const nonReserve = selectionPool.filter((candidate) => accountPreferenceRank(candidate.connectionId, accountPreferences) < 2);
