@@ -9,7 +9,8 @@
 import { errorResponse } from "@omniroute/open-sse/utils/error.ts";
 import { HTTP_STATUS } from "@omniroute/open-sse/config/constants.ts";
 import { supportsNativeVision } from "@/lib/providerModels/nativeVision";
-import { isConnectionDefaultPlaceholder } from "@omniroute/open-sse/services/model.ts";
+import { isConnectionDefaultPlaceholder, parseModel } from "@omniroute/open-sse/services/model.ts";
+import { isDecisionResolvedDispatchAllowed } from "@omniroute/open-sse/services/decision/modelPolicy.ts";
 import { isModelAllowedForKey, isModelBlockedByPatterns } from "@/lib/db/apiKeys";
 import { resolveEnforcedPolicyKey } from "@/shared/utils/apiKeyPolicy";
 import { usesNativeRequiredApiKeyTransport } from "@/shared/utils/requiredApiKeyContext";
@@ -312,12 +313,26 @@ export function createDispatchModelGate(
         })
       : null;
 
+  const decisionRejection = (provider: string, model: string) =>
+    isDecisionResolvedDispatchAllowed(provider, model) ? null : markLocalModelPolicyResponse(
+      errorResponse(HTTP_STATUS.FORBIDDEN, "Resolved model is not admitted by the JEV dispatch policy")
+    );
   return {
     initial: async () =>
       (await gate([`${opts.provider}/${opts.model}`])) ??
-      (waitsForConnectionDefault ? null : nativeVisionRejection(opts.model)),
-    effective: async (model: string, requestBodyModel: unknown, incomingModel: unknown) =>
-      (await gate(effectivePolicyTargets(opts.provider, model, requestBodyModel, incomingModel))) ??
-      (waitsForConnectionDefault || model !== opts.model ? nativeVisionRejection(model) : null),
+      (waitsForConnectionDefault ? null : decisionRejection(opts.provider, opts.model) ?? nativeVisionRejection(opts.model)),
+    effective: async (model: string, requestBodyModel: unknown, incomingModel: unknown) => {
+      const targets = effectivePolicyTargets(opts.provider, model, requestBodyModel, incomingModel);
+      const rejection = await gate(targets);
+      if (rejection) return rejection;
+      const direct = decisionRejection(opts.provider, model);
+      if (direct) return direct;
+      if (typeof requestBodyModel === "string" && requestBodyModel !== incomingModel) {
+        const parsed = parseModel(requestBodyModel);
+        const override = decisionRejection(parsed.provider || opts.provider, parsed.model || requestBodyModel);
+        if (override) return override;
+      }
+      return waitsForConnectionDefault || model !== opts.model ? nativeVisionRejection(model) : null;
+    },
   };
 }

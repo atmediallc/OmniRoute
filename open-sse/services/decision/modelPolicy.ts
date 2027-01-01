@@ -11,27 +11,46 @@ export function getDecisionOnlyModels(config: DecisionConfigResolution | undefin
     ? config.config.decisionOnlyModels ?? [] : []);
 }
 
+function modelId(address: string): string {
+  return parseModel(address).model || address;
+}
+
+function compileProtectedModels(models: ReadonlySet<string>): ReadonlySet<string> {
+  return new Set([...models].flatMap((model) => [model, modelId(model)]));
+}
+
+function isProtected(address: string, models: ReadonlySet<string>): boolean {
+  return models.size > 0 && (models.has(address) || models.has(modelId(address)));
+}
+
 export function isDecisionOnlyModel(model: string, protectedModels: ReadonlySet<string>): boolean {
-  if (protectedModels.has(model)) return true;
-  const bare = parseModel(model).model || model;
-  return protectedModels.has(bare) || [...protectedModels].some((id) =>
-    (parseModel(id).model || id) === bare
-  );
+  return protectedModels.size > 0 && isProtected(model, compileProtectedModels(protectedModels));
 }
 
 export function ordinaryDecisionCandidates<T extends { model: string }>(
   candidates: T[], protectedModels: ReadonlySet<string>
 ): T[] {
-  return candidates.filter((candidate) => !isDecisionOnlyModel(candidate.model, protectedModels));
+  if (!protectedModels.size) return candidates;
+  const protectedIds = compileProtectedModels(protectedModels);
+  return candidates.filter((candidate) => !isProtected(candidate.model, protectedIds));
 }
 
-type Scope = { protectedModels: ReadonlySet<string>; chosen?: string; parent?: Scope };
+type Scope = {
+  protectedModels: ReadonlySet<string>;
+  native: boolean;
+  admittedModels?: ReadonlySet<string>;
+  chosen?: string;
+  parent?: Scope;
+};
 const scope = new AsyncLocalStorage<Scope>();
 
-/** Each nested invocation keeps all parent restrictions; authorization never leaks across requests. */
-export function runWithDecisionPolicy<T>(protectedModels: ReadonlySet<string>, run: () => T): T {
-  if (!protectedModels.size && !scope.getStore()) return run();
-  return scope.run({ protectedModels, parent: scope.getStore() }, run);
+/** Nested invocations keep all parent restrictions. Even an unprotected native pool is bounded. */
+export function runWithDecisionPolicy<T>(
+  protectedModels: ReadonlySet<string>, run: () => T, native = false
+): T {
+  const parent = scope.getStore();
+  if (!native && !protectedModels.size && !parent) return run();
+  return scope.run({ protectedModels: compileProtectedModels(protectedModels), native, parent }, run);
 }
 
 export function authorizeDecisionModel(model: string | undefined): void {
@@ -39,19 +58,40 @@ export function authorizeDecisionModel(model: string | undefined): void {
   if (active) active.chosen = model;
 }
 
+/** Install the final, vetted dispatch pool (after compatibility, pin and call-budget filtering). */
+export function restrictDecisionDispatchModels(addresses: Iterable<string>): void {
+  const active = scope.getStore();
+  if (active?.native) active.admittedModels = new Set(Array.from(addresses, modelId));
+}
+
+function allowsModel(active: Scope, address: string, id: string): boolean {
+  if (active.native && !active.admittedModels?.has(id)) return false;
+  const protectedModel = active.protectedModels.has(address) || active.protectedModels.has(id);
+  return !protectedModel || active.chosen === id;
+}
+
 export function isDecisionDispatchAllowed(model: string): boolean {
-  for (let active = scope.getStore(); active; active = active.parent) {
-    if (!isDecisionOnlyModel(model, active.protectedModels)) continue;
-    if (!active.chosen || (model !== active.chosen &&
-      (parseModel(model).model || model) !== active.chosen)) return false;
+  let active = scope.getStore();
+  if (!active) return true;
+  const id = modelId(model);
+  for (; active; active = active.parent) {
+    if (!allowsModel(active, model, id)) return false;
   }
   return true;
 }
 
-/** Family recovery is not a new Choice. Never introduce a protected model through it. */
+/** Resolve aliases/defaults first. The actual provider model ID is already bare, including namespaces. */
+export function isDecisionResolvedDispatchAllowed(provider: string, model: string): boolean {
+  for (let active = scope.getStore(); active; active = active.parent) {
+    if (!allowsModel(active, `${provider}/${model}`, model)) return false;
+  }
+  return true;
+}
+
+/** Native model changes go through the explicit vetted fallback list, not an implicit family hop. */
 export function isDecisionFamilyAllowed(model: string): boolean {
   for (let active = scope.getStore(); active; active = active.parent) {
-    if (isDecisionOnlyModel(model, active.protectedModels)) return false;
+    if (active.native || isProtected(model, active.protectedModels)) return false;
   }
   return true;
 }

@@ -1578,7 +1578,7 @@ async function handleAdmittedChat(
         `Combo "${combo.name}" exhausted — attempting global fallback: ${fallbackModel}`
       );
       try {
-        const fallbackResponse = await comboFallback.runGlobalComboFallback(combo, () => runWithTransientBackendRetry(
+        const fallbackResponse = await runWithTransientBackendRetry(
           () =>
             handleSingleModelChat(
               body,
@@ -1607,7 +1607,7 @@ async function handleAdmittedChat(
               true
             ),
           { signal: signal ?? undefined, source: "global-fallback" }
-        ));
+        );
         if (fallbackResponse.ok) {
           log.info("GLOBAL_FALLBACK", `Global fallback ${fallbackModel} succeeded`);
           recordTelemetry(telemetry);

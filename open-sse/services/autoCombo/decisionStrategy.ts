@@ -109,6 +109,11 @@ export class DecisionStrategyImpl implements RouterStrategy {
 
     const matching = candidates.filter((item) => item.model === chosen.choice);
     const picked = this.fallback.select(matching, context);
+    if (kind === "systemone" && !matching.some((candidate) =>
+      candidate.model === picked.model && candidate.provider === picked.provider &&
+      (candidate.connectionId ?? null) === (picked.connectionId ?? null))) {
+      return this.fallbackDecision(candidates, context, "invalid_connection_choice", kind);
+    }
     const model = chosen.backendModel
       ? `; decision model ${JSON.stringify(chosen.backendModel)}`
       : "";

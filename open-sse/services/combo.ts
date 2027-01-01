@@ -29,7 +29,7 @@ import {
 } from "./combo/accountPreferences.ts";
 import { parseAutoConfig } from "./combo/autoConfig.ts";
 import { markNoReplayResponse } from "../utils/noReplayResponse.ts";
-import { getDecisionOnlyModels, runWithDecisionPolicy, isDecisionDispatchAllowed } from "./decision/modelPolicy.ts";
+import { getDecisionOnlyModels, runWithDecisionPolicy, isDecisionDispatchAllowed, restrictDecisionDispatchModels } from "./decision/modelPolicy.ts";
 import {
   resolveComboQueueDepth,
   isComboCooldownWaitEligible,
@@ -834,14 +834,14 @@ export async function handleComboChat(
   // stops as terminal for this invocation. Off, the combo runs exactly as before.
   // Custom JSON API nodes: a marked business response is final, never replayed elsewhere.
   const inner = (opts: HandleComboChatOptions) =>
-    runComboWithNoReplayLatch(opts, (latchedOptions) =>
-      runWithDecisionPolicy(
-        latchedOptions.combo.strategy === "auto" && parseAutoConfig(latchedOptions.combo, []).nativeJev
-          ? getDecisionOnlyModels(parseAutoConfig(latchedOptions.combo, []).decisionConfig)
-          : new Set<string>(),
-        () => handleComboChatInner({ ...latchedOptions, scheduleTime, hasScheduleExclusions })
-      )
-    );
+    runComboWithNoReplayLatch(opts, (latchedOptions) => {
+      const auto = latchedOptions.combo.strategy === "auto" ? parseAutoConfig(latchedOptions.combo, []) : null;
+      return runWithDecisionPolicy(
+        auto?.nativeJev ? getDecisionOnlyModels(auto.decisionConfig) : new Set<string>(),
+        () => handleComboChatInner({ ...latchedOptions, scheduleTime, hasScheduleExclusions }),
+        auto?.nativeJev === true
+      );
+    });
   let response: Response;
   try {
     response = isProviderSafetyStopsEnabled()
@@ -915,7 +915,7 @@ async function handleComboChatInner({
   const dispatchWithTier = withComboServiceTier(dispatchSingleModel, combo);
   const handleSingleModel: HandleSingleModel = async (...args) =>
     isDecisionDispatchAllowed(args[1]) ? dispatchWithTier(...args)
-      : errorResponse(403, "Decision only model requires an accepted JEV choice");
+      : errorResponse(403, "Model is not admitted by the JEV dispatch policy");
   const comboCtx = createComboContext({ body, combo, settings, relayOptions, log });
   const {
     strategy,
@@ -1513,6 +1513,7 @@ async function handleComboChatInner({
       );
     }
 
+    if (nativeJev) restrictDecisionDispatchModels(orderedTargets.map((target) => target.modelStr));
     try {
       const response = await resolveHeldTruncatedResponse(
         state,

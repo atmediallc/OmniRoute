@@ -336,6 +336,8 @@ export async function resolveAutoStrategyOrder(
   let jevSelectedModel: string | undefined;
   const initialAutoConfig = parseAutoConfig(combo, []);
   const nativeJev = initialAutoConfig.nativeJev;
+  const signal = deps.decisionRuntime?.signal;
+  if (nativeJev && signal?.aborted) return { earlyResponse: errorResponse(499, "Request aborted") };
   if (initialAutoConfig.invalidNativeJev) return { earlyResponse: errorResponse(400, "Invalid System One decision configuration") };
   let primaryTierKeys: ReadonlySet<string> | undefined;
 
@@ -524,7 +526,7 @@ export async function resolveAutoStrategyOrder(
   }
 
   let lastKnownGoodProvider: string | undefined;
-  try {
+  if (!nativeJev) try {
     const { getLKGP } = await import("@/lib/db/settings");
     const lkgp = await getLKGP(combo.name, combo.id || combo.name);
     if (lkgp) lastKnownGoodProvider = lkgp.provider;
@@ -663,6 +665,7 @@ export async function resolveAutoStrategyOrder(
     ? firstAccountPreferenceTier(healthyOrdinary.length ? healthyOrdinary : ordinaryPool, accountPreferences)
     : selectionCandidates;
   const heldCandidate = nativeJev ? null : await findHeldCandidate(deps, eligibleTargets, selectionCandidates);
+  if (nativeJev && signal?.aborted) return { earlyResponse: errorResponse(499, "Request aborted") };
   // G2: Register candidates so chatCore can mark quotaSoftPenalty via setCandidateQuotaSoftPenalty.
   // The token names this execution's bucket: only this request can release it.
   const candidateToken = deps.candidateToken ?? nextExecutionCandidateToken();
@@ -715,11 +718,16 @@ export async function resolveAutoStrategyOrder(
       } catch (err) {
         log.warn(
           "COMBO",
-          `Auto strategy '${routingStrategy}' failed (${err?.message || "unknown"}), falling back to rules`
+          nativeJev ? "Native JEV decision failed; considering ordinary fallback" :
+            `Auto strategy '${routingStrategy}' failed (${err?.message || "unknown"}), falling back to rules`
         );
       }
     }
 
+    if (nativeJev && signal?.aborted) {
+      _unregisterExecutionCandidates([candidateToken]);
+      return { earlyResponse: errorResponse(499, "Request aborted") };
+    }
     if (!selectedProvider || !selectedModel) {
       if (nativeJev && !ordinaryCandidates.length) {
         _unregisterExecutionCandidates([candidateToken]);
@@ -801,7 +809,7 @@ export async function resolveAutoStrategyOrder(
     // routable ranked ones (and, when the cutoff is OFF, makes this identical to
     // the pre-cutoff behavior), but a quota-blocked target still survives as a
     // final fallback instead of vanishing — the hard cutoff only de-prioritizes.
-    const preserveRungOrder = !jevSelectedModel &&
+    const preserveRungOrder = !nativeJev &&
       (combo as { autoConfig?: { preserveRungOrder?: unknown } })?.autoConfig?.preserveRungOrder ===
       true;
     // The selector's pool already excludes the quota tail and lower preference
@@ -812,7 +820,7 @@ export async function resolveAutoStrategyOrder(
     const headTargets = preserveRungOrder
       ? restoreIncomingOrder(rankedTargets, eligibleTargets)
       : [selectedTarget, ...orderByStrategyRanking(rankedTargets, strategyRanking)];
-    const fallbackTargets = getAutoFallbackTargets(
+    const fallbackTargets = nativeJev ? [] : getAutoFallbackTargets(
       eligibleTargets,
       candidates,
       hasAccountPreferences,
@@ -839,11 +847,11 @@ export async function resolveAutoStrategyOrder(
         ...orderedTargets.filter((target) => penalisedKeys.has(target.executionKey)),
       ];
     }
-    if (jevSelectedModel) {
+    if (nativeJev) {
       const winner = orderedTargets.find((target) => target.executionKey === selectedTarget.executionKey);
       if (!winner) {
         _unregisterExecutionCandidates([candidateToken]);
-        return { earlyResponse: unavailableResponse(503, "JEV choice is no longer eligible") };
+        return { earlyResponse: unavailableResponse(503, "Selected JEV route is no longer eligible") };
       }
       orderedTargets = [winner, ...orderedTargets.filter((target) => target !== winner)];
       authorizeDecisionModel(jevSelectedModel);
