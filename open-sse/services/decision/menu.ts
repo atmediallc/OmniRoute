@@ -6,6 +6,7 @@
  * Menu and descriptions ported from #18555 (decisionModelStrategy.ts).
  */
 import type { ProviderCandidate } from "../autoCombo/scoring.ts";
+import { DECISION_ROLE_LABELS, type DecisionModelRole } from "./modelRoles.ts";
 
 /** Menu cap shared by every decider (and by the `descriptions` schema). */
 export const MAX_DECISION_MENU_ITEMS = 50;
@@ -69,7 +70,8 @@ export function buildDecisionMenu(candidates: Pick<ProviderCandidate, "model">[]
 export function describeDecisionMenu(
   menu: string[],
   candidates: Pick<ProviderCandidate, "provider" | "model" | "costPer1MTokens">[],
-  descriptions: Record<string, string> | undefined
+  descriptions: Record<string, string> | undefined,
+  modelRoles?: Record<string, DecisionModelRole>
 ): Record<string, string> {
   const costs = new Map<string, number>();
   for (const item of candidates) {
@@ -88,8 +90,13 @@ export function describeDecisionMenu(
           .filter((item) => item.model === id)
           .map((item) => descriptions?.[`${item.provider}/${id}`])
           .find(Boolean);
-      if (operator) return [id, operator];
       const cost = costs.get(id);
+      const role = modelRoles && Object.hasOwn(modelRoles, id) ? modelRoles[id] : undefined;
+      if (role) {
+        const price = cost === undefined ? "estimated cost unknown" : `estimated cost ${Number(cost.toPrecision(3))} per 1M tokens`;
+        return [id, `${operator || `Model ${id}`}; role: ${DECISION_ROLE_LABELS[role]}; ${price}`];
+      }
+      if (operator) return [id, operator];
       if (cost === undefined || ranked.length < 2) return [id, `Model ${id}`];
       return [
         id,

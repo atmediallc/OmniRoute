@@ -23,6 +23,8 @@ import {
   extractDecisionUserText,
 } from "../decision/menu.ts";
 import type { DecisionRoutingConfig } from "../decision/schema.ts";
+import { buildJevAgentState } from "../decision/agentEvidence.ts";
+import { JEV_ROUTING_INSTRUCTIONS } from "../decision/modelRoles.ts";
 import { decisionDepth } from "../decision/scope.ts";
 import type {
   Decider,
@@ -108,6 +110,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
     )({
       state,
       options,
+      ...(kind === "systemone" ? { instructions: JEV_ROUTING_INSTRUCTIONS } : {}),
       signal: decision.signal,
     });
     const rejected = rejectionReason(result, options, config.minConfidence);
@@ -140,9 +143,13 @@ export class DecisionStrategyImpl implements RouterStrategy {
     const { config } = resolved;
     const menu = buildDecisionMenu(candidates);
     if (menu.length < 2) return { skip: "single_option", kind: config.decider };
-    const state = extractDecisionUserText(decision.body ?? { messages: context.messages });
+    const body = decision.body ?? { messages: context.messages };
+    const state = config.decider === "systemone"
+      ? buildJevAgentState(body)
+      : extractDecisionUserText(body);
     if (!state) return { skip: "no_user_text", kind: config.decider };
-    const options = describeDecisionMenu(menu, candidates, config.descriptions);
+    const options = describeDecisionMenu(menu, candidates, config.descriptions,
+      config.decider === "systemone" ? config.modelRoles : undefined);
     return { config, decision, options, state, menuSize: menu.length };
   }
 

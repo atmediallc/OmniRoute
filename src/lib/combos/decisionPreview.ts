@@ -25,6 +25,7 @@ import {
   describeDecisionMenu,
 } from "@omniroute/open-sse/services/decision/menu.ts";
 import type { DecisionRoutingConfig } from "@omniroute/open-sse/services/decision/schema.ts";
+import { JEV_ROUTING_INSTRUCTIONS } from "@omniroute/open-sse/services/decision/modelRoles.ts";
 import type {
   Decider,
   DecisionChoiceFailure,
@@ -102,7 +103,9 @@ export async function buildDecisionPreview(
   });
   const result = await decide({
     state: prompt.slice(0, MAX_DECISION_STATE_CHARS),
-    options: describeDecisionMenu(menu, candidates, config.descriptions),
+    options: describeDecisionMenu(menu, candidates, config.descriptions,
+      config.decider === "systemone" ? config.modelRoles : undefined),
+    ...(config.decider === "systemone" ? { instructions: JEV_ROUTING_INSTRUCTIONS } : {}),
   });
   if (!result.ok) {
     // `strict: false` does not narrow the `ok` union, so name the failure variant.

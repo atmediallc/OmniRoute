@@ -279,3 +279,23 @@ test("the routing context carries the allowlist and request seams, and is absent
   assert.equal(built?.body, body);
   assert.equal(built?.config, config);
 });
+
+
+test("System One receives roles and bounded activity without tool or assistant contents", async () => {
+  const spy = spyDecider(picked("cheap"));
+  const strategy = new DecisionStrategyImpl({
+    fallback: rules, isEnabled: () => true, createDecider: spy.createDecider,
+  });
+  await strategy.selectAsync(pool, context(
+    { decider: "systemone", modelRoles: { cheap: "economy", capable: "strategic" } },
+    { messages: [
+      { role: "user", content: "Repair the code" },
+      { role: "assistant", content: "SECRET_ASSISTANT", tool_calls: [{ function: { name: "SECRET_TOOL", arguments: "SECRET_ARGS" } }] },
+      { role: "tool", content: "SECRET_RESULT" },
+    ] }
+  ));
+  assert.match(spy.requests[0].options.cheap, /role: Economic/);
+  assert.match(spy.requests[0].state, /tool calls=1; tool results=1/);
+  assert.doesNotMatch(JSON.stringify(spy.requests[0]), /SECRET_/);
+  assert.equal(spy.requests.length, 1);
+});

@@ -18,10 +18,12 @@ import {
   patchDecisionDraft,
   readDecisionDraft,
   setDecisionDescription,
+  setDecisionModelRole,
   type DecisionDecider,
   type DecisionDraft,
   type DecisionWireOption,
 } from "@/lib/combos/decisionModelDraft";
+import { DECISION_MODEL_ROLES, DECISION_ROLE_LABELS, type DecisionModelRole } from "@omniroute/open-sse/services/decision/modelRoles.ts";
 import type { DecisionPreviewResult, DecisionPreviewTest } from "@/lib/combos/decisionPreview";
 
 /** Translate `key` when the message exists; otherwise (or on ICU errors) return `fallback`. */
@@ -274,6 +276,14 @@ function DescriptionRow({
           </Button>
         )}
       </div>
+      {draft.decider === "systemone" && inMenu && (
+        <Select
+          aria-label={`Role for ${rowKey}`}
+          value={draft.modelRoles?.[rowKey] ?? "standard"}
+          options={DECISION_MODEL_ROLES.map((role) => ({ value: role, label: DECISION_ROLE_LABELS[role] }))}
+          onChange={(event) => onChange(setDecisionModelRole(draft, rowKey, event.target.value as DecisionModelRole))}
+        />
+      )}
       <Input
         type="text"
         maxLength={MAX_DECISION_DESCRIPTION_CHARS}
@@ -391,7 +401,7 @@ function DecisionDescriptions({
         {getI18nOrFallback(
           t,
           "decisionPrivacyNote",
-          "Each routed request sends its last user message (up to 8000 characters) and these descriptions to the decider. Do not put internal names or secrets in descriptions."
+          "Each routed request sends its last user message (up to 8000 characters) and these descriptions to the decider. System One also receives bounded agent activity counts, never tool arguments or results. Do not put internal names or secrets in descriptions."
         )}
       </p>
     </div>
@@ -463,14 +473,14 @@ function DecisionTestPanel({
 
 /** Generated menu texts (cost rank), fetched after a short debounce and never stored. */
 function useDecisionPreview(stepModels: string[]): DecisionPreviewResult | null {
-  const [preview, setPreview] = useState<DecisionPreviewResult | null>(null);
+  const [preview, setPreview] = useState<{ key: string; result: DecisionPreviewResult } | null>(null);
   const modelsKey = stepModels.join("\n");
   useEffect(() => {
     let cancelled = false;
     const timer = setTimeout(() => {
       postPreview({ models: modelsKey ? modelsKey.split("\n") : [] })
         .then((result) => {
-          if (!cancelled) setPreview(result);
+          if (!cancelled) setPreview({ key: modelsKey, result });
         })
         .catch(() => {
           if (!cancelled) setPreview(null);
@@ -481,7 +491,7 @@ function useDecisionPreview(stepModels: string[]): DecisionPreviewResult | null 
       clearTimeout(timer);
     };
   }, [modelsKey]);
-  return preview;
+  return preview?.key === modelsKey ? preview.result : null;
 }
 
 /**
