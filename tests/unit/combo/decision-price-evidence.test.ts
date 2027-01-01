@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { resolvePoolCosts } from "../../../open-sse/services/combo/candidateCost.ts";
+import { blend, resolvePoolCosts } from "../../../open-sse/services/combo/candidateCost.ts";
 
 test("unpriced models retain neutral scorer values without becoming known prices", async () => {
   const known = new Set<string>();
@@ -13,4 +13,12 @@ test("unpriced models retain neutral scorer values without becoming known prices
   assert.equal(known.has("p/unknown"), false);
   assert.equal(known.has("p/free"), true);
   assert.equal(costs.get("p/free"), 0);
+});
+
+test("missing and malformed prices cannot masquerade as free models", () => {
+  for (const input of [null, undefined, "", " ", false, [], {}, -1, NaN, Infinity]) {
+    assert.equal(blend({ input, output: 2 }), null);
+  }
+  assert.equal(blend({ input: "0", output: 0 }), 0);
+  assert.equal(blend({ input: 10, output: null }), 10);
 });

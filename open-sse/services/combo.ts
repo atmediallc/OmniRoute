@@ -1514,7 +1514,7 @@ async function handleComboChatInner({
     }
 
     try {
-      return resolveHeldTruncatedResponse(
+      const response = await resolveHeldTruncatedResponse(
         state,
         await withComboFamilyBudget(
           targetResolution.familyRecoveryBudget,
@@ -1522,6 +1522,10 @@ async function handleComboChatInner({
           getSettingsPricing
         )
       );
+      // A stateful native continuation cannot escape to the global fallback after dispatch.
+      return nativeJev && (activeNativeTurnPin || isAutoResuming) && !response.ok
+        ? markNoReplayResponse(response)
+        : response;
     } finally {
       quotaShareConcurrencyRelease?.();
       // #11371: release the in-flight slot quota-share ordering reserved for its

@@ -26,13 +26,19 @@ export interface CostKey {
 
 export const costKey = (provider: string, model: string): string => `${provider}/${model}`;
 
+function parsePrice(value: unknown): number | null {
+  if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return null;
+  const price = Number(value);
+  return Number.isFinite(price) && price >= 0 ? price : null;
+}
+
 export function blend(
   pricing: { input?: unknown; output?: unknown } | null | undefined
 ): number | null {
-  const input = Number(pricing?.input);
-  if (!Number.isFinite(input) || input < 0) return null;
-  const output = Number(pricing?.output);
-  if (!Number.isFinite(output) || output < 0) return input;
+  const input = parsePrice(pricing?.input);
+  if (input === null) return null;
+  const output = parsePrice(pricing?.output);
+  if (output === null) return input;
   return input * (1 - OUTPUT_TOKEN_RATIO) + output * OUTPUT_TOKEN_RATIO;
 }
 
