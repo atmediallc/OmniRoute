@@ -25,12 +25,12 @@ import {
 import type { DecisionRoutingConfig } from "../decision/schema.ts";
 import { buildJevAgentState } from "../decision/agentEvidence.ts";
 import { JEV_ROUTING_INSTRUCTIONS } from "../decision/modelRoles.ts";
-import { getDecisionOnlyModels, ordinaryDecisionCandidates } from "../decision/modelPolicy.ts";
+import { getDecisionOnlyModels, isDecisionOnlyModel, ordinaryDecisionCandidates } from "../decision/modelPolicy.ts";
 import { decisionDepth } from "../decision/scope.ts";
+import { decisionChoiceRejection } from "../decision/types.ts";
 import type {
   Decider,
   DecisionChoiceFailure,
-  DecisionChoiceResult,
   DecisionChoiceSuccess,
 } from "../decision/types.ts";
 import type { ProviderCandidate } from "./scoring.ts";
@@ -55,21 +55,6 @@ type Prepared =
       state: string;
       menuSize: number;
     };
-
-/** Why a decider answer cannot route, or `null` when it can. */
-function rejectionReason(
-  result: DecisionChoiceResult,
-  options: Record<string, string>,
-  minConfidence: number | undefined
-): string | null {
-  // `strict: false` does not narrow the `ok` union, so name each variant.
-  if (!result.ok) return (result as DecisionChoiceFailure).reason;
-  const chosen = result as DecisionChoiceSuccess;
-  if (!Object.prototype.hasOwnProperty.call(options, chosen.choice)) return "out_of_menu";
-  if (!Number.isFinite(chosen.confidence) || chosen.confidence < 0 || chosen.confidence > 1) return "invalid_response";
-  if (minConfidence !== undefined && chosen.confidence < minConfidence) return "low_confidence";
-  return null;
-}
 
 /** Score rounded to four decimals for the log. */
 function formatScore(value: number): string {
@@ -117,9 +102,10 @@ export class DecisionStrategyImpl implements RouterStrategy {
       ...(kind === "systemone" ? { instructions: JEV_ROUTING_INSTRUCTIONS } : {}),
       signal: decision.signal,
     });
-    const rejected = rejectionReason(result, options, kind === "systemone" ? undefined : resolvedConfig.minConfidence);
-    if (rejected) return this.fallbackDecision(candidates, context, rejected, kind);
+    if (!result.ok) return this.fallbackDecision(candidates, context, (result as DecisionChoiceFailure).reason, kind);
     const chosen = result as DecisionChoiceSuccess;
+    const rejected = decisionChoiceRejection(chosen, Object.keys(options), kind === "systemone", resolvedConfig.minConfidence);
+    if (rejected) return this.fallbackDecision(candidates, context, rejected, kind);
 
     const matching = candidates.filter((item) => item.model === chosen.choice);
     const picked = this.fallback.select(matching, context);
@@ -147,7 +133,9 @@ export class DecisionStrategyImpl implements RouterStrategy {
     if (!decision || !resolved?.valid) return { skip: "not_configured" };
     const { config } = resolved;
     const menu = buildDecisionMenu(candidates);
-    if (menu.length < 2) return { skip: "single_option", kind: config.decider };
+    const soleProtected = menu.length === 1 && config.decider === "systemone" &&
+      isDecisionOnlyModel(menu[0], getDecisionOnlyModels(resolved));
+    if (menu.length < 2 && !soleProtected) return { skip: "single_option", kind: config.decider };
     const body = decision.body ?? { messages: context.messages };
     const state = config.decider === "systemone"
       ? buildJevAgentState(body)

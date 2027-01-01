@@ -316,3 +316,21 @@ test("Decision only is excluded when native JEV fails or is disabled", async () 
   assert.equal((await strategy.selectAsync(pool, config)).model, "cheap");
   await assert.rejects(strategy.selectAsync([pool[1], pool[2]], config), /No ordinary decision candidates/);
 });
+
+
+test("a sole protected model requires and can receive an explicit native Choice", async () => {
+  const spy = spyDecider(picked("capable", 1));
+  const strategy = new DecisionStrategyImpl({ fallback: rules, isEnabled: () => true, createDecider: spy.createDecider });
+  const result = await strategy.selectAsync([pool[1]], context({ decider: "systemone", decisionOnlyModels: ["capable"] }));
+  assert.equal(result.jevSelectedModel, "capable");
+  assert.equal(spy.requests.length, 1);
+});
+
+test("native Choice inconsistent with its probabilities is rejected", async () => {
+  const spy = spyDecider({ ...picked("capable"), probabilities: { cheap: 0.8, capable: 0.2 } });
+  const strategy = new DecisionStrategyImpl({ fallback: rules, isEnabled: () => true, createDecider: spy.createDecider });
+  const result = await strategy.selectAsync(pool, context({ decider: "systemone", decisionOnlyModels: ["capable"] }));
+  assert.equal(result.model, "cheap");
+  assert.match(result.reason, /invalid_response/);
+  assert.equal(result.jevSelectedModel, undefined);
+});

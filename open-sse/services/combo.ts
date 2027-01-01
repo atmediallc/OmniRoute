@@ -28,6 +28,7 @@ import {
   accountPreferenceAttemptConfig,
 } from "./combo/accountPreferences.ts";
 import { parseAutoConfig } from "./combo/autoConfig.ts";
+import { markNoReplayResponse } from "../utils/noReplayResponse.ts";
 import { getDecisionOnlyModels, runWithDecisionPolicy, isDecisionDispatchAllowed } from "./decision/modelPolicy.ts";
 import {
   resolveComboQueueDepth,
@@ -477,6 +478,7 @@ export async function buildAutoCandidates(
     }
   );
 
+  const knownCosts = new Set<string>();
   const poolCosts = await resolvePoolCosts(
     fingerprintExpandedTargets.map((t) => {
       const parsed = parseModel(t.modelStr);
@@ -485,7 +487,8 @@ export async function buildAutoCandidates(
         model: parsed.model || t.modelStr,
       };
     }),
-    getPricingForModel
+    getPricingForModel,
+    knownCosts
   );
 
   const candidates = await Promise.all(
@@ -646,7 +649,7 @@ export async function buildAutoCandidates(
         quotaTotal: 100,
         circuitBreakerState,
         costPer1MTokens,
-        priceKnown: observedPrice !== undefined,
+        priceKnown: knownCosts.has(costKey(provider, model)),
         quotaObserved,
         p95LatencyMs,
         latencyAssumed,
@@ -932,6 +935,9 @@ async function handleComboChatInner({
   const autoConfig = strategy === "auto" ? parseAutoConfig(combo, []) : null;
   const hasAccountPreferences = Object.keys(autoConfig?.accountPreferences ?? {}).length > 0;
   const nativeJev = autoConfig?.nativeJev === true;
+  if (autoConfig?.invalidNativeJev) {
+    return errorResponse(400, "Invalid System One decision configuration");
+  }
   const config = accountPreferenceAttemptConfig(
     disableFallbackCompression ? { ...setupConfig, fallbackCompressionMode: "off" } : setupConfig,
     hasAccountPreferences || nativeJev
@@ -1189,7 +1195,9 @@ async function handleComboChatInner({
       hiddenModelsByProvider,
       traceInvocationId,
     });
-    if ("earlyResponse" in targetResolution) return targetResolution.earlyResponse;
+    if ("earlyResponse" in targetResolution) return nativeJev && activeNativeTurnPin
+      ? markNoReplayResponse(targetResolution.earlyResponse)
+      : targetResolution.earlyResponse;
     const {
       stickyWeightedLimit,
       getWeightedStepKeyForTarget,
@@ -1217,6 +1225,10 @@ async function handleComboChatInner({
         activeConnectionIds
       );
       if (pinnedTargets.length === 0) {
+        if (nativeJev) {
+          targetResolution.quotaShareRelease?.();
+          return markNoReplayResponse(createPinnedModelUnavailableResponse());
+        }
         // Pinned model no longer exists in the combo — release pin and fall through
         // to full combo routing so the turn can continue with a healthy model.
         releaseNativeCodexTurnPin(body as Record<string, unknown>, combo.name);
@@ -1288,7 +1300,7 @@ async function handleComboChatInner({
               "COMBO",
               `Native Codex turn cannot continue: pinned model ${activeNativeTurnPin.modelStr} is unavailable (model-scoped); auto-resume rejected (${autoResumeEligibility.reason}); model lock: ${describePinnedTargetsLock(pinnedTargets)}; preserving turn pin and terminating turn`
             );
-            return createPinnedModelUnavailableResponse();
+            return nativeJev ? markNoReplayResponse(createPinnedModelUnavailableResponse()) : createPinnedModelUnavailableResponse();
           } else {
             // Every other rejection reason (e.g. the request body does not carry
             // the Responses-API `input`/`messages` shape #13180's eligibility
@@ -1296,6 +1308,10 @@ async function handleComboChatInner({
             // nothing about the request being unsafe. Fall back to the plain
             // release-and-route-naturally behavior (#13564) so non-native-turn or
             // legacy-shaped Codex requests keep working exactly as before #13180.
+            if (nativeJev) {
+              targetResolution.quotaShareRelease?.();
+              return markNoReplayResponse(createPinnedModelUnavailableResponse());
+            }
             releaseNativeCodexTurnPin(body as Record<string, unknown>, combo.name);
             log.warn(
               "COMBO",

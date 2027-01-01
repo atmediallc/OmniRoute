@@ -551,6 +551,7 @@ async function orderByStrategy(
       log,
       buildAutoCandidates: deps.buildAutoCandidates,
       apiKeyAllowedConnections: deps.apiKeyAllowedConnections,
+      nativeTurnPin: deps.nativeTurnPin,
       decisionRuntime: {
         signal: deps.signal,
         dispatch: deps.handleSingleModelWithTimeout,
@@ -594,8 +595,11 @@ function preserveJevOrder(
   preferredOrder: ResolvedComboTarget[],
   filteredTargets: ResolvedComboTarget[]
 ): ResolvedComboTarget[] {
-  const survivingKeys = new Set(filteredTargets.map((target) => target.executionKey));
-  return preferredOrder.filter((target) => survivingKeys.has(target.executionKey));
+  const surviving = new Map(filteredTargets.map((target) => [target.executionKey, target]));
+  return preferredOrder.flatMap((target) => {
+    const filtered = surviving.get(target.executionKey);
+    return filtered ? [filtered] : [];
+  });
 }
 
 /** Jev owns the order: a filter may drop targets but never reorder the Jev-admitted list. */

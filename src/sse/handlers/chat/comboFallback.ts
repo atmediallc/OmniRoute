@@ -56,6 +56,7 @@ export function resolveGlobalComboFallbackModel({
   if (typeof model !== "string" || !model.trim()) return null;
   if (combo?.strategy === "auto") {
     const auto = parseAutoConfig(combo, []);
+    if (auto.invalidNativeJev) return null;
     if (auto.nativeJev && isDecisionOnlyModel(model.trim(), getDecisionOnlyModels(auto.decisionConfig))) return null;
   }
   return model.trim();

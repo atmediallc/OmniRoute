@@ -75,9 +75,13 @@ export function describeDecisionMenu(
   modelRoles?: Record<string, DecisionModelRole>
 ): Record<string, string> {
   const costs = new Map<string, number>();
+  const candidatesByModel = new Map<string, typeof candidates>();
   for (const item of candidates) {
+    const group = candidatesByModel.get(item.model);
+    if (group) group.push(item);
+    else candidatesByModel.set(item.model, [item]);
     const cost = item.costPer1MTokens;
-    if (item.priceKnown === false || !Number.isFinite(cost) || cost < 0) continue;
+    if ((modelRoles !== undefined && item.priceKnown === false) || !Number.isFinite(cost) || cost < 0) continue;
     costs.set(item.model, Math.min(costs.get(item.model) ?? Infinity, cost));
   }
   const ranked = [...new Set(menu.map((id) => costs.get(id)).filter((c) => c !== undefined))].sort(
@@ -85,15 +89,17 @@ export function describeDecisionMenu(
   );
   return Object.fromEntries(
     menu.map((id) => {
+      const modelCandidates = candidatesByModel.get(id) ?? [];
       const operator =
-        descriptions?.[id] ??
-        candidates
-          .filter((item) => item.model === id)
-          .map((item) => descriptions?.[`${item.provider}/${id}`])
+        (descriptions && Object.hasOwn(descriptions, id) ? descriptions[id] : undefined) ??
+        modelCandidates
+          .map((item) => {
+            const key = `${item.provider}/${id}`;
+            return descriptions && Object.hasOwn(descriptions, key) ? descriptions[key] : undefined;
+          })
           .find(Boolean);
       const cost = costs.get(id);
       const role = modelRoles && Object.hasOwn(modelRoles, id) ? modelRoles[id] : undefined;
-      const modelCandidates = candidates.filter((item) => item.model === id);
       const operational = modelRoles !== undefined && modelCandidates.some((item) => item.priceKnown !== undefined || item.quotaObserved !== undefined);
       if (role || operational) {
         const price = cost === undefined ? "estimated cost unknown" : `estimated cost $${Number(cost.toPrecision(3))} per 1M tokens`;

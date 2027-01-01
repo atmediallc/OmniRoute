@@ -18,6 +18,7 @@ import { parseModel } from "../model.ts";
 import { supportsToolCalling } from "../modelCapabilities.ts";
 import type { ResilienceSettings } from "../../../src/lib/resilience/settings";
 import { parseAutoConfig } from "./autoConfig.ts";
+import type { NativeTurnPin } from "./nativeCodexTurnPin.ts";
 import { getDecisionOnlyModels, isDecisionOnlyModel, authorizeDecisionModel, ordinaryDecisionCandidates } from "../decision/modelPolicy.ts";
 import { isComboEmptyPoolNoEligibleTargetsEnabled } from "./protectedPriorityStopStatus.ts";
 import { dedupeTargetsByExecutionKey } from "./comboData.ts";
@@ -117,6 +118,7 @@ export interface ResolveAutoStrategyDeps {
   apiKeyAllowedConnections?: string[] | null;
   /** Request seams for the `decision` router (signal, handleSingleModel, combos). */
   decisionRuntime?: DecisionRuntime | null;
+  nativeTurnPin?: NativeTurnPin | null;
 }
 
 export type ResolveAutoStrategyResult =
@@ -331,7 +333,9 @@ export async function resolveAutoStrategyOrder(
   let orderedTargets = deps.orderedTargets;
   let autoUsedExplicitRouter = false;
   let jevSelectedModel: string | undefined;
-  const nativeJev = parseAutoConfig(combo, []).nativeJev;
+  const initialAutoConfig = parseAutoConfig(combo, []);
+  const nativeJev = initialAutoConfig.nativeJev;
+  if (initialAutoConfig.invalidNativeJev) return { earlyResponse: errorResponse(400, "Invalid System One decision configuration") };
   let primaryTierKeys: ReadonlySet<string> | undefined;
 
   const requestHasTools = Array.isArray(body?.tools) && body.tools.length > 0;
@@ -631,7 +635,10 @@ export async function resolveAutoStrategyOrder(
   const healthyCandidates = routableCandidates.filter(
     (candidate) => !penalisedKeys.has(candidate.executionKey)
   );
-  const preferredPool = healthyCandidates.length > 0 ? healthyCandidates : routableCandidates;
+  const pinnedPool = nativeJev && deps.nativeTurnPin
+    ? routableCandidates.filter((candidate) => candidate.modelStr === deps.nativeTurnPin?.modelStr && candidate.provider === deps.nativeTurnPin?.provider)
+    : undefined;
+  const preferredPool = pinnedPool ?? (healthyCandidates.length > 0 ? healthyCandidates : routableCandidates);
   const selectionPool = nativeJev ? preferredPool.filter((candidate) => candidate.circuitBreakerState !== "OPEN") : preferredPool;
   // For JEV, preferences select an account within each model, not the model itself.
   // Reserve remains a last resort when a non-reserve route is available.
@@ -642,8 +649,10 @@ export async function resolveAutoStrategyOrder(
         firstAccountPreferenceTier(jevPool.filter((candidate) => candidate.model === model), accountPreferences))
     : firstAccountPreferenceTier(selectionPool, accountPreferences);
   const protectedModels = nativeJev ? getDecisionOnlyModels(decisionConfig) : new Set<string>();
-  const ordinaryCandidates = ordinaryDecisionCandidates(selectionCandidates, protectedModels);
-  const heldCandidate = await findHeldCandidate(deps, eligibleTargets, selectionCandidates);
+  const ordinaryCandidates = nativeJev
+    ? firstAccountPreferenceTier(ordinaryDecisionCandidates(selectionPool, protectedModels), accountPreferences)
+    : selectionCandidates;
+  const heldCandidate = nativeJev ? null : await findHeldCandidate(deps, eligibleTargets, selectionCandidates);
   // G2: Register candidates so chatCore can mark quotaSoftPenalty via setCandidateQuotaSoftPenalty.
   // The token names this execution's bucket: only this request can release it.
   const candidateToken = deps.candidateToken ?? nextExecutionCandidateToken();
@@ -719,7 +728,7 @@ export async function resolveAutoStrategyOrder(
             budgetCap,
             budgetFallback,
             estimatedInputTokens,
-            explorationRate,
+            explorationRate: nativeJev ? 0 : explorationRate,
             heldCandidate,
             manifestHint: autoManifestHint,
           },

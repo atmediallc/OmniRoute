@@ -28,7 +28,7 @@ export function buildJevAgentState(body: unknown): string | null {
   for (const value of items.slice(-16)) {
     const item = record(value);
     if (!item) continue;
-    if (item.role === "user" && typeof item.content === "string" && item.content.trim()) {
+    if (item.role === "user" && extractDecisionUserText({ messages: [item] })) {
       calls = 0;
       results = 0;
       assistantTurns = 0;

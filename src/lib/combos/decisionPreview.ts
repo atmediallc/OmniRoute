@@ -26,6 +26,8 @@ import {
 } from "@omniroute/open-sse/services/decision/menu.ts";
 import type { DecisionRoutingConfig } from "@omniroute/open-sse/services/decision/schema.ts";
 import { JEV_ROUTING_INSTRUCTIONS } from "@omniroute/open-sse/services/decision/modelRoles.ts";
+import { decisionChoiceRejection } from "@omniroute/open-sse/services/decision/types.ts";
+import { getDecisionOnlyModels, isDecisionOnlyModel } from "@omniroute/open-sse/services/decision/modelPolicy.ts";
 import type {
   Decider,
   DecisionChoiceFailure,
@@ -77,10 +79,12 @@ export async function buildDecisionPreview(
       model: parsed.model || modelStr,
     };
   });
-  const costs = await resolvePoolCosts(targets, deps.getPricing);
+  const knownCosts = new Set<string>();
+  const costs = await resolvePoolCosts(targets, deps.getPricing, knownCosts);
   const candidates = targets.map((target) => ({
     ...target,
     costPer1MTokens: costs.get(costKey(target.provider, target.model)) ?? Number.NaN,
+    priceKnown: knownCosts.has(costKey(target.provider, target.model)),
   }));
   const menu = buildDecisionMenu(candidates);
   const generated = describeDecisionMenu(menu, candidates, undefined);
@@ -94,7 +98,9 @@ export async function buildDecisionPreview(
   if (!config) return skipped("not_configured") as DecisionPreviewResult;
   if (config.decider === "combo-model")
     return skipped("live_request_only") as DecisionPreviewResult;
-  if (menu.length < 2) return skipped("single_option") as DecisionPreviewResult;
+  const soleProtected = menu.length === 1 && config.decider === "systemone" &&
+    isDecisionOnlyModel(menu[0], getDecisionOnlyModels({ valid: true, config }));
+  if (menu.length < 2 && !soleProtected) return skipped("single_option") as DecisionPreviewResult;
 
   const createDecider = deps.createDecider ?? createDeciderForConfig;
   const decide = createDecider(config, {
@@ -120,9 +126,8 @@ export async function buildDecisionPreview(
       },
     };
   }
-  if (!menu.includes(result.choice)) return { menu, generated, test: { status: "failed", reason: "out_of_menu" } };
-  if (!Number.isFinite(result.confidence) || result.confidence < 0 || result.confidence > 1) return { menu, generated, test: { status: "failed", reason: "invalid_response" } };
-  if (config.decider !== "systemone" && config.minConfidence !== undefined && result.confidence < config.minConfidence) return { menu, generated, test: { status: "failed", reason: "low_confidence" } };
+  const rejected = decisionChoiceRejection(result, menu, config.decider === "systemone", config.minConfidence);
+  if (rejected) return { menu, generated, test: { status: "failed", reason: rejected } };
   return {
     menu,
     generated,

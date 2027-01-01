@@ -42,6 +42,9 @@ export function parseAutoConfig(combo: ComboLike, eligibleTargets: ResolvedCombo
 
   const decisionConfig = resolveDecisionRoutingConfig(autoConfigSource.decision);
   const nativeJev = routingStrategy === "decision" && isNativeJev(decisionConfig);
+  const invalidNativeJev = routingStrategy === "decision" &&
+    isRecord(autoConfigSource.decision) && autoConfigSource.decision.decider === "systemone" &&
+    !nativeJev;
   const candidatePool = !nativeJev && Array.isArray(autoConfigSource.candidatePool)
     ? autoConfigSource.candidatePool
     : [...new Set(eligibleTargets.map((target) => target.provider))];
@@ -74,6 +77,7 @@ export function parseAutoConfig(combo: ComboLike, eligibleTargets: ResolvedCombo
   return {
     routingStrategy,
     nativeJev,
+    invalidNativeJev,
     candidatePool,
     weights,
     explorationRate,

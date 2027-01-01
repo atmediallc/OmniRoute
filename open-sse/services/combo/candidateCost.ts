@@ -61,7 +61,8 @@ function median(values: number[]): number {
 /** Blended $/1M per `provider/model`; unpriced entries get the priced-pool median. */
 export async function resolvePoolCosts(
   items: CostKey[],
-  getPricing: PricingLookup
+  getPricing: PricingLookup,
+  knownCosts?: Set<string>
 ): Promise<Map<string, number>> {
   const unique = new Map<string, CostKey>();
   for (const item of items) unique.set(costKey(item.provider, item.model), item);
@@ -72,6 +73,8 @@ export async function resolvePoolCosts(
     )
   );
   const priced = entries.filter((e): e is readonly [string, number] => e[1] !== null);
+  // Keep the original neutral scorer values, but expose which values came from pricing.
+  if (knownCosts) for (const [key] of priced) knownCosts.add(key);
   const neutral = priced.length > 0 ? median(priced.map((e) => e[1])) : NO_PRICING_FALLBACK;
   return new Map(entries.map(([key, cost]) => [key, cost ?? neutral]));
 }
