@@ -477,7 +477,8 @@ export function scoreAutoTargets(
   candidates: AutoProviderCandidate[],
   taskType: string | null,
   weights: ScoringWeights,
-  manifestHint?: RoutingHint | null
+  manifestHint?: RoutingHint | null,
+  preserveConcreteTarget = false
 ) {
   const targetByExecutionKey = new Map(targets.map((target) => [target.executionKey, target]));
   const activeCandidates = candidates.filter((candidate) => candidate.quotaCutoffBlocked !== true);
@@ -498,8 +499,11 @@ export function scoreAutoTargets(
         );
       if (!baseTarget) return null;
 
+      const concreteTarget = preserveConcreteTarget ? candidate.resolvedTarget : undefined;
       const target: ResolvedComboTarget = {
-        ...baseTarget,
+        ...(concreteTarget ?? baseTarget),
+        ...(preserveConcreteTarget && !baseTarget.connectionId && candidate.connectionId
+          ? { expandedConnection: true } : {}),
         stepId: candidate.stepId,
         executionKey: candidate.executionKey,
         modelStr: candidate.modelStr,

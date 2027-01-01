@@ -82,6 +82,7 @@ export async function getRequestModelFamily(
     .slice(1)
     .filter((candidate) => isDecisionFamilyAllowed(candidate))
     .filter((candidate) => allowCrossVersion || isSameModelVersion(current, candidate, provider));
+  if (!candidates.length) return [current];
   const budget = getComboFamilyBudget();
   const isAllowed = await loadFamilyFallbackAuthorization(policy);
   if (!isAllowed && !budget) return [current, ...candidates];
@@ -102,6 +103,7 @@ export async function getNextRequestFamilyFallback(
   policy: RequestFamilyPolicy = {}
 ): Promise<string | null> {
   const permitted = new Set(await getRequestModelFamily(current, provider, policy));
+  if (permitted.size <= 1) return null;
   const excluded = new Set(tried);
   const connectionId =
     typeof policy.connectionId === "function" ? policy.connectionId() : policy.connectionId || "";

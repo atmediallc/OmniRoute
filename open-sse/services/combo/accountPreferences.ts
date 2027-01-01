@@ -74,3 +74,15 @@ export function firstAccountPreferenceTierByModel<T extends { model: string; con
   }
   return [...groups.values()].flatMap((group) => firstAccountPreferenceTier(group, prefs));
 }
+
+/** Bind the concrete account selected by JEV; a missing account cannot widen a restricted pool. */
+export function bindJevCandidateTarget<
+  T extends { connectionId?: string | null; allowedConnectionIds?: string[] | null },
+>(target: T, keyScope: ReadonlySet<string> | null): T | null {
+  const id = target.connectionId;
+  const stepScope = target.allowedConnectionIds;
+  if (!id) return keyScope || stepScope?.length ? null : target;
+  if (keyScope && !keyScope.has(id)) return null;
+  if (stepScope?.length && !stepScope.includes(id)) return null;
+  return { ...target, allowedConnectionIds: [id] };
+}

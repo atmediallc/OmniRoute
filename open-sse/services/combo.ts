@@ -640,6 +640,7 @@ export async function buildAutoCandidates(
       }
 
       return {
+        resolvedTarget: target,
         stepId: target.stepId,
         executionKey: target.executionKey,
         modelStr,
@@ -913,9 +914,11 @@ async function handleComboChatInner({
 }: HandleComboChatOptions): Promise<Response> {
   hiddenModelsByProvider ??= await getHiddenChatModels();
   const dispatchWithTier = withComboServiceTier(dispatchSingleModel, combo);
-  const handleSingleModel: HandleSingleModel = async (...args) =>
-    isDecisionDispatchAllowed(args[1]) ? dispatchWithTier(...args)
+  const handleSingleModel: HandleSingleModel = async (...args) => {
+    if (nativeJev && signal?.aborted) return errorResponse(499, "Request aborted");
+    return isDecisionDispatchAllowed(args[1]) ? dispatchWithTier(...args)
       : errorResponse(403, "Model is not admitted by the JEV dispatch policy");
+  };
   const comboCtx = createComboContext({ body, combo, settings, relayOptions, log });
   const {
     strategy,

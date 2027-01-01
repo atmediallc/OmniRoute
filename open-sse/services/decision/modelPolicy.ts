@@ -61,7 +61,14 @@ export function authorizeDecisionModel(model: string | undefined): void {
 /** Install the final, vetted dispatch pool (after compatibility, pin and call-budget filtering). */
 export function restrictDecisionDispatchModels(addresses: Iterable<string>): void {
   const active = scope.getStore();
-  if (active?.native) active.admittedModels = new Set(Array.from(addresses, modelId));
+  if (!active?.native) return;
+  const next = new Set(Array.from(addresses, modelId));
+  const previous = active.admittedModels;
+  active.admittedModels = previous ? new Set([...previous].filter((id) => next.has(id))) : next;
+}
+
+export function hasDecisionPolicy(): boolean {
+  return scope.getStore() !== undefined;
 }
 
 function allowsModel(active: Scope, address: string, id: string): boolean {

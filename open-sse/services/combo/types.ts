@@ -233,6 +233,8 @@ export type HistoricalLatencyStatsEntry = {
 };
 
 export type AutoProviderCandidate = ProviderCandidate & {
+  /** Exact expanded route; only the native decision pipeline consumes this snapshot. */
+  resolvedTarget?: ResolvedComboTarget;
   stepId: string;
   executionKey: string;
   modelStr: string;

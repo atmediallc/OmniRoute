@@ -71,7 +71,7 @@ import type {
   ResolvedComboTarget,
 } from "./types.ts";
 import { normalizeAutoConnectionScope } from "./autoConnectionScope.ts";
-import { accountPreferenceRank, firstAccountPreferenceTier, firstAccountPreferenceTierByModel, orderAccountPreferences } from "./accountPreferences.ts";
+import { accountPreferenceRank, bindJevCandidateTarget, firstAccountPreferenceTier, firstAccountPreferenceTierByModel, orderAccountPreferences } from "./accountPreferences.ts";
 
 /**
  * Dependency-injected `buildAutoCandidates` — it lives in `combo.ts` (the host of
@@ -147,6 +147,7 @@ export interface EvaluateAutoCandidatesOptions {
   manifestHint?: RoutingHint | null;
   buildAutoCandidates: BuildAutoCandidates;
   apiKeyAllowedConnections?: string[] | null;
+  nativeJev?: boolean;
 }
 
 export async function evaluateAutoCandidates(options: EvaluateAutoCandidatesOptions) {
@@ -181,7 +182,8 @@ export async function evaluateAutoCandidates(options: EvaluateAutoCandidatesOpti
       routableCandidates,
       options.taskType,
       options.weights,
-      options.manifestHint
+      options.manifestHint,
+      options.nativeJev === true
     ),
   };
 }
@@ -399,7 +401,7 @@ export async function resolveAutoStrategyOrder(
   // Estimate input tokens once; exclude candidates whose known context limit is too small.
   // Uses the same 4-chars-per-token heuristic as contextManager.ts::compressContext().
   // Null/unknown limits are treated as "include" to avoid incorrectly dropping valid targets.
-  const estimatedInputTokens = estimateCandidateInputTokens(body.messages);
+  const estimatedInputTokens = estimateCandidateInputTokens(nativeJev ? body.messages ?? body.input : body.messages);
   if (estimatedInputTokens > 0) {
     const filteredByContext = eligibleTargets.filter((target) => {
       const limit = getModelContextLimitForModelString(target.modelStr);
@@ -526,12 +528,14 @@ export async function resolveAutoStrategyOrder(
   }
 
   let lastKnownGoodProvider: string | undefined;
-  if (!nativeJev) try {
-    const { getLKGP } = await import("@/lib/db/settings");
-    const lkgp = await getLKGP(combo.name, combo.id || combo.name);
-    if (lkgp) lastKnownGoodProvider = lkgp.provider;
-  } catch (err) {
-    log.warn("COMBO", "Failed to retrieve Last Known Good Provider. This is non-fatal.", { err });
+  if (!nativeJev) {
+    try {
+      const { getLKGP } = await import("@/lib/db/settings");
+      const lkgp = await getLKGP(combo.name, combo.id || combo.name);
+      if (lkgp) lastKnownGoodProvider = lkgp.provider;
+    } catch (err) {
+      log.warn("COMBO", "Failed to retrieve Last Known Good Provider. This is non-fatal.", { err });
+    }
   }
 
   const autoCandidateResilienceSettings =
@@ -580,6 +584,7 @@ export async function resolveAutoStrategyOrder(
     manifestHint: autoManifestHint,
     buildAutoCandidates,
     apiKeyAllowedConnections: deps.apiKeyAllowedConnections ?? null,
+    nativeJev,
   });
   for (let index = 0; index < sourceCandidates.length; index += 1) {
     sourceCandidates[index].cacheAffinity = candidates[index]?.cacheAffinity;
@@ -602,7 +607,23 @@ export async function resolveAutoStrategyOrder(
     };
   }
   const hasAccountPreferences = Object.keys(accountPreferences).length > 0;
-  let preferredCandidates = orderAccountPreferences(unfilteredCandidates, accountPreferences);
+  const keyScope = nativeJev ? normalizeAutoConnectionScope(deps.apiKeyAllowedConnections) : null;
+  const boundTargets = new Map<string, ResolvedComboTarget>();
+  if (nativeJev) {
+    for (const { target } of scoredTargets) {
+      const bound = bindJevCandidateTarget(target, keyScope);
+      if (bound) boundTargets.set(target.executionKey, bound);
+    }
+  }
+  let preferredCandidates = orderAccountPreferences(
+    nativeJev ? unfilteredCandidates.filter((candidate) => boundTargets.has(candidate.executionKey)) : unfilteredCandidates,
+    accountPreferences
+  );
+  if (nativeJev && budgetFallback === "strict" && (budgetCap ?? 0) > 0 && preferredCandidates.length) {
+    // An imputed score is not proof that a model fits a strict price ceiling.
+    preferredCandidates = preferredCandidates.filter((candidate) => candidate.priceKnown === true);
+    if (!preferredCandidates.length) return { earlyResponse: errorResponse(402, "No eligible JEV model has a known price for the strict budget") };
+  }
   if (hasAccountPreferences) {
     const eligibleCandidates = preferredCandidates.filter(
       (candidate) =>
@@ -776,7 +797,11 @@ export async function resolveAutoStrategyOrder(
     const rankedTargets = orderAccountPreferences(
       scoredTargets
         .filter((entry) => !(nativeJev || restrictToRoutable) || routableKeys.has(entry.target.executionKey))
-        .map((entry) => entry.target),
+        .flatMap((entry) => {
+          if (!nativeJev) return [entry.target];
+          const bound = boundTargets.get(entry.target.executionKey);
+          return bound ? [bound] : [];
+        }),
       accountPreferences
     );
     const allowedTargets = rankedTargets.filter((target) => {

@@ -10,7 +10,7 @@ import { errorResponse } from "@omniroute/open-sse/utils/error.ts";
 import { HTTP_STATUS } from "@omniroute/open-sse/config/constants.ts";
 import { supportsNativeVision } from "@/lib/providerModels/nativeVision";
 import { isConnectionDefaultPlaceholder, parseModel } from "@omniroute/open-sse/services/model.ts";
-import { isDecisionResolvedDispatchAllowed } from "@omniroute/open-sse/services/decision/modelPolicy.ts";
+import { hasDecisionPolicy, isDecisionResolvedDispatchAllowed } from "@omniroute/open-sse/services/decision/modelPolicy.ts";
 import { isModelAllowedForKey, isModelBlockedByPatterns } from "@/lib/db/apiKeys";
 import { resolveEnforcedPolicyKey } from "@/shared/utils/apiKeyPolicy";
 import { usesNativeRequiredApiKeyTransport } from "@/shared/utils/requiredApiKeyContext";
@@ -327,7 +327,9 @@ export function createDispatchModelGate(
       if (rejection) return rejection;
       const direct = decisionRejection(opts.provider, model);
       if (direct) return direct;
-      if (typeof requestBodyModel === "string" && requestBodyModel !== incomingModel) {
+      if (hasDecisionPolicy() && typeof requestBodyModel === "string" &&
+        requestBodyModel !== incomingModel && requestBodyModel !== model &&
+        requestBodyModel !== `${opts.provider}/${model}`) {
         const parsed = parseModel(requestBodyModel);
         const override = decisionRejection(parsed.provider || opts.provider, parsed.model || requestBodyModel);
         if (override) return override;

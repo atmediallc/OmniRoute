@@ -27,6 +27,8 @@ test("native scope denies unvetted models and resolved aliases, including with n
     assert.equal(isDecisionFamilyAllowed("second"), false);
     restrictDecisionDispatchModels(["openai/ordinary"]);
     assert.equal(isDecisionResolvedDispatchAllowed("openai", "second"), false);
+    restrictDecisionDispatchModels(["openai/ordinary", "openai/second"]);
+    assert.equal(isDecisionResolvedDispatchAllowed("openai", "second"), false);
   }, true);
   assert.equal(isDecisionResolvedDispatchAllowed("openai", "outside"), true);
 });
