@@ -331,7 +331,7 @@ function ModelProfileRow({
                 onChange={(event) => onChange(setDecisionOnlyModel(draft, rowKey, event.target.checked))}
               />
               <span aria-hidden="true" className="relative h-5 w-9 shrink-0 rounded-full border border-border bg-border transition-colors peer-checked:bg-text-main peer-focus-visible:ring-2 peer-focus-visible:ring-offset-2 peer-disabled:opacity-50">
-                <span className={`absolute top-0.5 h-3.5 w-3.5 rounded-full transition-transform ${reserved ? "translate-x-[18px] bg-border" : "translate-x-0.5 bg-text-muted"}`} />
+                <span className={`absolute left-0 top-0.5 h-3.5 w-3.5 rounded-full transition-transform ${reserved ? "translate-x-[18px] bg-border" : "translate-x-0.5 bg-text-muted"}`} />
               </span>
               <span className={reserved ? "font-medium" : "text-text-muted"}>{reserved ? decisionOnlyLabel : normalLabel}</span>
             </label>
