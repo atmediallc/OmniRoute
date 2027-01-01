@@ -143,3 +143,10 @@ test("malformed native decision config is distinguished from an absent block", (
   assert.equal(config.nativeJev, false);
   assert.equal(config.invalidNativeJev, true);
 });
+
+test("malformed policy metadata without a valid decider is not silently downgraded", () => {
+  const config = parseAutoConfig({ name: "jev", strategy: "auto", models: [], config: {
+    routerStrategy: "decision", decision: { decisionOnlyModels: ["premium"] },
+  } }, []);
+  assert.equal(config.invalidNativeJev, true);
+});

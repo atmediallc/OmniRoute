@@ -52,6 +52,7 @@ import { resolveModelAlias } from "./modelDeprecation.ts";
 import { rejectRetiredAutoComboCandidates } from "./modelLifecycle.ts";
 import { createComboContext } from "./combo/context.ts";
 import { phaseComboSetup } from "./combo/comboSetup.ts";
+import { normalizeRoutingStrategy } from "../../src/shared/constants/routingStrategies.ts";
 import { withComboServiceTier } from "./combo/comboServiceTier.ts";
 
 import { projectAccountTier, type ProviderCandidate } from "./autoCombo/scoring.ts";
@@ -836,7 +837,7 @@ export async function handleComboChat(
   // Custom JSON API nodes: a marked business response is final, never replayed elsewhere.
   const inner = (opts: HandleComboChatOptions) =>
     runComboWithNoReplayLatch(opts, (latchedOptions) => {
-      const auto = latchedOptions.combo.strategy === "auto" ? parseAutoConfig(latchedOptions.combo, []) : null;
+      const auto = normalizeRoutingStrategy(latchedOptions.combo.strategy) === "auto" ? parseAutoConfig(latchedOptions.combo, []) : null;
       return runWithDecisionPolicy(
         auto?.nativeJev ? getDecisionOnlyModels(auto.decisionConfig) : new Set<string>(),
         () => handleComboChatInner({ ...latchedOptions, scheduleTime, hasScheduleExclusions }),

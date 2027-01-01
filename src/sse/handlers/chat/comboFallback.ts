@@ -1,3 +1,4 @@
+import { normalizeRoutingStrategy } from "@/shared/constants/routingStrategies.ts";
 import { parseAutoConfig } from "@omniroute/open-sse/services/combo/autoConfig.ts";
 import type { HandleComboChatOptions } from "@omniroute/open-sse/services/combo/types.ts";
 import {
@@ -53,7 +54,7 @@ export function resolveGlobalComboFallbackModel({
   if (isMarkedLocalProcessPressureResponse(response) || isNoReplayResponse(response)) return null;
   const model = settings?.globalFallbackModel;
   if (typeof model !== "string" || !model.trim()) return null;
-  if (combo?.strategy === "auto") {
+  if (combo && normalizeRoutingStrategy(combo.strategy) === "auto") {
     const auto = parseAutoConfig(combo, []);
     // The global model was not vetted by this invocation (Steps, accounts, budget, Choice).
     if (auto.invalidNativeJev || auto.nativeJev) return null;

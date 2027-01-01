@@ -101,7 +101,7 @@ export function describeDecisionMenu(
       const cost = costs.get(id);
       const role = modelRoles && Object.hasOwn(modelRoles, id) ? modelRoles[id] : undefined;
       const operational = modelRoles !== undefined && modelCandidates.some((item) => item.priceKnown !== undefined || item.quotaObserved !== undefined);
-      if (role || operational) {
+      if (modelRoles !== undefined) {
         const price = cost === undefined ? "estimated cost unknown" : `estimated cost $${Number(cost.toPrecision(3))} per 1M tokens`;
         const quota = modelCandidates.filter((item) => item.quotaObserved && typeof item.quotaRemaining === "number" && Number.isFinite(item.quotaRemaining)).map((item) => item.quotaRemaining!);
         const latency = modelCandidates.filter((item) => item.latencyAssumed === false && typeof item.p95LatencyMs === "number" && Number.isFinite(item.p95LatencyMs) && item.p95LatencyMs > 0).map((item) => item.p95LatencyMs!);

@@ -263,7 +263,7 @@ test("operator descriptions reach the decider; the user text is the only request
       }
     )
   );
-  assert.equal(spy.requests[0].options.cheap, "Fast drafts");
+  assert.match(spy.requests[0].options.cheap, /^Fast drafts; role: Standard; estimated cost \$1 /);
   assert.equal(spy.requests[0].state, "plan a trip");
   assert.doesNotMatch(JSON.stringify(spy.requests[0]), /SECRET/);
 });

@@ -454,7 +454,7 @@ async function dispatchSmartPipeline(
   availableModels: readonly string[]
 ): Promise<Response | null> {
   const { body, combo, strategy, config, settings, signal, log } = deps;
-  if (!getStrategyTraits(strategy).smartPipeline || parseAutoConfig(combo, []).nativeJev) return null;
+  if (!getStrategyTraits(strategy).smartPipeline || (strategy === "auto" && parseAutoConfig(combo, []).nativeJev)) return null;
   // The smart pipeline dispatches model strings, not concrete accounts.
   if (Object.keys(parseAutoConfig(combo, []).accountPreferences).length > 0) return null;
   const autoParsed = parseAutoPrefix(combo.name);
@@ -746,7 +746,7 @@ async function applyContinuityFilters(
   // An explicit cache-optimized combo outranks the global cache-affinity default,
   // but only protects its ordering when this request actually produced a reusable
   // cache key. Cache misses retain the normal session/eval routing behavior.
-  const jevOwnsOrder = (strategy === "jev" || parseAutoConfig(combo, []).nativeJev) && stickyOverride !== undefined;
+  const jevOwnsOrder = (strategy === "jev" || (strategy === "auto" && parseAutoConfig(combo, []).nativeJev)) && stickyOverride !== undefined;
   const cacheStrategyAffinityApplied =
     strategy !== "jev" &&
     traits.cacheAffinityOwnsOrdering &&

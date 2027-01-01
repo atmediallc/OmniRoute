@@ -607,6 +607,7 @@ export async function resolveAutoStrategyOrder(
     };
   }
   const hasAccountPreferences = Object.keys(accountPreferences).length > 0;
+  const pin = nativeJev ? deps.nativeTurnPin : undefined;
   const keyScope = nativeJev ? normalizeAutoConnectionScope(deps.apiKeyAllowedConnections) : null;
   const boundTargets = new Map<string, ResolvedComboTarget>();
   if (nativeJev) {
@@ -616,7 +617,10 @@ export async function resolveAutoStrategyOrder(
     }
   }
   let preferredCandidates = orderAccountPreferences(
-    nativeJev ? unfilteredCandidates.filter((candidate) => boundTargets.has(candidate.executionKey)) : unfilteredCandidates,
+    nativeJev ? unfilteredCandidates.filter((candidate) =>
+      boundTargets.has(candidate.executionKey) && candidate.circuitBreakerState !== "OPEN" &&
+      (!pin || (candidate.modelStr === pin.modelStr && candidate.provider === pin.provider))
+    ) : unfilteredCandidates,
     accountPreferences
   );
   if (nativeJev && budgetFallback === "strict" && (budgetCap ?? 0) > 0 && preferredCandidates.length) {
@@ -642,7 +646,7 @@ export async function resolveAutoStrategyOrder(
     resolveAutoBudgetPool(
       preferredCandidates,
       candidatePool,
-      hasAccountPreferences,
+      hasAccountPreferences || nativeJev,
       budgetCap,
       budgetFallback,
       estimatedInputTokens
@@ -652,7 +656,7 @@ export async function resolveAutoStrategyOrder(
     return {
       earlyResponse: unavailableResponse(
         503,
-        hasAccountPreferences
+        nativeJev ? "No eligible JEV Steps remain after account, breaker, continuation or budget checks" : hasAccountPreferences
           ? "No eligible accounts remain for this combo's account preferences"
           : "No candidates are available for this combo's strict budget check"
       ),
@@ -661,15 +665,12 @@ export async function resolveAutoStrategyOrder(
   const penalisedKeys = new Set(
     hasAccountPreferences || nativeJev
       ? routableCandidates
-          .filter((candidate) => candidate.statusPenalty)
+          .filter((candidate) => candidate.statusPenalty ||
+            (nativeJev && candidate.quotaObserved === true && candidate.quotaRemaining <= 0))
           .map((candidate) => candidate.executionKey)
       : []
   );
-  const pin = nativeJev ? deps.nativeTurnPin : undefined;
-  const eligiblePool = nativeJev
-    ? routableCandidates.filter((candidate) => candidate.circuitBreakerState !== "OPEN" &&
-        (!pin || (candidate.modelStr === pin.modelStr && candidate.provider === pin.provider)))
-    : routableCandidates;
+  const eligiblePool = routableCandidates;
   const healthyCandidates = eligiblePool.filter((candidate) => !penalisedKeys.has(candidate.executionKey));
   const selectionPool = healthyCandidates.length > 0 ? healthyCandidates : eligiblePool;
   // For JEV, preferences select an account within each model, not the model itself.

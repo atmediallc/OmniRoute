@@ -91,7 +91,7 @@ export async function buildDecisionPreview(
   const generated = describeDecisionMenu(menu, candidates.map((candidate) => ({
     ...candidate,
     costPer1MTokens: candidate.priceKnown ? candidate.costPer1MTokens : Number.NaN,
-  })), undefined);
+  })), undefined, input.decision?.decider === "systemone" ? input.decision.modelRoles ?? {} : undefined);
   const prompt = input.prompt?.trim();
   if (!prompt) return { menu, generated };
 
