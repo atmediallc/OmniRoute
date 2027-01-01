@@ -1131,13 +1131,14 @@ export async function resolveComboTargetPipeline(
     }
   }
   const { autoUsedExplicitRouter } = ordering;
+  const nativeAutoJev = strategy === "auto" && parseAutoConfig(combo, []).nativeJev;
   let { quotaShareRelease } = ordering;
   const drawnId = ordering.orderedTargets[0]?.connectionId ?? "";
 
   const continuity = await applyContinuityFilters(
     deps,
     ordering.orderedTargets,
-    ordering.jevSelectedModel
+    nativeAutoJev
       ? { targets: ordering.orderedTargets, messageHash: null, stuck: false }
       : ordering.stickyOverride,
     createZeroWeightReserveCheck(weightedResolution, getWeightedStepKeyForTarget)
@@ -1150,15 +1151,18 @@ export async function resolveComboTargetPipeline(
     releaseCandidateToken(ordering.candidateToken);
     return continuity;
   }
-  orderedTargets = applyTaskAwareOrdering(deps, continuity.orderedTargets, autoUsedExplicitRouter);
-  orderedTargets = await applyPromptCacheStage(
-    deps,
-    orderedTargets,
-    continuity.sticky.stuck,
-    autoUsedExplicitRouter
-  );
+  // The native decision pool is already account-bound, quota- and budget-filtered.
+  // Do not expand it again or promote a different model through affinity.
+  orderedTargets = nativeAutoJev
+    ? continuity.orderedTargets
+    : applyTaskAwareOrdering(deps, continuity.orderedTargets, autoUsedExplicitRouter);
+  if (!nativeAutoJev) {
+    orderedTargets = await applyPromptCacheStage(
+      deps, orderedTargets, continuity.sticky.stuck, autoUsedExplicitRouter
+    );
+  }
 
-  if (strategy === "auto" && !ordering.jevSelectedModel) {
+  if (strategy === "auto" && !nativeAutoJev) {
     orderedTargets = orderAccountPreferences(
       orderedTargets,
       parseAutoConfig(combo, orderedTargets).accountPreferences,
@@ -1193,7 +1197,8 @@ export async function resolveComboTargetPipeline(
   // the combo is withheld and this request runs on its first target only. The #6238
   // compat-rejected recovery tier is withheld too, so it cannot dispatch a target the
   // budget excluded.
-  let compatRejectedTargets = continuity.compatRejectedTargets;
+  // A target rejected by mandatory compatibility checks cannot recover a native Choice.
+  let compatRejectedTargets = nativeAutoJev ? [] : continuity.compatRejectedTargets;
   if (chargeComboCallBudget(combo.name, config as Record<string, unknown>)) {
     log.info("COMBO", `Combo "${combo.name}" is over its call budget; using the first target only`);
     orderedTargets = orderedTargets.slice(0, 1);

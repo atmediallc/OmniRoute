@@ -626,7 +626,7 @@ export async function resolveAutoStrategyOrder(
     };
   }
   const penalisedKeys = new Set(
-    hasAccountPreferences
+    hasAccountPreferences || nativeJev
       ? routableCandidates
           .filter((candidate) => candidate.statusPenalty)
           .map((candidate) => candidate.executionKey)
@@ -752,7 +752,9 @@ export async function resolveAutoStrategyOrder(
       selectionReason = `score=${selection.score.toFixed(3)}${selection.isExploration ? " (exploration)" : ""}`;
     }
 
-    const routableKeys = new Set(routableCandidates.map((candidate) => candidate.executionKey));
+    const routableKeys = new Set(routableCandidates
+      .filter((candidate) => !nativeJev || candidate.circuitBreakerState !== "OPEN")
+      .map((candidate) => candidate.executionKey));
     const rankedTargets = orderAccountPreferences(
       scoredTargets
         .filter((entry) => !(nativeJev || restrictToRoutable) || routableKeys.has(entry.target.executionKey))

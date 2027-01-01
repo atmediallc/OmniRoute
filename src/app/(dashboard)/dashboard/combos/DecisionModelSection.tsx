@@ -20,6 +20,7 @@ import {
   setDecisionDescription,
   setDecisionModelRole,
   setDecisionOnlyModel,
+  removeDecisionModelMetadata,
   type DecisionDecider,
   type DecisionDraft,
   type DecisionWireOption,
@@ -265,6 +266,7 @@ function DescriptionRow({
         <span className="truncate font-mono text-xs text-text-main" title={rowKey}>
           {rowKey}
         </span>
+        {!inMenu && draft.decider === "systemone" && <span className="text-xs text-text-muted">Not in Steps</span>}
         {!inMenu && (
           <Button
             size="icon-sm"
@@ -281,6 +283,7 @@ function DescriptionRow({
         <Select
           aria-label={`Role for ${rowKey}`}
           value={draft.modelRoles?.[rowKey] ?? "standard"}
+          disabled={!draft.modelRoles?.[rowKey] && Object.keys(draft.modelRoles ?? {}).length >= MAX_DECISION_DESCRIPTIONS}
           options={DECISION_MODEL_ROLES.map((role) => ({ value: role, label: DECISION_ROLE_LABELS[role] }))}
           onChange={(event) => onChange(setDecisionModelRole(draft, rowKey, event.target.value as DecisionModelRole))}
         />
@@ -288,6 +291,7 @@ function DescriptionRow({
       {draft.decider === "systemone" && inMenu && (
         <label className="flex items-center gap-2 text-xs text-text-main">
           <input type="checkbox" checked={draft.decisionOnlyModels?.includes(rowKey) ?? false}
+            disabled={!draft.decisionOnlyModels?.includes(rowKey) && (draft.decisionOnlyModels?.length ?? 0) >= MAX_DECISION_DESCRIPTIONS}
             onChange={(event) => onChange(setDecisionOnlyModel(draft, rowKey, event.target.checked))} />
           <span title="Only an accepted JEV choice can authorize this model; not an ordinary fallback.">{getI18nOrFallback(t, "decisionOnlyLabel", "Decision only")}</span>
         </label>
@@ -298,7 +302,7 @@ function DescriptionRow({
         aria-label={rowKey}
         value={draft.descriptions?.[rowKey] ?? ""}
         placeholder={placeholder}
-        disabled={draft.descriptions?.[rowKey] === undefined && full}
+        disabled={(draft.decider === "systemone" && !inMenu) || (draft.descriptions?.[rowKey] === undefined && full)}
         onChange={(event) => onChange(setDecisionDescription(draft, rowKey, event.target.value))}
       />
     </div>
@@ -359,8 +363,9 @@ function DecisionDescriptions({
 }) {
   const [pendingKeys, setPendingKeys] = useState<string[]>([]);
   const [newKey, setNewKey] = useState("");
+  const savedModelKeys = [...Object.keys(draft.modelRoles ?? {}), ...(draft.decisionOnlyModels ?? [])];
   const rows = draft.decider === "systemone"
-    ? (preview?.menu ?? []).map((key) => ({ key, inMenu: true }))
+    ? preview ? decisionDescriptionRows(preview.menu, draft.descriptions, savedModelKeys) : []
     : decisionDescriptionRows(preview?.menu ?? [], draft.descriptions, pendingKeys);
   const descriptionCount = Object.keys(draft.descriptions ?? {}).length;
   const addKey = () => {
@@ -371,7 +376,7 @@ function DecisionDescriptions({
   };
   const removeKey = (key: string) => {
     setPendingKeys((keys) => keys.filter((entry) => entry !== key));
-    onChange(setDecisionDescription(draft, key, ""));
+    onChange(draft.decider === "systemone" ? removeDecisionModelMetadata(draft, key) : setDecisionDescription(draft, key, ""));
   };
 
   return (

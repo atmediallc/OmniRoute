@@ -31,6 +31,7 @@ import { getDecisionOnlyModels, isDecisionOnlyModel } from "@omniroute/open-sse/
 import type {
   Decider,
   DecisionChoiceFailure,
+  DecisionChoiceSuccess,
 } from "@omniroute/open-sse/services/decision/types.ts";
 import { isRegisteredFeatureFlagEnabled } from "@omniroute/open-sse/utils/registeredFeatureFlag.ts";
 
@@ -87,7 +88,10 @@ export async function buildDecisionPreview(
     priceKnown: knownCosts.has(costKey(target.provider, target.model)),
   }));
   const menu = buildDecisionMenu(candidates);
-  const generated = describeDecisionMenu(menu, candidates, undefined);
+  const generated = describeDecisionMenu(menu, candidates.map((candidate) => ({
+    ...candidate,
+    costPer1MTokens: candidate.priceKnown ? candidate.costPer1MTokens : Number.NaN,
+  })), undefined);
   const prompt = input.prompt?.trim();
   if (!prompt) return { menu, generated };
 
@@ -126,18 +130,19 @@ export async function buildDecisionPreview(
       },
     };
   }
-  const rejected = decisionChoiceRejection(result, menu, config.decider === "systemone", config.minConfidence);
+  const chosen = result as DecisionChoiceSuccess;
+  const rejected = decisionChoiceRejection(chosen, menu, config.decider === "systemone", config.minConfidence);
   if (rejected) return { menu, generated, test: { status: "failed", reason: rejected } };
   return {
     menu,
     generated,
     test: {
       status: "selected",
-      choice: result.choice,
-      confidence: result.confidence,
-      probabilities: result.probabilities,
-      ...(result.backendModel ? { backendModel: result.backendModel } : {}),
-      latencyMs: result.latencyMs,
+      choice: chosen.choice,
+      confidence: chosen.confidence,
+      probabilities: chosen.probabilities,
+      ...(chosen.backendModel ? { backendModel: chosen.backendModel } : {}),
+      latencyMs: chosen.latencyMs,
     },
   };
 }

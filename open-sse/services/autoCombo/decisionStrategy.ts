@@ -119,7 +119,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
       candidatesConsidered: candidates.length,
       reason: `decision(${kind}): selected ${chosen.choice} from ${menuSize}; confidence ${formatScore(
         chosen.confidence
-      )}${model} (${picked.reason})`,
+      )}${model}${kind === "systemone" && Number.isFinite(chosen.latencyMs) ? `; latency ${Math.max(0, Math.round(chosen.latencyMs))}ms` : ""} (${picked.reason})`,
     };
   }
 

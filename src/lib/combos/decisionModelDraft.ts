@@ -158,7 +158,10 @@ export function decisionDescriptionRows(
 
 /** Role assignments use current menu model IDs, not a second model inventory. */
 export function setDecisionModelRole(draft: DecisionDraft, id: string, role: DecisionModelRole): DecisionDraft {
-  return patchDecisionDraft(draft, { modelRoles: { ...draft.modelRoles, [id]: role } });
+  const modelRoles = { ...draft.modelRoles };
+  if (role === "standard") delete modelRoles[id];
+  else modelRoles[id] = role;
+  return patchDecisionDraft(draft, { modelRoles });
 }
 
 export function setDecisionOnlyModel(draft: DecisionDraft, id: string, enabled: boolean): DecisionDraft {
@@ -166,4 +169,17 @@ export function setDecisionOnlyModel(draft: DecisionDraft, id: string, enabled: 
   if (enabled) models.add(id);
   else models.delete(id);
   return patchDecisionDraft(draft, { decisionOnlyModels: [...models] });
+}
+
+/** Explicitly clear metadata for a removed model; do not silently drop protected policies. */
+export function removeDecisionModelMetadata(draft: DecisionDraft, id: string): DecisionDraft {
+  const descriptions = { ...draft.descriptions };
+  const modelRoles = { ...draft.modelRoles };
+  delete descriptions[id];
+  delete modelRoles[id];
+  return patchDecisionDraft(draft, {
+    descriptions,
+    modelRoles,
+    decisionOnlyModels: (draft.decisionOnlyModels ?? []).filter((key) => key !== id),
+  });
 }
