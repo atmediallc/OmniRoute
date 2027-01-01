@@ -1,5 +1,5 @@
 import { parseAutoConfig } from "@omniroute/open-sse/services/combo/autoConfig.ts";
-import { getDecisionOnlyModels, isDecisionOnlyModel } from "@omniroute/open-sse/services/decision/modelPolicy.ts";
+import { getDecisionOnlyModels, isDecisionOnlyModel, runWithDecisionPolicy } from "@omniroute/open-sse/services/decision/modelPolicy.ts";
 import type { HandleComboChatOptions } from "@omniroute/open-sse/services/combo/types.ts";
 import {
   currentAttemptConfirmedOverload,
@@ -59,4 +59,10 @@ export function resolveGlobalComboFallbackModel({
     if (auto.nativeJev && isDecisionOnlyModel(model.trim(), getDecisionOnlyModels(auto.decisionConfig))) return null;
   }
   return model.trim();
+}
+
+/** Global recovery is not an accepted JEV choice, including any family recovery it invokes. */
+export function runGlobalComboFallback<T>(combo: HandleComboChatOptions["combo"], run: () => T): T {
+  const auto = combo.strategy === "auto" ? parseAutoConfig(combo, []) : null;
+  return runWithDecisionPolicy(auto?.nativeJev ? getDecisionOnlyModels(auto.decisionConfig) : new Set<string>(), run);
 }

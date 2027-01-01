@@ -500,7 +500,8 @@ export async function buildAutoCandidates(
       const hasHistoricalSignal =
         Number.isFinite(historicalTotal) && historicalTotal >= MIN_HISTORY_SAMPLES;
 
-      const costPer1MTokens = poolCosts.get(costKey(provider, model)) ?? 1;
+      const observedPrice = poolCosts.get(costKey(provider, model));
+      const costPer1MTokens = observedPrice ?? 1;
 
       const modelMetric = metrics?.byModel?.[modelStr] || null;
       const avgLatency = Number(modelMetric?.avgLatencyMs);
@@ -540,6 +541,7 @@ export async function buildAutoCandidates(
       const contextAffinity = calculateTargetContextAffinity(target, sessionId);
       let resetWindowAffinity = 0.5;
       let quotaRemaining = 100;
+      let quotaObserved = false;
       let quotaCutoffBlocked = false;
       let quotaCutoffReason: string | undefined;
       // #10877: `provider` here may be a legacy/user-facing alias spelling
@@ -614,6 +616,7 @@ export async function buildAutoCandidates(
             quotaUnreadable = true;
           } else {
             quotaRemaining = remaining;
+            quotaObserved = true;
           }
         }
         if (!quotaCutoffBlocked && quotaCutoffEnabled) {
@@ -643,6 +646,8 @@ export async function buildAutoCandidates(
         quotaTotal: 100,
         circuitBreakerState,
         costPer1MTokens,
+        priceKnown: observedPrice !== undefined,
+        quotaObserved,
         p95LatencyMs,
         latencyAssumed,
         latencyStdDev,

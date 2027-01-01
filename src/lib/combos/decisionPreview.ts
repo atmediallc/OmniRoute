@@ -104,7 +104,7 @@ export async function buildDecisionPreview(
   const result = await decide({
     state: prompt.slice(0, MAX_DECISION_STATE_CHARS),
     options: describeDecisionMenu(menu, candidates, config.descriptions,
-      config.decider === "systemone" ? config.modelRoles : undefined),
+      config.decider === "systemone" ? config.modelRoles ?? {} : undefined),
     ...(config.decider === "systemone" ? { instructions: JEV_ROUTING_INSTRUCTIONS } : {}),
   });
   if (!result.ok) {
@@ -120,6 +120,9 @@ export async function buildDecisionPreview(
       },
     };
   }
+  if (!menu.includes(result.choice)) return { menu, generated, test: { status: "failed", reason: "out_of_menu" } };
+  if (!Number.isFinite(result.confidence) || result.confidence < 0 || result.confidence > 1) return { menu, generated, test: { status: "failed", reason: "invalid_response" } };
+  if (config.decider !== "systemone" && config.minConfidence !== undefined && result.confidence < config.minConfidence) return { menu, generated, test: { status: "failed", reason: "low_confidence" } };
   return {
     menu,
     generated,

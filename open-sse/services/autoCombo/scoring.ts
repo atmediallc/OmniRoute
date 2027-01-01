@@ -113,6 +113,10 @@ export interface ProviderCandidate {
   quotaTotal: number;
   circuitBreakerState: "CLOSED" | "HALF_OPEN" | "OPEN";
   costPer1MTokens: number;
+  /** True only when pricing was resolved; scoring defaults are not price evidence. */
+  priceKnown?: boolean;
+  /** True only when a real quota reading was available. */
+  quotaObserved?: boolean;
   p95LatencyMs: number;
   /** True when `p95LatencyMs` is a guess: this model has no measured latency yet. */
   latencyAssumed?: boolean;

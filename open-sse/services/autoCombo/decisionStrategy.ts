@@ -98,16 +98,18 @@ export class DecisionStrategyImpl implements RouterStrategy {
 
   async selectAsync(pool: ProviderCandidate[], context: RoutingContext): Promise<RoutingDecision> {
     const healthy = pool.filter((item) => item.circuitBreakerState !== "OPEN");
-    const candidates = healthy.length ? healthy : pool;
+    const config = context.decision?.config;
+    const native = config?.valid === true && config.config.decider === "systemone";
+    const candidates = healthy.length || native ? healthy : pool;
     if (!candidates.length) throw new Error(`[${this.name}] No candidates available`);
     const prepared = this.prepare(candidates, context);
     if ("skip" in prepared) {
       return this.fallbackDecision(candidates, context, prepared.skip, prepared.kind);
     }
-    const { config, decision, options, state, menuSize } = prepared;
-    const kind = config.decider;
+    const { config: resolvedConfig, decision, options, state, menuSize } = prepared;
+    const kind = resolvedConfig.decider;
     const result = await this.createDecider(
-      config,
+      resolvedConfig,
       decision
     )({
       state,
@@ -115,7 +117,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
       ...(kind === "systemone" ? { instructions: JEV_ROUTING_INSTRUCTIONS } : {}),
       signal: decision.signal,
     });
-    const rejected = rejectionReason(result, options, kind === "systemone" ? undefined : config.minConfidence);
+    const rejected = rejectionReason(result, options, kind === "systemone" ? undefined : resolvedConfig.minConfidence);
     if (rejected) return this.fallbackDecision(candidates, context, rejected, kind);
     const chosen = result as DecisionChoiceSuccess;
 
@@ -152,7 +154,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
       : extractDecisionUserText(body);
     if (!state) return { skip: "no_user_text", kind: config.decider };
     const options = describeDecisionMenu(menu, candidates, config.descriptions,
-      config.decider === "systemone" ? config.modelRoles : undefined);
+      config.decider === "systemone" ? config.modelRoles ?? {} : undefined);
     return { config, decision, options, state, menuSize: menu.length };
   }
 

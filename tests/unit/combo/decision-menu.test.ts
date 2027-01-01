@@ -205,3 +205,11 @@ test("JEV roles are advisory, support multiple models and retain price evidence"
   assert.match(menu.a, /Routine coding; role: Economic; estimated cost \$0/);
   assert.match(menu.b, /role: Economic; estimated cost unknown/);
 });
+
+
+test("JEV does not misreport default scoring prices or unreadable quota as observed", () => {
+  const menu = describeDecisionMenu(["a"], [
+    { provider: "p", model: "a", costPer1MTokens: 1, priceKnown: false, quotaObserved: false, quotaRemaining: 100, latencyAssumed: true, p95LatencyMs: 100 },
+  ], undefined, {});
+  assert.match(menu.a, /estimated cost unknown; observed quota: unknown; measured latency: unknown/);
+});

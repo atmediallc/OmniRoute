@@ -69,14 +69,15 @@ export function buildDecisionMenu(candidates: Pick<ProviderCandidate, "model">[]
  */
 export function describeDecisionMenu(
   menu: string[],
-  candidates: Pick<ProviderCandidate, "provider" | "model" | "costPer1MTokens">[],
+  candidates: (Pick<ProviderCandidate, "provider" | "model" | "costPer1MTokens"> &
+    Partial<Pick<ProviderCandidate, "priceKnown" | "quotaObserved" | "quotaRemaining" | "p95LatencyMs" | "latencyAssumed">>)[],
   descriptions: Record<string, string> | undefined,
   modelRoles?: Record<string, DecisionModelRole>
 ): Record<string, string> {
   const costs = new Map<string, number>();
   for (const item of candidates) {
     const cost = item.costPer1MTokens;
-    if (!Number.isFinite(cost) || cost < 0) continue;
+    if (item.priceKnown === false || !Number.isFinite(cost) || cost < 0) continue;
     costs.set(item.model, Math.min(costs.get(item.model) ?? Infinity, cost));
   }
   const ranked = [...new Set(menu.map((id) => costs.get(id)).filter((c) => c !== undefined))].sort(
@@ -92,9 +93,14 @@ export function describeDecisionMenu(
           .find(Boolean);
       const cost = costs.get(id);
       const role = modelRoles && Object.hasOwn(modelRoles, id) ? modelRoles[id] : undefined;
-      if (role) {
-        const price = cost === undefined ? "estimated cost unknown" : `estimated cost ${Number(cost.toPrecision(3))} per 1M tokens`;
-        return [id, `${operator || `Model ${id}`}; role: ${DECISION_ROLE_LABELS[role]}; ${price}`];
+      const modelCandidates = candidates.filter((item) => item.model === id);
+      const operational = modelRoles !== undefined && modelCandidates.some((item) => item.priceKnown !== undefined || item.quotaObserved !== undefined);
+      if (role || operational) {
+        const price = cost === undefined ? "estimated cost unknown" : `estimated cost $${Number(cost.toPrecision(3))} per 1M tokens`;
+        const quota = modelCandidates.filter((item) => item.quotaObserved && typeof item.quotaRemaining === "number" && Number.isFinite(item.quotaRemaining)).map((item) => item.quotaRemaining!);
+        const latency = modelCandidates.filter((item) => item.latencyAssumed === false && typeof item.p95LatencyMs === "number" && Number.isFinite(item.p95LatencyMs) && item.p95LatencyMs > 0).map((item) => item.p95LatencyMs!);
+        const evidence = operational ? `; observed quota: ${quota.length ? `${Math.max(...quota)}% best known account` : "unknown"}; measured latency: ${latency.length ? `${Math.round(Math.min(...latency))} ms best known route` : "unknown"}` : "";
+        return [id, `${operator || `Model ${id}`}; role: ${DECISION_ROLE_LABELS[role ?? "standard"]}; ${price}${evidence}`];
       }
       if (operator) return [id, operator];
       if (cost === undefined || ranked.length < 2) return [id, `Model ${id}`];

@@ -289,7 +289,7 @@ function DescriptionRow({
         <label className="flex items-center gap-2 text-xs text-text-main">
           <input type="checkbox" checked={draft.decisionOnlyModels?.includes(rowKey) ?? false}
             onChange={(event) => onChange(setDecisionOnlyModel(draft, rowKey, event.target.checked))} />
-          {getI18nOrFallback(t, "decisionOnlyLabel", "Decision only")}
+          <span title="Only an accepted JEV choice can authorize this model; not an ordinary fallback.">{getI18nOrFallback(t, "decisionOnlyLabel", "Decision only")}</span>
         </label>
       )}
       <Input
@@ -359,7 +359,9 @@ function DecisionDescriptions({
 }) {
   const [pendingKeys, setPendingKeys] = useState<string[]>([]);
   const [newKey, setNewKey] = useState("");
-  const rows = decisionDescriptionRows(preview?.menu ?? [], draft.descriptions, pendingKeys);
+  const rows = draft.decider === "systemone"
+    ? (preview?.menu ?? []).map((key) => ({ key, inMenu: true }))
+    : decisionDescriptionRows(preview?.menu ?? [], draft.descriptions, pendingKeys);
   const descriptionCount = Object.keys(draft.descriptions ?? {}).length;
   const addKey = () => {
     const key = newKey.trim();
@@ -403,7 +405,7 @@ function DecisionDescriptions({
             onChange={onChange}
           />
         ))}
-        <AddDescriptionKey t={t} value={newKey} onValue={setNewKey} onAdd={addKey} />
+        {draft.decider !== "systemone" && <AddDescriptionKey t={t} value={newKey} onValue={setNewKey} onAdd={addKey} />}
       </div>
       <p className="mt-2 text-xs text-warning">
         {getI18nOrFallback(

@@ -69,7 +69,7 @@ import type {
   ResolvedComboTarget,
 } from "./types.ts";
 import { normalizeAutoConnectionScope } from "./autoConnectionScope.ts";
-import { firstAccountPreferenceTier, orderAccountPreferences } from "./accountPreferences.ts";
+import { accountPreferenceRank, firstAccountPreferenceTier, orderAccountPreferences } from "./accountPreferences.ts";
 
 /**
  * Dependency-injected `buildAutoCandidates` — it lives in `combo.ts` (the host of
@@ -632,7 +632,14 @@ export async function resolveAutoStrategyOrder(
     (candidate) => !penalisedKeys.has(candidate.executionKey)
   );
   const selectionPool = healthyCandidates.length > 0 ? healthyCandidates : routableCandidates;
-  const selectionCandidates = firstAccountPreferenceTier(selectionPool, accountPreferences);
+  // For JEV, preferences select an account within each model, not the model itself.
+  // Reserve remains a last resort when a non-reserve route is available.
+  const nonReserve = selectionPool.filter((candidate) => accountPreferenceRank(candidate.connectionId, accountPreferences) < 2);
+  const jevPool = nonReserve.length ? nonReserve : selectionPool;
+  const selectionCandidates = nativeJev
+    ? [...new Set(jevPool.map((candidate) => candidate.model))].flatMap((model) =>
+        firstAccountPreferenceTier(jevPool.filter((candidate) => candidate.model === model), accountPreferences))
+    : firstAccountPreferenceTier(selectionPool, accountPreferences);
   const protectedModels = nativeJev ? getDecisionOnlyModels(decisionConfig) : new Set<string>();
   const ordinaryCandidates = ordinaryDecisionCandidates(selectionCandidates, protectedModels);
   const heldCandidate = await findHeldCandidate(deps, eligibleTargets, selectionCandidates);
@@ -738,7 +745,7 @@ export async function resolveAutoStrategyOrder(
     const routableKeys = new Set(routableCandidates.map((candidate) => candidate.executionKey));
     const rankedTargets = orderAccountPreferences(
       scoredTargets
-        .filter((entry) => !restrictToRoutable || routableKeys.has(entry.target.executionKey))
+        .filter((entry) => !(nativeJev || restrictToRoutable) || routableKeys.has(entry.target.executionKey))
         .map((entry) => entry.target),
       accountPreferences
     );
@@ -800,7 +807,8 @@ export async function resolveAutoStrategyOrder(
     if (nativeJev) {
       orderedTargets = orderedTargets.filter((target) => {
         const id = parseModel(target.modelStr).model || target.modelStr;
-        return !isDecisionOnlyModel(target.modelStr, protectedModels) || id === jevSelectedModel;
+        return routableKeys.has(target.executionKey) &&
+          (!isDecisionOnlyModel(target.modelStr, protectedModels) || id === jevSelectedModel);
       });
     }
     if (penalisedKeys.size > 0) {
@@ -809,8 +817,13 @@ export async function resolveAutoStrategyOrder(
         ...orderedTargets.filter((target) => penalisedKeys.has(target.executionKey)),
       ];
     }
-    if (jevSelectedModel && orderedTargets.includes(selectedTarget)) {
-      orderedTargets = [selectedTarget, ...orderedTargets.filter((target) => target !== selectedTarget)];
+    if (jevSelectedModel) {
+      const winner = orderedTargets.find((target) => target.executionKey === selectedTarget.executionKey);
+      if (!winner) {
+        _unregisterExecutionCandidates([candidateToken]);
+        return { earlyResponse: unavailableResponse(503, "JEV choice is no longer eligible") };
+      }
+      orderedTargets = [winner, ...orderedTargets.filter((target) => target !== winner)];
       authorizeDecisionModel(jevSelectedModel);
     }
     if (hasAccountPreferences) {

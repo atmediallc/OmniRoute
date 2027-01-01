@@ -10,11 +10,18 @@ function record(value: unknown): Record<string, unknown> | null {
  * assistant text, hidden reasoning, system messages or credentials. */
 export function buildJevAgentState(body: unknown): string | null {
   const request = record(body);
-  const goal = extractDecisionUserText(body);
+  let goal = extractDecisionUserText(body);
   if (!request) return goal;
   const items = Array.isArray(request.messages)
     ? request.messages
     : Array.isArray(request.input) ? request.input : [];
+  // Claude can end on a user-role tool_result envelope. Recover only earlier user text.
+  if (!goal) {
+    for (let index = items.length - 1; index >= Math.max(0, items.length - 16); index--) {
+      goal = extractDecisionUserText({ messages: [items[index]] });
+      if (goal) break;
+    }
+  }
   let calls = 0;
   let results = 0;
   let assistantTurns = 0;
