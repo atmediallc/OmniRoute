@@ -19,6 +19,7 @@ import {
   readDecisionDraft,
   setDecisionDescription,
   setDecisionModelRole,
+  setDecisionOnlyModel,
   type DecisionDecider,
   type DecisionDraft,
   type DecisionWireOption,
@@ -158,7 +159,7 @@ function DecisionLimitFields({
         placeholder="2000"
         onValueChange={(value) => update({ timeoutMs: value ?? undefined })}
       />
-      <NumberInput
+      {draft.decider !== "systemone" && <NumberInput
         label={getI18nOrFallback(t, "decisionMinConfidenceLabel", "Minimum confidence")}
         min={0}
         max={1}
@@ -166,7 +167,7 @@ function DecisionLimitFields({
         value={draft.minConfidence ?? null}
         placeholder="0"
         onValueChange={(value) => update({ minConfidence: value ?? undefined })}
-      />
+      />}
     </>
   );
 }
@@ -283,6 +284,13 @@ function DescriptionRow({
           options={DECISION_MODEL_ROLES.map((role) => ({ value: role, label: DECISION_ROLE_LABELS[role] }))}
           onChange={(event) => onChange(setDecisionModelRole(draft, rowKey, event.target.value as DecisionModelRole))}
         />
+      )}
+      {draft.decider === "systemone" && inMenu && (
+        <label className="flex items-center gap-2 text-xs text-text-main">
+          <input type="checkbox" checked={draft.decisionOnlyModels?.includes(rowKey) ?? false}
+            onChange={(event) => onChange(setDecisionOnlyModel(draft, rowKey, event.target.checked))} />
+          {getI18nOrFallback(t, "decisionOnlyLabel", "Decision only")}
+        </label>
       )}
       <Input
         type="text"

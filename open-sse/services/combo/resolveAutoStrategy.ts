@@ -18,6 +18,7 @@ import { parseModel } from "../model.ts";
 import { supportsToolCalling } from "../modelCapabilities.ts";
 import type { ResilienceSettings } from "../../../src/lib/resilience/settings";
 import { parseAutoConfig } from "./autoConfig.ts";
+import { getDecisionOnlyModels, isDecisionOnlyModel, authorizeDecisionModel, ordinaryDecisionCandidates } from "../decision/modelPolicy.ts";
 import { isComboEmptyPoolNoEligibleTargetsEnabled } from "./protectedPriorityStopStatus.ts";
 import { dedupeTargetsByExecutionKey } from "./comboData.ts";
 import { costKey } from "./candidateCost.ts";
@@ -123,6 +124,7 @@ export type ResolveAutoStrategyResult =
   | {
       orderedTargets: ResolvedComboTarget[];
       autoUsedExplicitRouter: boolean;
+      jevSelectedModel?: string;
       primaryTierKeys?: ReadonlySet<string>;
       familyRecoveryBudget?: ComboFamilyBudget;
       /** Token owning this execution's candidate bucket; the caller releases it when done. */
@@ -328,6 +330,8 @@ export async function resolveAutoStrategyOrder(
   } = deps;
   let orderedTargets = deps.orderedTargets;
   let autoUsedExplicitRouter = false;
+  let jevSelectedModel: string | undefined;
+  const nativeJev = parseAutoConfig(combo, []).nativeJev;
   let primaryTierKeys: ReadonlySet<string> | undefined;
 
   const requestHasTools = Array.isArray(body?.tools) && body.tools.length > 0;
@@ -405,12 +409,12 @@ export async function resolveAutoStrategyOrder(
       );
     }
 
-    eligibleTargets = await expandAutoComboCandidatePool(
+    if (!nativeJev) eligibleTargets = await expandAutoComboCandidatePool(
       eligibleTargets,
       combo,
       deps.apiKeyAllowedConnections ?? null
     );
-  } else if (normalizeAutoConnectionScope(deps.apiKeyAllowedConnections)) {
+  } else if (!nativeJev && normalizeAutoConnectionScope(deps.apiKeyAllowedConnections)) {
     eligibleTargets = await expandAutoComboCandidatePool(
       eligibleTargets,
       combo,
@@ -627,10 +631,10 @@ export async function resolveAutoStrategyOrder(
   const healthyCandidates = routableCandidates.filter(
     (candidate) => !penalisedKeys.has(candidate.executionKey)
   );
-  const selectionCandidates = firstAccountPreferenceTier(
-    healthyCandidates.length > 0 ? healthyCandidates : routableCandidates,
-    accountPreferences
-  );
+  const selectionPool = healthyCandidates.length > 0 ? healthyCandidates : routableCandidates;
+  const selectionCandidates = firstAccountPreferenceTier(selectionPool, accountPreferences);
+  const protectedModels = nativeJev ? getDecisionOnlyModels(decisionConfig) : new Set<string>();
+  const ordinaryCandidates = ordinaryDecisionCandidates(selectionCandidates, protectedModels);
   const heldCandidate = await findHeldCandidate(deps, eligibleTargets, selectionCandidates);
   // G2: Register candidates so chatCore can mark quotaSoftPenalty via setCandidateQuotaSoftPenalty.
   // The token names this execution's bucket: only this request can release it.
@@ -674,6 +678,7 @@ export async function resolveAutoStrategyOrder(
           },
           routingStrategy
         );
+        jevSelectedModel = nativeJev ? decision.jevSelectedModel : undefined;
         selectedProvider = decision.provider;
         selectedModel = decision.model;
         selectedConnectionId = decision.connectionId ?? null;
@@ -689,6 +694,10 @@ export async function resolveAutoStrategyOrder(
     }
 
     if (!selectedProvider || !selectedModel) {
+      if (nativeJev && !ordinaryCandidates.length) {
+        _unregisterExecutionCandidates([candidateToken]);
+        return { earlyResponse: unavailableResponse(503, "No ordinary candidates; Decision only requires an accepted JEV choice") };
+      }
       let selection;
       try {
         selection = selectAutoProvider(
@@ -706,7 +715,7 @@ export async function resolveAutoStrategyOrder(
             heldCandidate,
             manifestHint: autoManifestHint,
           },
-          selectionCandidates,
+          ordinaryCandidates,
           taskType
         );
       } catch (err) {
@@ -733,8 +742,12 @@ export async function resolveAutoStrategyOrder(
         .map((entry) => entry.target),
       accountPreferences
     );
+    const allowedTargets = rankedTargets.filter((target) => {
+      const id = parseModel(target.modelStr).model || target.modelStr;
+      return !isDecisionOnlyModel(target.modelStr, protectedModels) || id === jevSelectedModel;
+    });
     const selectedTarget =
-      rankedTargets.find((target) => {
+      allowedTargets.find((target) => {
         const parsed = parseModel(target.modelStr);
         const modelId = parsed.model || target.modelStr;
         return (
@@ -743,8 +756,8 @@ export async function resolveAutoStrategyOrder(
           (!selectedConnectionId || target.connectionId === selectedConnectionId)
         );
       }) ||
-      rankedTargets[0] ||
-      (!(softBudget || strictBudgetCap) ? eligibleTargets[0] : undefined);
+      (!nativeJev ? rankedTargets[0] : undefined) ||
+      (!nativeJev && !(softBudget || strictBudgetCap) ? eligibleTargets[0] : undefined);
     if (!selectedTarget) {
       _unregisterExecutionCandidates([candidateToken]);
       return {
@@ -759,7 +772,7 @@ export async function resolveAutoStrategyOrder(
     // routable ranked ones (and, when the cutoff is OFF, makes this identical to
     // the pre-cutoff behavior), but a quota-blocked target still survives as a
     // final fallback instead of vanishing — the hard cutoff only de-prioritizes.
-    const preserveRungOrder =
+    const preserveRungOrder = !jevSelectedModel &&
       (combo as { autoConfig?: { preserveRungOrder?: unknown } })?.autoConfig?.preserveRungOrder ===
       true;
     // The selector's pool already excludes the quota tail and lower preference
@@ -784,11 +797,21 @@ export async function resolveAutoStrategyOrder(
       )
     );
     orderedTargets = orderAccountPreferences(orderedTargets, accountPreferences);
+    if (nativeJev) {
+      orderedTargets = orderedTargets.filter((target) => {
+        const id = parseModel(target.modelStr).model || target.modelStr;
+        return !isDecisionOnlyModel(target.modelStr, protectedModels) || id === jevSelectedModel;
+      });
+    }
     if (penalisedKeys.size > 0) {
       orderedTargets = [
         ...orderedTargets.filter((target) => !penalisedKeys.has(target.executionKey)),
         ...orderedTargets.filter((target) => penalisedKeys.has(target.executionKey)),
       ];
+    }
+    if (jevSelectedModel && orderedTargets.includes(selectedTarget)) {
+      orderedTargets = [selectedTarget, ...orderedTargets.filter((target) => target !== selectedTarget)];
+      authorizeDecisionModel(jevSelectedModel);
     }
     if (hasAccountPreferences) {
       log.info(
@@ -802,12 +825,17 @@ export async function resolveAutoStrategyOrder(
       `Auto selection: ${selectedTarget?.modelStr || `${selectedProvider}/${selectedModel}`} | intent=${intent} task=${taskType} | strategy=${routingStrategy} | ${selectionReason}`
     );
   } else {
+    if (nativeJev) {
+      _unregisterExecutionCandidates([candidateToken]);
+      return { earlyResponse: unavailableResponse(503, "No eligible JEV candidates") };
+    }
     log.warn("COMBO", "Auto strategy has no candidates, keeping default ordering");
   }
 
   return {
     orderedTargets,
     autoUsedExplicitRouter,
+    jevSelectedModel,
     primaryTierKeys,
     familyRecoveryBudget: createComboFamilyBudget(
       strictBudgetCap || (softBudget ? budgetCap : undefined),

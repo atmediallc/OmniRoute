@@ -1566,6 +1566,7 @@ async function handleAdmittedChat(
 
     const fallbackModel = comboFallback.resolveGlobalComboFallbackModel({
       response,
+      combo,
       settings,
       confirmedOverloadOnly,
       pinnedSessionAdmissionBlocked,

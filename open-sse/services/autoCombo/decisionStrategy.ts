@@ -25,6 +25,7 @@ import {
 import type { DecisionRoutingConfig } from "../decision/schema.ts";
 import { buildJevAgentState } from "../decision/agentEvidence.ts";
 import { JEV_ROUTING_INSTRUCTIONS } from "../decision/modelRoles.ts";
+import { getDecisionOnlyModels, ordinaryDecisionCandidates } from "../decision/modelPolicy.ts";
 import { decisionDepth } from "../decision/scope.ts";
 import type {
   Decider,
@@ -65,6 +66,7 @@ function rejectionReason(
   if (!result.ok) return (result as DecisionChoiceFailure).reason;
   const chosen = result as DecisionChoiceSuccess;
   if (!Object.prototype.hasOwnProperty.call(options, chosen.choice)) return "out_of_menu";
+  if (!Number.isFinite(chosen.confidence) || chosen.confidence < 0 || chosen.confidence > 1) return "invalid_response";
   if (minConfidence !== undefined && chosen.confidence < minConfidence) return "low_confidence";
   return null;
 }
@@ -113,7 +115,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
       ...(kind === "systemone" ? { instructions: JEV_ROUTING_INSTRUCTIONS } : {}),
       signal: decision.signal,
     });
-    const rejected = rejectionReason(result, options, config.minConfidence);
+    const rejected = rejectionReason(result, options, kind === "systemone" ? undefined : config.minConfidence);
     if (rejected) return this.fallbackDecision(candidates, context, rejected, kind);
     const chosen = result as DecisionChoiceSuccess;
 
@@ -125,6 +127,7 @@ export class DecisionStrategyImpl implements RouterStrategy {
     return {
       ...picked,
       strategy: this.name,
+      ...(kind === "systemone" ? { jevSelectedModel: chosen.choice } : {}),
       candidatesConsidered: candidates.length,
       reason: `decision(${kind}): selected ${chosen.choice} from ${menuSize}; confidence ${formatScore(
         chosen.confidence
@@ -159,7 +162,9 @@ export class DecisionStrategyImpl implements RouterStrategy {
     reason: string,
     kind?: string
   ): RoutingDecision {
-    const decision = this.fallback.select(pool, context);
+    const ordinary = ordinaryDecisionCandidates(pool, getDecisionOnlyModels(context.decision?.config));
+    if (!ordinary.length) throw new Error("No ordinary decision candidates remain");
+    const decision = this.fallback.select(ordinary, context);
     const label = kind ? `decision(${kind})` : "decision";
     return { ...decision, reason: `${label}: fallback (${reason}); ${decision.reason}` };
   }

@@ -65,6 +65,8 @@ export interface RoutingDecision {
   candidatesConsidered: number;
   finalScore: number;
   connectionId?: string;
+  /** Set only by an accepted native System One Choice. */
+  jevSelectedModel?: string;
   /**
    * Full ranking, best first, when the strategy computes one (latency). The auto combo
    * orders its fallback tail by it instead of by the weighted score (#20624).

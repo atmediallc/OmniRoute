@@ -6,6 +6,7 @@ import {
 import { getModePack } from "../autoCombo/modePacks.ts";
 import { resolveNadirRoutingConfig } from "../autoCombo/nadirStrategy.ts";
 import { resolveDecisionRoutingConfig } from "../decision/schema.ts";
+import { isNativeJev } from "../decision/modelPolicy.ts";
 import { isRecord } from "./comboData.ts";
 import { readAccountPreferences } from "./accountPreferences.ts";
 import { resolveAutoResetWindowConfig, resolveSlaRoutingPolicy } from "./quotaScoring.ts";
@@ -39,7 +40,9 @@ export function parseAutoConfig(combo: ComboLike, eligibleTargets: ResolvedCombo
           ? autoConfigSource.strategyName
           : "rules";
 
-  const candidatePool = Array.isArray(autoConfigSource.candidatePool)
+  const decisionConfig = resolveDecisionRoutingConfig(autoConfigSource.decision);
+  const nativeJev = routingStrategy === "decision" && isNativeJev(decisionConfig);
+  const candidatePool = !nativeJev && Array.isArray(autoConfigSource.candidatePool)
     ? autoConfigSource.candidatePool
     : [...new Set(eligibleTargets.map((target) => target.provider))];
 
@@ -67,10 +70,10 @@ export function parseAutoConfig(combo: ComboLike, eligibleTargets: ResolvedCombo
   const resetWindowConfig = resolveAutoResetWindowConfig(autoConfigSource);
   const slaPolicy = resolveSlaRoutingPolicy(autoConfigSource);
   const nadirConfig = resolveNadirRoutingConfig(autoConfigSource.nadir);
-  const decisionConfig = resolveDecisionRoutingConfig(autoConfigSource.decision);
 
   return {
     routingStrategy,
+    nativeJev,
     candidatePool,
     weights,
     explorationRate,

@@ -28,6 +28,7 @@ import {
   accountPreferenceAttemptConfig,
 } from "./combo/accountPreferences.ts";
 import { parseAutoConfig } from "./combo/autoConfig.ts";
+import { getDecisionOnlyModels, runWithDecisionPolicy, isDecisionDispatchAllowed } from "./decision/modelPolicy.ts";
 import {
   resolveComboQueueDepth,
   isComboCooldownWaitEligible,
@@ -826,7 +827,12 @@ export async function handleComboChat(
   // Custom JSON API nodes: a marked business response is final, never replayed elsewhere.
   const inner = (opts: HandleComboChatOptions) =>
     runComboWithNoReplayLatch(opts, (latchedOptions) =>
-      handleComboChatInner({ ...latchedOptions, scheduleTime, hasScheduleExclusions })
+      runWithDecisionPolicy(
+        latchedOptions.combo.strategy === "auto" && parseAutoConfig(latchedOptions.combo, []).nativeJev
+          ? getDecisionOnlyModels(parseAutoConfig(latchedOptions.combo, []).decisionConfig)
+          : new Set<string>(),
+        () => handleComboChatInner({ ...latchedOptions, scheduleTime, hasScheduleExclusions })
+      )
     );
   let response: Response;
   try {
@@ -898,7 +904,10 @@ async function handleComboChatInner({
   hasScheduleExclusions = false,
 }: HandleComboChatOptions): Promise<Response> {
   hiddenModelsByProvider ??= await getHiddenChatModels();
-  const handleSingleModel = withComboServiceTier(dispatchSingleModel, combo);
+  const dispatchWithTier = withComboServiceTier(dispatchSingleModel, combo);
+  const handleSingleModel: HandleSingleModel = async (...args) =>
+    isDecisionDispatchAllowed(args[1]) ? dispatchWithTier(...args)
+      : errorResponse(403, "Decision only model requires an accepted JEV choice");
   const comboCtx = createComboContext({ body, combo, settings, relayOptions, log });
   const {
     strategy,
@@ -917,9 +926,10 @@ async function handleComboChatInner({
   body = comboCtx.body;
   const autoConfig = strategy === "auto" ? parseAutoConfig(combo, []) : null;
   const hasAccountPreferences = Object.keys(autoConfig?.accountPreferences ?? {}).length > 0;
+  const nativeJev = autoConfig?.nativeJev === true;
   const config = accountPreferenceAttemptConfig(
     disableFallbackCompression ? { ...setupConfig, fallbackCompressionMode: "off" } : setupConfig,
-    hasAccountPreferences
+    hasAccountPreferences || nativeJev
   );
 
   // #10681: opaque per-invocation decision trace (safe routing metadata only).
@@ -955,7 +965,7 @@ async function handleComboChatInner({
   // combo/dispatchPrelude.ts; only the chaos + round-robin hand-offs are short
   // enough to stay inline.
   let pinnedConcurrencySaturated = false;
-  if (pinnedModel && !hasAccountPreferences) {
+  if (pinnedModel && !hasAccountPreferences && !nativeJev) {
     const pinnedDispatch = await tryPinnedModelDispatch({
       body,
       combo,
@@ -1020,7 +1030,7 @@ async function handleComboChatInner({
       ? createChaosHeaderBarrier(handleSingleModelWithTimeout, perTargetAdmission, signal)
       : null;
   const chaosBudget = autoConfig && resolveCandidateBudget(autoConfig, relayOptions);
-  const chaosDispatch = hasAccountPreferences
+  const chaosDispatch = hasAccountPreferences || nativeJev
     ? null
     : dispatchChaosFromCombo({
         cfg,
@@ -1044,7 +1054,7 @@ async function handleComboChatInner({
     return response;
   }
 
-  const pipelineDispatch = hasAccountPreferences
+  const pipelineDispatch = hasAccountPreferences || nativeJev
     ? null
     : await tryPipelineDispatch({
         body,
@@ -1059,7 +1069,7 @@ async function handleComboChatInner({
         hiddenModelsByProvider,
       });
   if (pipelineDispatch) return pipelineDispatch;
-  const runtimeUnitDispatch = await tryRuntimeUnitDispatch({
+  const runtimeUnitDispatch = nativeJev ? null : await tryRuntimeUnitDispatch({
     invocationId: traceInvocationId,
     body,
     combo,
@@ -1347,7 +1357,7 @@ async function handleComboChatInner({
       );
     }
 
-    if (!hasAccountPreferences)
+    if (!hasAccountPreferences && !nativeJev)
       scheduleShadowRouting(
         combo,
         config,

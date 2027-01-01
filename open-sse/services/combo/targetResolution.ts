@@ -454,7 +454,7 @@ async function dispatchSmartPipeline(
   availableModels: readonly string[]
 ): Promise<Response | null> {
   const { body, combo, strategy, config, settings, signal, log } = deps;
-  if (!getStrategyTraits(strategy).smartPipeline) return null;
+  if (!getStrategyTraits(strategy).smartPipeline || parseAutoConfig(combo, []).nativeJev) return null;
   // The smart pipeline dispatches model strings, not concrete accounts.
   if (Object.keys(parseAutoConfig(combo, []).accountPreferences).length > 0) return null;
   const autoParsed = parseAutoPrefix(combo.name);
@@ -528,6 +528,7 @@ async function orderByStrategy(
   | {
       orderedTargets: ResolvedComboTarget[];
       autoUsedExplicitRouter: boolean;
+      jevSelectedModel?: string;
       primaryTierKeys?: ReadonlySet<string>;
       familyRecoveryBudget?: ComboFamilyBudget;
       quotaShareRelease: (() => void) | null;
@@ -741,7 +742,7 @@ async function applyContinuityFilters(
   // An explicit cache-optimized combo outranks the global cache-affinity default,
   // but only protects its ordering when this request actually produced a reusable
   // cache key. Cache misses retain the normal session/eval routing behavior.
-  const jevOwnsOrder = strategy === "jev" && stickyOverride !== undefined;
+  const jevOwnsOrder = (strategy === "jev" || parseAutoConfig(combo, []).nativeJev) && stickyOverride !== undefined;
   const cacheStrategyAffinityApplied =
     strategy !== "jev" &&
     traits.cacheAffinityOwnsOrdering &&
@@ -1132,7 +1133,9 @@ export async function resolveComboTargetPipeline(
   const continuity = await applyContinuityFilters(
     deps,
     ordering.orderedTargets,
-    ordering.stickyOverride,
+    ordering.jevSelectedModel
+      ? { targets: ordering.orderedTargets, messageHash: null, stuck: false }
+      : ordering.stickyOverride,
     createZeroWeightReserveCheck(weightedResolution, getWeightedStepKeyForTarget)
   );
   if ("earlyResponse" in continuity) {
@@ -1151,7 +1154,7 @@ export async function resolveComboTargetPipeline(
     autoUsedExplicitRouter
   );
 
-  if (strategy === "auto") {
+  if (strategy === "auto" && !ordering.jevSelectedModel) {
     orderedTargets = orderAccountPreferences(
       orderedTargets,
       parseAutoConfig(combo, orderedTargets).accountPreferences,
@@ -1173,7 +1176,7 @@ export async function resolveComboTargetPipeline(
 
   // Opt-in (OMNIROUTE_TOOL_REJECTION_DEFER): targets that keep rejecting tool requests go last.
   // Before the reservation transfer, so the in-flight slot follows the target dispatched first.
-  orderedTargets = deferToolRejectingTargets(orderedTargets, body as Record<string, unknown>);
+  if (!ordering.jevSelectedModel) orderedTargets = deferToolRejectingTargets(orderedTargets, body as Record<string, unknown>);
 
   quotaShareRelease = transferInflightReservation(
     traits.inflightReservation,

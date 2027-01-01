@@ -1,3 +1,5 @@
+import { parseAutoConfig } from "@omniroute/open-sse/services/combo/autoConfig.ts";
+import { getDecisionOnlyModels, isDecisionOnlyModel } from "@omniroute/open-sse/services/decision/modelPolicy.ts";
 import type { HandleComboChatOptions } from "@omniroute/open-sse/services/combo/types.ts";
 import {
   currentAttemptConfirmedOverload,
@@ -26,6 +28,7 @@ export function dispatchComboWithOverloadFallback(
 
 type GlobalFallbackOptions = {
   response: Response;
+  combo?: HandleComboChatOptions["combo"];
   settings: Record<string, unknown> | null;
   confirmedOverloadOnly: boolean;
   pinnedSessionAdmissionBlocked: boolean;
@@ -35,6 +38,7 @@ type GlobalFallbackOptions = {
 /** Global fallback is only for eligible exhausted combos, not local or no-replay failures. */
 export function resolveGlobalComboFallbackModel({
   response,
+  combo,
   settings,
   confirmedOverloadOnly,
   pinnedSessionAdmissionBlocked,
@@ -49,5 +53,10 @@ export function resolveGlobalComboFallbackModel({
     return null;
   if (isMarkedLocalProcessPressureResponse(response) || isNoReplayResponse(response)) return null;
   const model = settings?.globalFallbackModel;
-  return typeof model === "string" ? model.trim() || null : null;
+  if (typeof model !== "string" || !model.trim()) return null;
+  if (combo?.strategy === "auto") {
+    const auto = parseAutoConfig(combo, []);
+    if (auto.nativeJev && isDecisionOnlyModel(model.trim(), getDecisionOnlyModels(auto.decisionConfig))) return null;
+  }
+  return model.trim();
 }

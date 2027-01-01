@@ -42,6 +42,8 @@ export const decisionRoutingConfigSchema = z
       .max(MAX_DECISION_TIMEOUT_MS)
       .optional(),
     minConfidence: z.coerce.number().min(0).max(1).optional(),
+    decisionOnlyModels: z.array(z.string().trim().min(1).max(MAX_DECISION_DESCRIPTION_KEY_CHARS))
+      .max(MAX_DECISION_MENU_ITEMS).optional(),
     modelRoles: z.record(
       z.string().trim().min(1).max(MAX_DECISION_DESCRIPTION_KEY_CHARS),
       z.enum(DECISION_MODEL_ROLES)

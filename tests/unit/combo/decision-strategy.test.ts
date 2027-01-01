@@ -197,7 +197,7 @@ test("decider failures, low confidence and out-of-menu answers fall back with th
     [{ ok: false, reason: "timeout" }, /decision\(systemone\): fallback \(timeout\)/, {}],
     [{ ok: false, reason: "http_error", status: 503 }, /fallback \(http_error\)/, {}],
     [picked("gpt-unlisted"), /fallback \(out_of_menu\)/, {}],
-    [picked("capable", 0.4), /fallback \(low_confidence\)/, { minConfidence: 0.6 }],
+    [picked("capable", 0.4), /fallback \(low_confidence\)/, { decider: "http", baseUrl: "https://d.invalid", minConfidence: 0.6 }],
   ];
   for (const [answer, expected, extra] of cases) {
     const spy = spyDecider(answer);
@@ -298,4 +298,21 @@ test("System One receives roles and bounded activity without tool or assistant c
   assert.match(spy.requests[0].state, /tool calls=1; tool results=1/);
   assert.doesNotMatch(JSON.stringify(spy.requests[0]), /SECRET_/);
   assert.equal(spy.requests.length, 1);
+});
+
+
+test("native JEV accepts low confidence and authorizes only its explicit choice", async () => {
+  const spy = spyDecider(picked("capable", 0.4));
+  const strategy = new DecisionStrategyImpl({ fallback: rules, isEnabled: () => true, createDecider: spy.createDecider });
+  const result = await strategy.selectAsync(pool, context({
+    decider: "systemone", minConfidence: 0.9, decisionOnlyModels: ["capable"],
+  }));
+  assert.equal(result.model, "capable");
+  assert.equal(result.jevSelectedModel, "capable");
+});
+test("Decision only is excluded when native JEV fails or is disabled", async () => {
+  const strategy = new DecisionStrategyImpl({ fallback: rules, isEnabled: () => false });
+  const config = context({ decider: "systemone", decisionOnlyModels: ["capable"] });
+  assert.equal((await strategy.selectAsync(pool, config)).model, "cheap");
+  await assert.rejects(strategy.selectAsync([pool[1], pool[2]], config), /No ordinary decision candidates/);
 });

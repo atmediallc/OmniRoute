@@ -29,6 +29,7 @@ export interface DecisionDraft {
   minConfidence?: number;
   descriptions?: Record<string, string>;
   modelRoles?: Record<string, DecisionModelRole>;
+  decisionOnlyModels?: string[];
 }
 
 type JsonRecord = Record<string, unknown>;
@@ -71,6 +72,8 @@ export function readDecisionDraft(config: unknown): DecisionDraft {
     timeoutMs: finite(raw.timeoutMs),
     minConfidence: finite(raw.minConfidence),
     descriptions,
+    decisionOnlyModels: Array.isArray(raw.decisionOnlyModels)
+      ? raw.decisionOnlyModels.filter((id): id is string => typeof id === "string") : undefined,
     modelRoles: isRecord(raw.modelRoles)
       ? Object.fromEntries(Object.entries(raw.modelRoles).filter(
           (entry): entry is [string, DecisionModelRole] => isDecisionModelRole(entry[1])))
@@ -111,6 +114,8 @@ export function patchDecisionDraft(
   if (next.decider === "systemone") {
     const roles = Object.entries(next.modelRoles ?? {}).filter(([key, role]) => key.trim() && isDecisionModelRole(role));
     if (roles.length) cleaned.modelRoles = Object.fromEntries(roles.slice(0, MAX_DECISION_DESCRIPTIONS));
+    const protectedModels = [...new Set(next.decisionOnlyModels ?? [])].filter((id) => id.trim());
+    if (protectedModels.length) cleaned.decisionOnlyModels = protectedModels.slice(0, MAX_DECISION_DESCRIPTIONS);
   }
   return cleaned;
 }
@@ -154,4 +159,11 @@ export function decisionDescriptionRows(
 /** Role assignments use current menu model IDs, not a second model inventory. */
 export function setDecisionModelRole(draft: DecisionDraft, id: string, role: DecisionModelRole): DecisionDraft {
   return patchDecisionDraft(draft, { modelRoles: { ...draft.modelRoles, [id]: role } });
+}
+
+export function setDecisionOnlyModel(draft: DecisionDraft, id: string, enabled: boolean): DecisionDraft {
+  const models = new Set(draft.decisionOnlyModels ?? []);
+  if (enabled) models.add(id);
+  else models.delete(id);
+  return patchDecisionDraft(draft, { decisionOnlyModels: [...models] });
 }
