@@ -23,16 +23,22 @@ function isProtected(address: string, models: ReadonlySet<string>): boolean {
   return models.size > 0 && (models.has(address) || models.has(modelId(address)));
 }
 
+/** Compile once per routing pass, rather than parsing every policy ID per candidate. */
+export function createDecisionOnlyMatcher(protectedModels: ReadonlySet<string>): (model: string) => boolean {
+  const ids = compileProtectedModels(protectedModels);
+  return (model) => isProtected(model, ids);
+}
+
 export function isDecisionOnlyModel(model: string, protectedModels: ReadonlySet<string>): boolean {
-  return protectedModels.size > 0 && isProtected(model, compileProtectedModels(protectedModels));
+  return createDecisionOnlyMatcher(protectedModels)(model);
 }
 
 export function ordinaryDecisionCandidates<T extends { model: string }>(
   candidates: T[], protectedModels: ReadonlySet<string>
 ): T[] {
   if (!protectedModels.size) return candidates;
-  const protectedIds = compileProtectedModels(protectedModels);
-  return candidates.filter((candidate) => !isProtected(candidate.model, protectedIds));
+  const isOnly = createDecisionOnlyMatcher(protectedModels);
+  return candidates.filter((candidate) => !isOnly(candidate.model));
 }
 
 type Scope = {

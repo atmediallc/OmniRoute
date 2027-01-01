@@ -66,13 +66,25 @@ export function firstAccountPreferenceTierByModel<T extends { model: string; con
   prefs: AccountPreferences
 ): T[] {
   if (!Object.keys(prefs).length) return candidates;
-  const groups = new Map<string, T[]>();
+  // Retain the first model occurrence and the original order inside its best tier.
+  // No per-model sort, no repeated enumeration of the account preferences object.
+  const groups = new Map<string, { rank: number; candidates: T[] }>();
   for (const candidate of candidates) {
-    const group = groups.get(candidate.model);
-    if (group) group.push(candidate);
-    else groups.set(candidate.model, [candidate]);
+    let group = groups.get(candidate.model);
+    if (!group) {
+      group = { rank: 3, candidates: [] };
+      groups.set(candidate.model, group);
+    }
+    if (!candidate.connectionId) continue;
+    const rank = accountPreferenceRank(candidate.connectionId, prefs);
+    if (rank === 3 || rank > group.rank) continue;
+    if (rank < group.rank) {
+      group.rank = rank;
+      group.candidates = [];
+    }
+    group.candidates.push({ ...candidate, allowedConnectionIds: [candidate.connectionId] });
   }
-  return [...groups.values()].flatMap((group) => firstAccountPreferenceTier(group, prefs));
+  return [...groups.values()].flatMap((group) => group.candidates);
 }
 
 /** Bind the concrete account selected by JEV; a missing account cannot widen a restricted pool. */

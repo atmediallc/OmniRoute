@@ -19,7 +19,7 @@ import { supportsToolCalling } from "../modelCapabilities.ts";
 import type { ResilienceSettings } from "../../../src/lib/resilience/settings";
 import { parseAutoConfig } from "./autoConfig.ts";
 import type { NativeTurnPin } from "./nativeCodexTurnPin.ts";
-import { getDecisionOnlyModels, isDecisionOnlyModel, authorizeDecisionModel, ordinaryDecisionCandidates } from "../decision/modelPolicy.ts";
+import { getDecisionOnlyModels, createDecisionOnlyMatcher, authorizeDecisionModel, ordinaryDecisionCandidates } from "../decision/modelPolicy.ts";
 import { isComboEmptyPoolNoEligibleTargetsEnabled } from "./protectedPriorityStopStatus.ts";
 import { dedupeTargetsByExecutionKey } from "./comboData.ts";
 import { costKey } from "./candidateCost.ts";
@@ -680,6 +680,7 @@ export async function resolveAutoStrategyOrder(
     ? firstAccountPreferenceTierByModel(jevPool, accountPreferences)
     : firstAccountPreferenceTier(selectionPool, accountPreferences);
   const protectedModels = nativeJev ? getDecisionOnlyModels(decisionConfig) : new Set<string>();
+  const isOnly = createDecisionOnlyMatcher(protectedModels);
   const ordinaryPool = nativeJev ? ordinaryDecisionCandidates(eligiblePool, protectedModels) : selectionCandidates;
   const healthyOrdinary = ordinaryPool.filter((candidate) => !penalisedKeys.has(candidate.executionKey));
   const ordinaryCandidates = nativeJev
@@ -806,7 +807,7 @@ export async function resolveAutoStrategyOrder(
     );
     const allowedTargets = rankedTargets.filter((target) => {
       const id = parseModel(target.modelStr).model || target.modelStr;
-      return !isDecisionOnlyModel(target.modelStr, protectedModels) || id === jevSelectedModel;
+      return !isOnly(target.modelStr) || id === jevSelectedModel;
     });
     const selectedTarget =
       allowedTargets.find((target) => {
@@ -863,7 +864,7 @@ export async function resolveAutoStrategyOrder(
       orderedTargets = orderedTargets.filter((target) => {
         const id = parseModel(target.modelStr).model || target.modelStr;
         return routableKeys.has(target.executionKey) &&
-          (!isDecisionOnlyModel(target.modelStr, protectedModels) || id === jevSelectedModel);
+          (!isOnly(target.modelStr) || id === jevSelectedModel);
       });
     }
     if (penalisedKeys.size > 0) {
