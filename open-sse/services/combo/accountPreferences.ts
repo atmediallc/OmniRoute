@@ -59,3 +59,18 @@ export function firstAccountPreferenceTier<T extends { connectionId?: string | n
     (candidate) => accountPreferenceRank(candidate.connectionId, prefs) === rank
   );
 }
+
+/** Preserve model diversity while applying account tiers within each model, in one pass. */
+export function firstAccountPreferenceTierByModel<T extends { model: string; connectionId?: string | null }>(
+  candidates: T[],
+  prefs: AccountPreferences
+): T[] {
+  if (!Object.keys(prefs).length) return candidates;
+  const groups = new Map<string, T[]>();
+  for (const candidate of candidates) {
+    const group = groups.get(candidate.model);
+    if (group) group.push(candidate);
+    else groups.set(candidate.model, [candidate]);
+  }
+  return [...groups.values()].flatMap((group) => firstAccountPreferenceTier(group, prefs));
+}

@@ -40,7 +40,11 @@ export function parseAutoConfig(combo: ComboLike, eligibleTargets: ResolvedCombo
           ? autoConfigSource.strategyName
           : "rules";
 
-  const decisionConfig = resolveDecisionRoutingConfig(autoConfigSource.decision);
+  // The dashboard defaults the decision router to System One. Match that default
+  // for legacy combos that selected the strategy but never saved a decision block.
+  const decisionConfig = resolveDecisionRoutingConfig(
+    autoConfigSource.decision ?? (routingStrategy === "decision" ? { decider: "systemone" } : undefined)
+  );
   const nativeJev = routingStrategy === "decision" && isNativeJev(decisionConfig);
   const invalidNativeJev = routingStrategy === "decision" &&
     isRecord(autoConfigSource.decision) && autoConfigSource.decision.decider === "systemone" &&

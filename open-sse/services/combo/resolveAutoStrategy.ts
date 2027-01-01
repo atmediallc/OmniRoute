@@ -39,6 +39,7 @@ import {
   deriveRequestCompatibilityRequirements,
 } from "./comboStructure.ts";
 import { resolveOutputLimitPolicy } from "./outputLimitPolicy.ts";
+import { applyContextRequirements, type ContextRequirements } from "./contextRequirements.ts";
 import { hasMediaRequirements, supportsNativeVision } from "./mediaCompatibility.ts";
 import { isVisionCategoryAutoRoute } from "../autoCombo/builtinCatalog.ts";
 import {
@@ -70,7 +71,7 @@ import type {
   ResolvedComboTarget,
 } from "./types.ts";
 import { normalizeAutoConnectionScope } from "./autoConnectionScope.ts";
-import { accountPreferenceRank, firstAccountPreferenceTier, orderAccountPreferences } from "./accountPreferences.ts";
+import { accountPreferenceRank, firstAccountPreferenceTier, firstAccountPreferenceTierByModel, orderAccountPreferences } from "./accountPreferences.ts";
 
 /**
  * Dependency-injected `buildAutoCandidates` — it lives in `combo.ts` (the host of
@@ -340,6 +341,9 @@ export async function resolveAutoStrategyOrder(
 
   const requestHasTools = Array.isArray(body?.tools) && body.tools.length > 0;
   let eligibleTargets = [...orderedTargets];
+  if (nativeJev && !eligibleTargets.length) {
+    return { earlyResponse: unavailableResponse(503, "No eligible JEV Steps") };
+  }
   const compatFilterFailOpen =
     config?.compatFilterFailOpen === true ||
     (settings as { compatFilterFailOpen?: unknown } | null | undefined)?.compatFilterFailOpen ===
@@ -430,7 +434,8 @@ export async function resolveAutoStrategyOrder(
   // Recheck before scoring so unsupported transports cannot consume the retry
   // budget, and retain this pool even when candidate telemetry is unavailable.
   const mediaRequirements = deriveRequestCompatibilityRequirements(body);
-  if (hasMediaRequirements(mediaRequirements)) {
+  const hasMedia = hasMediaRequirements(mediaRequirements);
+  if (nativeJev || hasMedia) {
     if (
       mediaRequirements.requiresVision &&
       combo.type === "auto" &&
@@ -441,21 +446,26 @@ export async function resolveAutoStrategyOrder(
       );
     }
     eligibleTargets = filterTargetsByRequestCompatibility(eligibleTargets, body, log, combo.name, {
-      ...resolveOutputLimitPolicy(config, settings, deps.sourceFormat, "strict"),
+      ...resolveOutputLimitPolicy(config, settings, deps.sourceFormat, hasMedia ? "strict" : "configured"),
       failOpen: compatFilterFailOpen,
     });
     if (eligibleTargets.length === 0) {
       return {
         earlyResponse: errorResponse(
           400,
-          "No compatible media transport is available in this Auto pool",
+          hasMedia ? "No compatible media transport is available in this Auto pool" : "No compatible JEV target is available",
           {
-            code: "unsupported_media_input",
+            code: hasMedia ? "unsupported_media_input" : "capability_mismatch",
             type: "invalid_request_error",
           }
         ),
       };
     }
+    orderedTargets = eligibleTargets;
+  }
+  if (nativeJev) {
+    eligibleTargets = applyContextRequirements(eligibleTargets, config.contextRequirements as ContextRequirements | undefined, log);
+    if (!eligibleTargets.length) return { earlyResponse: errorResponse(400, "No JEV target satisfies combo context requirements") };
     orderedTargets = eligibleTargets;
   }
 
@@ -632,25 +642,25 @@ export async function resolveAutoStrategyOrder(
           .map((candidate) => candidate.executionKey)
       : []
   );
-  const healthyCandidates = routableCandidates.filter(
-    (candidate) => !penalisedKeys.has(candidate.executionKey)
-  );
-  const pinnedPool = nativeJev && deps.nativeTurnPin
-    ? routableCandidates.filter((candidate) => candidate.modelStr === deps.nativeTurnPin?.modelStr && candidate.provider === deps.nativeTurnPin?.provider)
-    : undefined;
-  const preferredPool = pinnedPool ?? (healthyCandidates.length > 0 ? healthyCandidates : routableCandidates);
-  const selectionPool = nativeJev ? preferredPool.filter((candidate) => candidate.circuitBreakerState !== "OPEN") : preferredPool;
+  const pin = nativeJev ? deps.nativeTurnPin : undefined;
+  const eligiblePool = nativeJev
+    ? routableCandidates.filter((candidate) => candidate.circuitBreakerState !== "OPEN" &&
+        (!pin || (candidate.modelStr === pin.modelStr && candidate.provider === pin.provider)))
+    : routableCandidates;
+  const healthyCandidates = eligiblePool.filter((candidate) => !penalisedKeys.has(candidate.executionKey));
+  const selectionPool = healthyCandidates.length > 0 ? healthyCandidates : eligiblePool;
   // For JEV, preferences select an account within each model, not the model itself.
   // Reserve remains a last resort when a non-reserve route is available.
   const nonReserve = selectionPool.filter((candidate) => accountPreferenceRank(candidate.connectionId, accountPreferences) < 2);
   const jevPool = nonReserve.length ? nonReserve : selectionPool;
   const selectionCandidates = nativeJev
-    ? [...new Set(jevPool.map((candidate) => candidate.model))].flatMap((model) =>
-        firstAccountPreferenceTier(jevPool.filter((candidate) => candidate.model === model), accountPreferences))
+    ? firstAccountPreferenceTierByModel(jevPool, accountPreferences)
     : firstAccountPreferenceTier(selectionPool, accountPreferences);
   const protectedModels = nativeJev ? getDecisionOnlyModels(decisionConfig) : new Set<string>();
+  const ordinaryPool = nativeJev ? ordinaryDecisionCandidates(eligiblePool, protectedModels) : selectionCandidates;
+  const healthyOrdinary = ordinaryPool.filter((candidate) => !penalisedKeys.has(candidate.executionKey));
   const ordinaryCandidates = nativeJev
-    ? firstAccountPreferenceTier(ordinaryDecisionCandidates(selectionPool, protectedModels), accountPreferences)
+    ? firstAccountPreferenceTier(healthyOrdinary.length ? healthyOrdinary : ordinaryPool, accountPreferences)
     : selectionCandidates;
   const heldCandidate = nativeJev ? null : await findHeldCandidate(deps, eligibleTargets, selectionCandidates);
   // G2: Register candidates so chatCore can mark quotaSoftPenalty via setCandidateQuotaSoftPenalty.
