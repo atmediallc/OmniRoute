@@ -62,6 +62,32 @@ export type DecisionChoiceResult = DecisionChoiceSuccess | DecisionChoiceFailure
 
 export type Decider = (request: DecisionChoiceRequest) => Promise<DecisionChoiceResult>;
 
+/** Shared live/preview validation. Native confidence is diagnostic, but malformed choices never route. */
+export function decisionChoiceRejection(
+  result: DecisionChoiceSuccess,
+  menu: readonly string[],
+  native: boolean,
+  minConfidence?: number
+): "out_of_menu" | "invalid_response" | "low_confidence" | null {
+  if (!menu.includes(result.choice)) return "out_of_menu";
+  if (!Number.isFinite(result.confidence) || result.confidence < 0 || result.confidence > 1) {
+    return "invalid_response";
+  }
+  if (native) {
+    const probabilities = result.probabilities;
+    if (!probabilities || !Object.hasOwn(probabilities, result.choice)) return "invalid_response";
+    const winner = probabilities[result.choice];
+    for (const [id, value] of Object.entries(probabilities)) {
+      if (!menu.includes(id) || !Number.isFinite(value) || value < 0 || value > 1 || value > winner + 1e-9) {
+        return "invalid_response";
+      }
+    }
+  } else if (minConfidence !== undefined && result.confidence < minConfidence) {
+    return "low_confidence";
+  }
+  return null;
+}
+
 /** Routing instruction shared by every decider. */
 export const DEFAULT_DECISION_INSTRUCTIONS =
   "Choose the cheapest model tier in this pool that can reliably complete the user's request. Use a more capable tier only when the task requires it.";

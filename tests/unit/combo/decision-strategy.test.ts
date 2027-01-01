@@ -197,7 +197,7 @@ test("decider failures, low confidence and out-of-menu answers fall back with th
     [{ ok: false, reason: "timeout" }, /decision\(systemone\): fallback \(timeout\)/, {}],
     [{ ok: false, reason: "http_error", status: 503 }, /fallback \(http_error\)/, {}],
     [picked("gpt-unlisted"), /fallback \(out_of_menu\)/, {}],
-    [picked("capable", 0.4), /fallback \(low_confidence\)/, { minConfidence: 0.6 }],
+    [picked("capable", 0.4), /fallback \(low_confidence\)/, { decider: "http", baseUrl: "https://d.invalid", minConfidence: 0.6 }],
   ];
   for (const [answer, expected, extra] of cases) {
     const spy = spyDecider(answer);
@@ -263,7 +263,7 @@ test("operator descriptions reach the decider; the user text is the only request
       }
     )
   );
-  assert.equal(spy.requests[0].options.cheap, "Fast drafts");
+  assert.match(spy.requests[0].options.cheap, /^Fast drafts; role: Standard; estimated cost \$1 /);
   assert.equal(spy.requests[0].state, "plan a trip");
   assert.doesNotMatch(JSON.stringify(spy.requests[0]), /SECRET/);
 });
@@ -278,4 +278,59 @@ test("the routing context carries the allowlist and request seams, and is absent
   assert.equal(built?.signal, signal);
   assert.equal(built?.body, body);
   assert.equal(built?.config, config);
+});
+
+
+test("System One receives roles and bounded activity without tool or assistant contents", async () => {
+  const spy = spyDecider(picked("cheap"));
+  const strategy = new DecisionStrategyImpl({
+    fallback: rules, isEnabled: () => true, createDecider: spy.createDecider,
+  });
+  await strategy.selectAsync(pool, context(
+    { decider: "systemone", modelRoles: { cheap: "economy", capable: "strategic" } },
+    { messages: [
+      { role: "user", content: "Repair the code" },
+      { role: "assistant", content: "SECRET_ASSISTANT", tool_calls: [{ function: { name: "SECRET_TOOL", arguments: "SECRET_ARGS" } }] },
+      { role: "tool", content: "SECRET_RESULT" },
+    ] }
+  ));
+  assert.match(spy.requests[0].options.cheap, /role: Economic/);
+  assert.match(spy.requests[0].state, /tool calls=1; tool results=1/);
+  assert.doesNotMatch(JSON.stringify(spy.requests[0]), /SECRET_/);
+  assert.equal(spy.requests.length, 1);
+});
+
+
+test("native JEV accepts low confidence and authorizes only its explicit choice", async () => {
+  const spy = spyDecider(picked("capable", 0.4));
+  const strategy = new DecisionStrategyImpl({ fallback: rules, isEnabled: () => true, createDecider: spy.createDecider });
+  const result = await strategy.selectAsync(pool, context({
+    decider: "systemone", minConfidence: 0.9, decisionOnlyModels: ["capable"],
+  }));
+  assert.equal(result.model, "capable");
+  assert.equal(result.jevSelectedModel, "capable");
+});
+test("Decision only is excluded when native JEV fails or is disabled", async () => {
+  const strategy = new DecisionStrategyImpl({ fallback: rules, isEnabled: () => false });
+  const config = context({ decider: "systemone", decisionOnlyModels: ["capable"] });
+  assert.equal((await strategy.selectAsync(pool, config)).model, "cheap");
+  await assert.rejects(strategy.selectAsync([pool[1], pool[2]], config), /No ordinary decision candidates/);
+});
+
+
+test("a sole protected model requires and can receive an explicit native Choice", async () => {
+  const spy = spyDecider(picked("capable", 1));
+  const strategy = new DecisionStrategyImpl({ fallback: rules, isEnabled: () => true, createDecider: spy.createDecider });
+  const result = await strategy.selectAsync([pool[1]], context({ decider: "systemone", decisionOnlyModels: ["capable"] }));
+  assert.equal(result.jevSelectedModel, "capable");
+  assert.equal(spy.requests.length, 1);
+});
+
+test("native Choice inconsistent with its probabilities is rejected", async () => {
+  const spy = spyDecider({ ...picked("capable"), probabilities: { cheap: 0.8, capable: 0.2 } });
+  const strategy = new DecisionStrategyImpl({ fallback: rules, isEnabled: () => true, createDecider: spy.createDecider });
+  const result = await strategy.selectAsync(pool, context({ decider: "systemone", decisionOnlyModels: ["capable"] }));
+  assert.equal(result.model, "cheap");
+  assert.match(result.reason, /invalid_response/);
+  assert.equal(result.jevSelectedModel, undefined);
 });

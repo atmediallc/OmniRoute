@@ -454,7 +454,7 @@ async function dispatchSmartPipeline(
   availableModels: readonly string[]
 ): Promise<Response | null> {
   const { body, combo, strategy, config, settings, signal, log } = deps;
-  if (!getStrategyTraits(strategy).smartPipeline) return null;
+  if (!getStrategyTraits(strategy).smartPipeline || (strategy === "auto" && parseAutoConfig(combo, []).nativeJev)) return null;
   // The smart pipeline dispatches model strings, not concrete accounts.
   if (Object.keys(parseAutoConfig(combo, []).accountPreferences).length > 0) return null;
   const autoParsed = parseAutoPrefix(combo.name);
@@ -528,6 +528,7 @@ async function orderByStrategy(
   | {
       orderedTargets: ResolvedComboTarget[];
       autoUsedExplicitRouter: boolean;
+      jevSelectedModel?: string;
       primaryTierKeys?: ReadonlySet<string>;
       familyRecoveryBudget?: ComboFamilyBudget;
       quotaShareRelease: (() => void) | null;
@@ -550,6 +551,7 @@ async function orderByStrategy(
       log,
       buildAutoCandidates: deps.buildAutoCandidates,
       apiKeyAllowedConnections: deps.apiKeyAllowedConnections,
+      nativeTurnPin: deps.nativeTurnPin,
       decisionRuntime: {
         signal: deps.signal,
         dispatch: deps.handleSingleModelWithTimeout,
@@ -593,8 +595,11 @@ function preserveJevOrder(
   preferredOrder: ResolvedComboTarget[],
   filteredTargets: ResolvedComboTarget[]
 ): ResolvedComboTarget[] {
-  const survivingKeys = new Set(filteredTargets.map((target) => target.executionKey));
-  return preferredOrder.filter((target) => survivingKeys.has(target.executionKey));
+  const surviving = new Map(filteredTargets.map((target) => [target.executionKey, target]));
+  return preferredOrder.flatMap((target) => {
+    const filtered = surviving.get(target.executionKey);
+    return filtered ? [filtered] : [];
+  });
 }
 
 /** Jev owns the order: a filter may drop targets but never reorder the Jev-admitted list. */
@@ -741,7 +746,7 @@ async function applyContinuityFilters(
   // An explicit cache-optimized combo outranks the global cache-affinity default,
   // but only protects its ordering when this request actually produced a reusable
   // cache key. Cache misses retain the normal session/eval routing behavior.
-  const jevOwnsOrder = strategy === "jev" && stickyOverride !== undefined;
+  const jevOwnsOrder = (strategy === "jev" || (strategy === "auto" && parseAutoConfig(combo, []).nativeJev)) && stickyOverride !== undefined;
   const cacheStrategyAffinityApplied =
     strategy !== "jev" &&
     traits.cacheAffinityOwnsOrdering &&
@@ -1126,13 +1131,16 @@ export async function resolveComboTargetPipeline(
     }
   }
   const { autoUsedExplicitRouter } = ordering;
+  const nativeAutoJev = strategy === "auto" && parseAutoConfig(combo, []).nativeJev;
   let { quotaShareRelease } = ordering;
   const drawnId = ordering.orderedTargets[0]?.connectionId ?? "";
 
   const continuity = await applyContinuityFilters(
     deps,
     ordering.orderedTargets,
-    ordering.stickyOverride,
+    nativeAutoJev
+      ? { targets: ordering.orderedTargets, messageHash: null, stuck: false }
+      : ordering.stickyOverride,
     createZeroWeightReserveCheck(weightedResolution, getWeightedStepKeyForTarget)
   );
   if ("earlyResponse" in continuity) {
@@ -1143,15 +1151,18 @@ export async function resolveComboTargetPipeline(
     releaseCandidateToken(ordering.candidateToken);
     return continuity;
   }
-  orderedTargets = applyTaskAwareOrdering(deps, continuity.orderedTargets, autoUsedExplicitRouter);
-  orderedTargets = await applyPromptCacheStage(
-    deps,
-    orderedTargets,
-    continuity.sticky.stuck,
-    autoUsedExplicitRouter
-  );
+  // The native decision pool is already account-bound, quota- and budget-filtered.
+  // Do not expand it again or promote a different model through affinity.
+  orderedTargets = nativeAutoJev
+    ? continuity.orderedTargets
+    : applyTaskAwareOrdering(deps, continuity.orderedTargets, autoUsedExplicitRouter);
+  if (!nativeAutoJev) {
+    orderedTargets = await applyPromptCacheStage(
+      deps, orderedTargets, continuity.sticky.stuck, autoUsedExplicitRouter
+    );
+  }
 
-  if (strategy === "auto") {
+  if (strategy === "auto" && !nativeAutoJev) {
     orderedTargets = orderAccountPreferences(
       orderedTargets,
       parseAutoConfig(combo, orderedTargets).accountPreferences,
@@ -1173,7 +1184,7 @@ export async function resolveComboTargetPipeline(
 
   // Opt-in (OMNIROUTE_TOOL_REJECTION_DEFER): targets that keep rejecting tool requests go last.
   // Before the reservation transfer, so the in-flight slot follows the target dispatched first.
-  orderedTargets = deferToolRejectingTargets(orderedTargets, body as Record<string, unknown>);
+  if (!ordering.jevSelectedModel) orderedTargets = deferToolRejectingTargets(orderedTargets, body as Record<string, unknown>);
 
   quotaShareRelease = transferInflightReservation(
     traits.inflightReservation,
@@ -1186,7 +1197,8 @@ export async function resolveComboTargetPipeline(
   // the combo is withheld and this request runs on its first target only. The #6238
   // compat-rejected recovery tier is withheld too, so it cannot dispatch a target the
   // budget excluded.
-  let compatRejectedTargets = continuity.compatRejectedTargets;
+  // A target rejected by mandatory compatibility checks cannot recover a native Choice.
+  let compatRejectedTargets = nativeAutoJev ? [] : continuity.compatRejectedTargets;
   if (chargeComboCallBudget(combo.name, config as Record<string, unknown>)) {
     log.info("COMBO", `Combo "${combo.name}" is over its call budget; using the first target only`);
     orderedTargets = orderedTargets.slice(0, 1);

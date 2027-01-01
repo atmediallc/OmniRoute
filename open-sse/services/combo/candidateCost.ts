@@ -26,13 +26,19 @@ export interface CostKey {
 
 export const costKey = (provider: string, model: string): string => `${provider}/${model}`;
 
+function parsePrice(value: unknown): number | null {
+  if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return null;
+  const price = Number(value);
+  return Number.isFinite(price) && price >= 0 ? price : null;
+}
+
 export function blend(
   pricing: { input?: unknown; output?: unknown } | null | undefined
 ): number | null {
-  const input = Number(pricing?.input);
-  if (!Number.isFinite(input) || input < 0) return null;
-  const output = Number(pricing?.output);
-  if (!Number.isFinite(output) || output < 0) return input;
+  const input = parsePrice(pricing?.input);
+  if (input === null) return null;
+  const output = parsePrice(pricing?.output);
+  if (output === null) return input;
   return input * (1 - OUTPUT_TOKEN_RATIO) + output * OUTPUT_TOKEN_RATIO;
 }
 
@@ -53,7 +59,7 @@ export async function lookupBlendedCandidateCost(
 }
 
 function median(values: number[]): number {
-  const sorted = [...values].sort((a, b) => a - b);
+  const sorted = values.sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
@@ -61,17 +67,37 @@ function median(values: number[]): number {
 /** Blended $/1M per `provider/model`; unpriced entries get the priced-pool median. */
 export async function resolvePoolCosts(
   items: CostKey[],
-  getPricing: PricingLookup
+  getPricing: PricingLookup,
+  knownCosts?: Set<string>
 ): Promise<Map<string, number>> {
   const unique = new Map<string, CostKey>();
   for (const item of items) unique.set(costKey(item.provider, item.model), item);
+  // Deduplicate exact and namespaced fallback reads for this request only.
+  const reads = new Map<string, ReturnType<PricingLookup>>();
+  const lookup: PricingLookup = (provider, model) => {
+    const key = costKey(provider, model);
+    let pending = reads.get(key);
+    if (!pending) {
+      pending = Promise.resolve().then(() => getPricing(provider, model));
+      reads.set(key, pending);
+    }
+    return pending;
+  };
   const entries = await Promise.all(
-    [...unique.entries()].map(
-      async ([key, item]) =>
-        [key, await lookupBlendedCandidateCost(item.provider, item.model, getPricing)] as const
-    )
+    [...unique.entries()].map(async ([key, item]) =>
+      [key, await lookupBlendedCandidateCost(item.provider, item.model, lookup)] as const)
   );
-  const priced = entries.filter((e): e is readonly [string, number] => e[1] !== null);
-  const neutral = priced.length > 0 ? median(priced.map((e) => e[1])) : NO_PRICING_FALLBACK;
+  const costs = new Map<string, number>();
+  const missing: string[] = [];
+  for (const [key, cost] of entries) {
+    if (cost === null) missing.push(key);
+    else {
+      costs.set(key, cost);
+      knownCosts?.add(key);
+    }
+  }
+  if (!missing.length) return costs;
+  const neutral = costs.size ? median([...costs.values()]) : NO_PRICING_FALLBACK;
+  // Preserve insertion order, including unknown prices.
   return new Map(entries.map(([key, cost]) => [key, cost ?? neutral]));
 }

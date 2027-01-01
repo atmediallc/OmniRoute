@@ -59,3 +59,42 @@ export function firstAccountPreferenceTier<T extends { connectionId?: string | n
     (candidate) => accountPreferenceRank(candidate.connectionId, prefs) === rank
   );
 }
+
+/** Preserve model diversity while applying account tiers within each model, in one pass. */
+export function firstAccountPreferenceTierByModel<T extends { model: string; connectionId?: string | null }>(
+  candidates: T[],
+  prefs: AccountPreferences
+): T[] {
+  if (!Object.keys(prefs).length) return candidates;
+  // Retain the first model occurrence and the original order inside its best tier.
+  // No per-model sort, no repeated enumeration of the account preferences object.
+  const groups = new Map<string, { rank: number; candidates: T[] }>();
+  for (const candidate of candidates) {
+    let group = groups.get(candidate.model);
+    if (!group) {
+      group = { rank: 3, candidates: [] };
+      groups.set(candidate.model, group);
+    }
+    if (!candidate.connectionId) continue;
+    const rank = accountPreferenceRank(candidate.connectionId, prefs);
+    if (rank === 3 || rank > group.rank) continue;
+    if (rank < group.rank) {
+      group.rank = rank;
+      group.candidates = [];
+    }
+    group.candidates.push({ ...candidate, allowedConnectionIds: [candidate.connectionId] });
+  }
+  return [...groups.values()].flatMap((group) => group.candidates);
+}
+
+/** Bind the concrete account selected by JEV; a missing account cannot widen a restricted pool. */
+export function bindJevCandidateTarget<
+  T extends { connectionId?: string | null; allowedConnectionIds?: string[] | null },
+>(target: T, keyScope: ReadonlySet<string> | null): T | null {
+  const id = target.connectionId;
+  const stepScope = target.allowedConnectionIds;
+  if (!id) return keyScope || stepScope?.length ? null : target;
+  if (keyScope && !keyScope.has(id)) return null;
+  if (stepScope?.length && !stepScope.includes(id)) return null;
+  return { ...target, allowedConnectionIds: [id] };
+}

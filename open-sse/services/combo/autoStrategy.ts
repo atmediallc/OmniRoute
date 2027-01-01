@@ -21,6 +21,8 @@
  */
 
 import { isRecord } from "./comboData.ts";
+import { parseModel } from "../model.ts";
+import { splitFingerprintPin } from "./fingerprintExpansion.ts";
 import { logger } from "../../utils/logger.ts";
 import { sanitizeErrorMessage } from "../../utils/error.ts";
 import type {
@@ -472,12 +474,37 @@ export async function applyRequestTagRouting(
   return filteredTargets;
 }
 
+/** Expanded candidates must descend from the exact Step, not just a reused step ID. */
+function nativeCandidateOrigin(
+  candidate: AutoProviderCandidate,
+  byExecutionKey: ReadonlyMap<string, ResolvedComboTarget>
+): ResolvedComboTarget | undefined {
+  let key = candidate.executionKey;
+  let origin = byExecutionKey.get(key);
+  while (!origin && key.includes("@")) {
+    key = key.slice(0, key.lastIndexOf("@"));
+    origin = byExecutionKey.get(key);
+  }
+  if (!origin || origin.stepId !== candidate.stepId || origin.provider !== candidate.provider ||
+    origin.modelStr !== candidate.modelStr || (parseModel(candidate.modelStr).model || candidate.modelStr) !== candidate.model) return undefined;
+  const accountId = (id: string) => splitFingerprintPin(id)?.realConnectionId ?? id;
+  const id = candidate.connectionId;
+  if (origin.connectionId && (!id || accountId(origin.connectionId) !== accountId(id))) return undefined;
+  if (origin.allowedConnectionIds?.length && (!id || !origin.allowedConnectionIds.some((allowed) => accountId(allowed) === accountId(id)))) return undefined;
+  const concrete = candidate.resolvedTarget;
+  if (concrete && (concrete.stepId !== origin.stepId || concrete.modelStr !== origin.modelStr ||
+    concrete.provider !== origin.provider || concrete.providerId !== origin.providerId ||
+    concrete.executionKey !== candidate.executionKey || (concrete.connectionId ?? undefined) !== id)) return undefined;
+  return origin;
+}
+
 export function scoreAutoTargets(
   targets: ResolvedComboTarget[],
   candidates: AutoProviderCandidate[],
   taskType: string | null,
   weights: ScoringWeights,
-  manifestHint?: RoutingHint | null
+  manifestHint?: RoutingHint | null,
+  preserveConcreteTarget = false
 ) {
   const targetByExecutionKey = new Map(targets.map((target) => [target.executionKey, target]));
   const activeCandidates = candidates.filter((candidate) => candidate.quotaCutoffBlocked !== true);
@@ -489,17 +516,20 @@ export function scoreAutoTargets(
 
   return activeCandidates
     .map((candidate) => {
-      const baseTarget =
-        targetByExecutionKey.get(candidate.executionKey) ||
-        targets.find(
+      const baseTarget = preserveConcreteTarget
+        ? nativeCandidateOrigin(candidate, targetByExecutionKey)
+        : targetByExecutionKey.get(candidate.executionKey) || targets.find(
           (target) =>
             target.stepId === candidate.stepId ||
             (target.provider === candidate.provider && target.modelStr === candidate.modelStr)
         );
       if (!baseTarget) return null;
 
+      const concreteTarget = preserveConcreteTarget ? candidate.resolvedTarget : undefined;
       const target: ResolvedComboTarget = {
-        ...baseTarget,
+        ...(concreteTarget ?? baseTarget),
+        ...(preserveConcreteTarget && !baseTarget.connectionId && candidate.connectionId
+          ? { expandedConnection: true } : {}),
         stepId: candidate.stepId,
         executionKey: candidate.executionKey,
         modelStr: candidate.modelStr,

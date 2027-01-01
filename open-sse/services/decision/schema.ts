@@ -15,6 +15,7 @@ import {
   normalizeDecisionBaseUrl,
 } from "./config.ts";
 import { DECIDER_KINDS, DECISION_WIRES } from "./types.ts";
+import { DECISION_MODEL_ROLES } from "./modelRoles.ts";
 
 export const MAX_DECISION_DESCRIPTION_KEY_CHARS = 300;
 export const MAX_DECISION_DESCRIPTION_CHARS = 1_000;
@@ -41,6 +42,12 @@ export const decisionRoutingConfigSchema = z
       .max(MAX_DECISION_TIMEOUT_MS)
       .optional(),
     minConfidence: z.coerce.number().min(0).max(1).optional(),
+    decisionOnlyModels: z.array(z.string().trim().min(1).max(MAX_DECISION_DESCRIPTION_KEY_CHARS))
+      .max(MAX_DECISION_MENU_ITEMS).optional(),
+    modelRoles: z.record(
+      z.string().trim().min(1).max(MAX_DECISION_DESCRIPTION_KEY_CHARS),
+      z.enum(DECISION_MODEL_ROLES)
+    ).refine((roles) => Object.keys(roles).length <= MAX_DECISION_MENU_ITEMS).optional(),
     // Keyed by model id or provider/model; capped like the decision menu.
     descriptions: z
       .record(

@@ -31,7 +31,7 @@ test("without a prompt: menu + generated descriptions, no decider", async () => 
     { getPricing: pricing, isEnabled: () => true, createDecider: s.createDecider }
   );
   assert.deepEqual(result.menu, ["gpt-4o-mini", "gpt-4o"]);
-  assert.match(result.generated["gpt-4o-mini"], /cost rank 1 of 2/);
+  assert.match(result.generated["gpt-4o-mini"], /role: Standard; estimated cost \$1 per 1M tokens/);
   assert.equal(result.test, undefined);
   assert.equal(s.created(), 0);
 });
@@ -130,7 +130,7 @@ test("preview passes the override to the decider but retains the generated descr
         () =>
         async ({ state, options }) => {
           assert.equal(state, "hello");
-          assert.equal(options["gpt-4o"], "Detailed answers");
+          assert.match(options["gpt-4o"], /^Detailed answers; role: Standard; estimated cost \$10 /);
           return {
             ok: true,
             choice: "gpt-4o",
@@ -141,7 +141,7 @@ test("preview passes the override to the decider but retains the generated descr
         },
     }
   );
-  assert.match(result.generated["gpt-4o"], /cost rank 2 of 2/);
+  assert.match(result.generated["gpt-4o"], /role: Standard; estimated cost \$10 /);
   assert.deepEqual(result.test, {
     status: "selected",
     choice: "gpt-4o",

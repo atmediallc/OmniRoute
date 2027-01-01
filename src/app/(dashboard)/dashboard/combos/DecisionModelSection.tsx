@@ -18,10 +18,14 @@ import {
   patchDecisionDraft,
   readDecisionDraft,
   setDecisionDescription,
+  setDecisionModelRole,
+  setDecisionOnlyModel,
+  removeDecisionModelMetadata,
   type DecisionDecider,
   type DecisionDraft,
   type DecisionWireOption,
 } from "@/lib/combos/decisionModelDraft";
+import { DECISION_MODEL_ROLES, DECISION_ROLE_LABELS, type DecisionModelRole } from "@omniroute/open-sse/services/decision/modelRoles.ts";
 import type { DecisionPreviewResult, DecisionPreviewTest } from "@/lib/combos/decisionPreview";
 
 /** Translate `key` when the message exists; otherwise (or on ICU errors) return `fallback`. */
@@ -156,7 +160,7 @@ function DecisionLimitFields({
         placeholder="2000"
         onValueChange={(value) => update({ timeoutMs: value ?? undefined })}
       />
-      <NumberInput
+      {draft.decider !== "systemone" && <NumberInput
         label={getI18nOrFallback(t, "decisionMinConfidenceLabel", "Minimum confidence")}
         min={0}
         max={1}
@@ -164,7 +168,7 @@ function DecisionLimitFields({
         value={draft.minConfidence ?? null}
         placeholder="0"
         onValueChange={(value) => update({ minConfidence: value ?? undefined })}
-      />
+      />}
     </>
   );
 }
@@ -262,6 +266,7 @@ function DescriptionRow({
         <span className="truncate font-mono text-xs text-text-main" title={rowKey}>
           {rowKey}
         </span>
+        {!inMenu && draft.decider === "systemone" && <span className="text-xs text-text-muted">Not in Steps</span>}
         {!inMenu && (
           <Button
             size="icon-sm"
@@ -274,13 +279,30 @@ function DescriptionRow({
           </Button>
         )}
       </div>
+      {draft.decider === "systemone" && inMenu && (
+        <Select
+          aria-label={`Role for ${rowKey}`}
+          value={draft.modelRoles?.[rowKey] ?? "standard"}
+          disabled={!draft.modelRoles?.[rowKey] && Object.keys(draft.modelRoles ?? {}).length >= MAX_DECISION_DESCRIPTIONS}
+          options={DECISION_MODEL_ROLES.map((role) => ({ value: role, label: DECISION_ROLE_LABELS[role] }))}
+          onChange={(event) => onChange(setDecisionModelRole(draft, rowKey, event.target.value as DecisionModelRole))}
+        />
+      )}
+      {draft.decider === "systemone" && inMenu && (
+        <label className="flex items-center gap-2 text-xs text-text-main">
+          <input type="checkbox" checked={draft.decisionOnlyModels?.includes(rowKey) ?? false}
+            disabled={!draft.decisionOnlyModels?.includes(rowKey) && (draft.decisionOnlyModels?.length ?? 0) >= MAX_DECISION_DESCRIPTIONS}
+            onChange={(event) => onChange(setDecisionOnlyModel(draft, rowKey, event.target.checked))} />
+          <span title="Only an accepted JEV choice can authorize this model; not an ordinary fallback.">{getI18nOrFallback(t, "decisionOnlyLabel", "Decision only")}</span>
+        </label>
+      )}
       <Input
         type="text"
         maxLength={MAX_DECISION_DESCRIPTION_CHARS}
         aria-label={rowKey}
         value={draft.descriptions?.[rowKey] ?? ""}
         placeholder={placeholder}
-        disabled={draft.descriptions?.[rowKey] === undefined && full}
+        disabled={(draft.decider === "systemone" && !inMenu) || (draft.descriptions?.[rowKey] === undefined && full)}
         onChange={(event) => onChange(setDecisionDescription(draft, rowKey, event.target.value))}
       />
     </div>
@@ -341,7 +363,10 @@ function DecisionDescriptions({
 }) {
   const [pendingKeys, setPendingKeys] = useState<string[]>([]);
   const [newKey, setNewKey] = useState("");
-  const rows = decisionDescriptionRows(preview?.menu ?? [], draft.descriptions, pendingKeys);
+  const savedModelKeys = [...Object.keys(draft.modelRoles ?? {}), ...(draft.decisionOnlyModels ?? [])];
+  const rows = draft.decider === "systemone"
+    ? preview ? decisionDescriptionRows(preview.menu, draft.descriptions, savedModelKeys) : []
+    : decisionDescriptionRows(preview?.menu ?? [], draft.descriptions, pendingKeys);
   const descriptionCount = Object.keys(draft.descriptions ?? {}).length;
   const addKey = () => {
     const key = newKey.trim();
@@ -351,7 +376,7 @@ function DecisionDescriptions({
   };
   const removeKey = (key: string) => {
     setPendingKeys((keys) => keys.filter((entry) => entry !== key));
-    onChange(setDecisionDescription(draft, key, ""));
+    onChange(draft.decider === "systemone" ? removeDecisionModelMetadata(draft, key) : setDecisionDescription(draft, key, ""));
   };
 
   return (
@@ -385,13 +410,13 @@ function DecisionDescriptions({
             onChange={onChange}
           />
         ))}
-        <AddDescriptionKey t={t} value={newKey} onValue={setNewKey} onAdd={addKey} />
+        {draft.decider !== "systemone" && <AddDescriptionKey t={t} value={newKey} onValue={setNewKey} onAdd={addKey} />}
       </div>
       <p className="mt-2 text-xs text-warning">
         {getI18nOrFallback(
           t,
           "decisionPrivacyNote",
-          "Each routed request sends its last user message (up to 8000 characters) and these descriptions to the decider. Do not put internal names or secrets in descriptions."
+          "Each routed request sends its last user message (up to 8000 characters) and these descriptions to the decider. System One also receives bounded agent activity counts, never tool arguments or results. Do not put internal names or secrets in descriptions."
         )}
       </p>
     </div>
@@ -463,14 +488,14 @@ function DecisionTestPanel({
 
 /** Generated menu texts (cost rank), fetched after a short debounce and never stored. */
 function useDecisionPreview(stepModels: string[]): DecisionPreviewResult | null {
-  const [preview, setPreview] = useState<DecisionPreviewResult | null>(null);
+  const [preview, setPreview] = useState<{ key: string; result: DecisionPreviewResult } | null>(null);
   const modelsKey = stepModels.join("\n");
   useEffect(() => {
     let cancelled = false;
     const timer = setTimeout(() => {
       postPreview({ models: modelsKey ? modelsKey.split("\n") : [] })
         .then((result) => {
-          if (!cancelled) setPreview(result);
+          if (!cancelled) setPreview({ key: modelsKey, result });
         })
         .catch(() => {
           if (!cancelled) setPreview(null);
@@ -481,7 +506,7 @@ function useDecisionPreview(stepModels: string[]): DecisionPreviewResult | null 
       clearTimeout(timer);
     };
   }, [modelsKey]);
-  return preview;
+  return preview?.key === modelsKey ? preview.result : null;
 }
 
 /**

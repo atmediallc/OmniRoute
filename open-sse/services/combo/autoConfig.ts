@@ -6,6 +6,7 @@ import {
 import { getModePack } from "../autoCombo/modePacks.ts";
 import { resolveNadirRoutingConfig } from "../autoCombo/nadirStrategy.ts";
 import { resolveDecisionRoutingConfig } from "../decision/schema.ts";
+import { isNativeJev } from "../decision/modelPolicy.ts";
 import { isRecord } from "./comboData.ts";
 import { readAccountPreferences } from "./accountPreferences.ts";
 import { resolveAutoResetWindowConfig, resolveSlaRoutingPolicy } from "./quotaScoring.ts";
@@ -39,7 +40,18 @@ export function parseAutoConfig(combo: ComboLike, eligibleTargets: ResolvedCombo
           ? autoConfigSource.strategyName
           : "rules";
 
-  const candidatePool = Array.isArray(autoConfigSource.candidatePool)
+  // The dashboard defaults the decision router to System One. Match that default
+  // for legacy combos that selected the strategy but never saved a decision block.
+  const decisionConfig = resolveDecisionRoutingConfig(
+    autoConfigSource.decision ?? (routingStrategy === "decision" ? { decider: "systemone" } : undefined)
+  );
+  const nativeJev = routingStrategy === "decision" && isNativeJev(decisionConfig);
+  const rawDecision = autoConfigSource.decision;
+  const invalidNativeJev = routingStrategy === "decision" && !nativeJev &&
+    isRecord(rawDecision) && (rawDecision.decider === "systemone" ||
+      Object.hasOwn(rawDecision, "decisionOnlyModels") || Object.hasOwn(rawDecision, "modelRoles")) &&
+    decisionConfig?.valid !== true;
+  const candidatePool = !nativeJev && Array.isArray(autoConfigSource.candidatePool)
     ? autoConfigSource.candidatePool
     : [...new Set(eligibleTargets.map((target) => target.provider))];
 
@@ -67,10 +79,11 @@ export function parseAutoConfig(combo: ComboLike, eligibleTargets: ResolvedCombo
   const resetWindowConfig = resolveAutoResetWindowConfig(autoConfigSource);
   const slaPolicy = resolveSlaRoutingPolicy(autoConfigSource);
   const nadirConfig = resolveNadirRoutingConfig(autoConfigSource.nadir);
-  const decisionConfig = resolveDecisionRoutingConfig(autoConfigSource.decision);
 
   return {
     routingStrategy,
+    nativeJev,
+    invalidNativeJev,
     candidatePool,
     weights,
     explorationRate,

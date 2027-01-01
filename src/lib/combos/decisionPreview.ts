@@ -25,9 +25,13 @@ import {
   describeDecisionMenu,
 } from "@omniroute/open-sse/services/decision/menu.ts";
 import type { DecisionRoutingConfig } from "@omniroute/open-sse/services/decision/schema.ts";
+import { JEV_ROUTING_INSTRUCTIONS } from "@omniroute/open-sse/services/decision/modelRoles.ts";
+import { decisionChoiceRejection } from "@omniroute/open-sse/services/decision/types.ts";
+import { getDecisionOnlyModels, isDecisionOnlyModel } from "@omniroute/open-sse/services/decision/modelPolicy.ts";
 import type {
   Decider,
   DecisionChoiceFailure,
+  DecisionChoiceSuccess,
 } from "@omniroute/open-sse/services/decision/types.ts";
 import { isRegisteredFeatureFlagEnabled } from "@omniroute/open-sse/utils/registeredFeatureFlag.ts";
 
@@ -76,13 +80,18 @@ export async function buildDecisionPreview(
       model: parsed.model || modelStr,
     };
   });
-  const costs = await resolvePoolCosts(targets, deps.getPricing);
+  const knownCosts = new Set<string>();
+  const costs = await resolvePoolCosts(targets, deps.getPricing, knownCosts);
   const candidates = targets.map((target) => ({
     ...target,
     costPer1MTokens: costs.get(costKey(target.provider, target.model)) ?? Number.NaN,
+    priceKnown: knownCosts.has(costKey(target.provider, target.model)),
   }));
   const menu = buildDecisionMenu(candidates);
-  const generated = describeDecisionMenu(menu, candidates, undefined);
+  const generated = describeDecisionMenu(menu, candidates.map((candidate) => ({
+    ...candidate,
+    costPer1MTokens: candidate.priceKnown ? candidate.costPer1MTokens : Number.NaN,
+  })), undefined, input.decision?.decider === "systemone" ? input.decision.modelRoles ?? {} : undefined);
   const prompt = input.prompt?.trim();
   if (!prompt) return { menu, generated };
 
@@ -93,7 +102,9 @@ export async function buildDecisionPreview(
   if (!config) return skipped("not_configured") as DecisionPreviewResult;
   if (config.decider === "combo-model")
     return skipped("live_request_only") as DecisionPreviewResult;
-  if (menu.length < 2) return skipped("single_option") as DecisionPreviewResult;
+  const soleProtected = menu.length === 1 && config.decider === "systemone" &&
+    isDecisionOnlyModel(menu[0], getDecisionOnlyModels({ valid: true, config }));
+  if (menu.length < 2 && !soleProtected) return skipped("single_option") as DecisionPreviewResult;
 
   const createDecider = deps.createDecider ?? createDeciderForConfig;
   const decide = createDecider(config, {
@@ -102,7 +113,9 @@ export async function buildDecisionPreview(
   });
   const result = await decide({
     state: prompt.slice(0, MAX_DECISION_STATE_CHARS),
-    options: describeDecisionMenu(menu, candidates, config.descriptions),
+    options: describeDecisionMenu(menu, candidates, config.descriptions,
+      config.decider === "systemone" ? config.modelRoles ?? {} : undefined),
+    ...(config.decider === "systemone" ? { instructions: JEV_ROUTING_INSTRUCTIONS } : {}),
   });
   if (!result.ok) {
     // `strict: false` does not narrow the `ok` union, so name the failure variant.
@@ -117,16 +130,19 @@ export async function buildDecisionPreview(
       },
     };
   }
+  const chosen = result as DecisionChoiceSuccess;
+  const rejected = decisionChoiceRejection(chosen, menu, config.decider === "systemone", config.minConfidence);
+  if (rejected) return { menu, generated, test: { status: "failed", reason: rejected } };
   return {
     menu,
     generated,
     test: {
       status: "selected",
-      choice: result.choice,
-      confidence: result.confidence,
-      probabilities: result.probabilities,
-      ...(result.backendModel ? { backendModel: result.backendModel } : {}),
-      latencyMs: result.latencyMs,
+      choice: chosen.choice,
+      confidence: chosen.confidence,
+      probabilities: chosen.probabilities,
+      ...(chosen.backendModel ? { backendModel: chosen.backendModel } : {}),
+      latencyMs: chosen.latencyMs,
     },
   };
 }

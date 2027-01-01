@@ -6,6 +6,7 @@
  * Menu and descriptions ported from #18555 (decisionModelStrategy.ts).
  */
 import type { ProviderCandidate } from "../autoCombo/scoring.ts";
+import { DECISION_ROLE_LABELS, type DecisionModelRole } from "./modelRoles.ts";
 
 /** Menu cap shared by every decider (and by the `descriptions` schema). */
 export const MAX_DECISION_MENU_ITEMS = 50;
@@ -18,16 +19,27 @@ type Part = { type?: unknown; text?: unknown } | null;
 function readContentText(content: unknown): string | null {
   if (typeof content === "string") return content.trim() || null;
   if (!Array.isArray(content)) return null;
-  const text = content
-    .map((part: unknown) => {
-      const item = part as Part;
-      const isText = item?.type === "text" || item?.type === "input_text";
-      return isText && typeof item?.text === "string" ? item.text : "";
-    })
-    .filter(Boolean)
-    .join("\n")
-    .trim();
-  return text || null;
+  // Keep only the bounded prefix; do not concatenate arbitrarily large tool-client payloads.
+  let prefix = "";
+  let length = 0;
+  let lastTextEnd = 0;
+  for (const part of content as Part[]) {
+    if ((part?.type !== "text" && part?.type !== "input_text") ||
+      typeof part.text !== "string" || !part.text) continue;
+    const chunk = length ? part.text : part.text.trimStart();
+    if (!chunk) continue;
+    if (length) {
+      if (prefix.length < MAX_DECISION_STATE_CHARS) prefix += "\n";
+      length++;
+    }
+    const remaining = MAX_DECISION_STATE_CHARS - prefix.length;
+    if (remaining > 0) prefix += chunk.slice(0, remaining);
+    const trimmedLength = chunk.trimEnd().length;
+    if (trimmedLength) lastTextEnd = length + trimmedLength;
+    length += chunk.length;
+    if (lastTextEnd >= MAX_DECISION_STATE_CHARS) return prefix;
+  }
+  return prefix.slice(0, lastTextEnd) || null;
 }
 
 /** Text of the last `role: "user"` item of a messages / Responses input array. */
@@ -58,7 +70,12 @@ export function extractDecisionUserText(body: unknown): string | null {
 
 /** Unique pool models in pool order, capped at `MAX_DECISION_MENU_ITEMS`. */
 export function buildDecisionMenu(candidates: Pick<ProviderCandidate, "model">[]): string[] {
-  return [...new Set(candidates.map((item) => item.model))].slice(0, MAX_DECISION_MENU_ITEMS);
+  const models = new Set<string>();
+  for (const candidate of candidates) {
+    models.add(candidate.model);
+    if (models.size === MAX_DECISION_MENU_ITEMS) break;
+  }
+  return [...models];
 }
 
 /**
@@ -68,35 +85,51 @@ export function buildDecisionMenu(candidates: Pick<ProviderCandidate, "model">[]
  */
 export function describeDecisionMenu(
   menu: string[],
-  candidates: Pick<ProviderCandidate, "provider" | "model" | "costPer1MTokens">[],
-  descriptions: Record<string, string> | undefined
+  candidates: (Pick<ProviderCandidate, "provider" | "model" | "costPer1MTokens"> &
+    Partial<Pick<ProviderCandidate, "priceKnown" | "quotaObserved" | "quotaRemaining" | "p95LatencyMs" | "latencyAssumed">>)[],
+  descriptions: Record<string, string> | undefined,
+  modelRoles?: Record<string, DecisionModelRole>
 ): Record<string, string> {
-  const costs = new Map<string, number>();
+  const native = modelRoles !== undefined;
+  type Summary = { cost?: number; operator?: string; quota?: number; latency?: number; operational: boolean };
+  const summaries = new Map<string, Summary>();
+  for (const id of menu) summaries.set(id, { operational: false });
   for (const item of candidates) {
+    const summary = summaries.get(item.model);
+    if (!summary) continue;
+    if (descriptions && !summary.operator) {
+      const key = `${item.provider}/${item.model}`;
+      if (Object.hasOwn(descriptions, key) && descriptions[key]) summary.operator = descriptions[key];
+    }
     const cost = item.costPer1MTokens;
-    if (!Number.isFinite(cost) || cost < 0) continue;
-    costs.set(item.model, Math.min(costs.get(item.model) ?? Infinity, cost));
+    if ((!native || item.priceKnown !== false) && Number.isFinite(cost) && cost >= 0) {
+      summary.cost = Math.min(summary.cost ?? Infinity, cost);
+    }
+    if (!native) continue;
+    summary.operational ||= item.priceKnown !== undefined || item.quotaObserved !== undefined;
+    const quota = item.quotaRemaining;
+    if (item.quotaObserved && typeof quota === "number" && Number.isFinite(quota)) {
+      summary.quota = Math.max(summary.quota ?? -Infinity, quota);
+    }
+    const latency = item.p95LatencyMs;
+    if (item.latencyAssumed === false && typeof latency === "number" && Number.isFinite(latency) && latency > 0) {
+      summary.latency = Math.min(summary.latency ?? Infinity, latency);
+    }
   }
-  const ranked = [...new Set(menu.map((id) => costs.get(id)).filter((c) => c !== undefined))].sort(
-    (a, b) => a - b
-  );
-  return Object.fromEntries(
-    menu.map((id) => {
-      const operator =
-        descriptions?.[id] ??
-        candidates
-          .filter((item) => item.model === id)
-          .map((item) => descriptions?.[`${item.provider}/${id}`])
-          .find(Boolean);
-      if (operator) return [id, operator];
-      const cost = costs.get(id);
-      if (cost === undefined || ranked.length < 2) return [id, `Model ${id}`];
-      return [
-        id,
-        `Model ${id}; estimated cost $${Number(cost.toPrecision(3))} per 1M tokens (cost rank ${
-          ranked.indexOf(cost) + 1
-        } of ${ranked.length}, 1 = cheapest)`,
-      ];
-    })
-  );
+  const ranked = native ? [] : [...new Set(menu.map((id) => summaries.get(id)?.cost)
+    .filter((cost): cost is number => cost !== undefined))].sort((a, b) => a - b);
+  return Object.fromEntries(menu.map((id) => {
+    const summary = summaries.get(id)!;
+    const operator = (descriptions && Object.hasOwn(descriptions, id) ? descriptions[id] : undefined) ?? summary.operator;
+    const cost = summary.cost;
+    if (native) {
+      const role = modelRoles && Object.hasOwn(modelRoles, id) ? modelRoles[id] : undefined;
+      const price = cost === undefined ? "estimated cost unknown" : `estimated cost $${Number(cost.toPrecision(3))} per 1M tokens`;
+      const evidence = summary.operational ? `; observed quota: ${summary.quota !== undefined ? `${summary.quota}% best known account` : "unknown"}; measured latency: ${summary.latency !== undefined ? `${Math.round(summary.latency)} ms best known route` : "unknown"}` : "";
+      return [id, `${operator || `Model ${id}`}; role: ${DECISION_ROLE_LABELS[role ?? "standard"]}; ${price}${evidence}`];
+    }
+    if (operator) return [id, operator];
+    if (cost === undefined || ranked.length < 2) return [id, `Model ${id}`];
+    return [id, `Model ${id}; estimated cost $${Number(cost.toPrecision(3))} per 1M tokens (cost rank ${ranked.indexOf(cost) + 1} of ${ranked.length}, 1 = cheapest)`];
+  }));
 }

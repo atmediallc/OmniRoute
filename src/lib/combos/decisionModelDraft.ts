@@ -6,6 +6,8 @@
  * connection (`connectionId`) or the OMNIROUTE_DECISION_API_KEY environment variable.
  */
 
+import { isDecisionModelRole, type DecisionModelRole } from "@omniroute/open-sse/services/decision/modelRoles.ts";
+
 export const DECISION_ROUTER_STRATEGY = "decision";
 export const DECISION_DECIDERS = ["systemone", "http", "combo-model"] as const;
 export const DECISION_WIRE_OPTIONS = ["systemone", "openai-chat"] as const;
@@ -26,6 +28,8 @@ export interface DecisionDraft {
   timeoutMs?: number;
   minConfidence?: number;
   descriptions?: Record<string, string>;
+  modelRoles?: Record<string, DecisionModelRole>;
+  decisionOnlyModels?: string[];
 }
 
 type JsonRecord = Record<string, unknown>;
@@ -68,6 +72,12 @@ export function readDecisionDraft(config: unknown): DecisionDraft {
     timeoutMs: finite(raw.timeoutMs),
     minConfidence: finite(raw.minConfidence),
     descriptions,
+    decisionOnlyModels: Array.isArray(raw.decisionOnlyModels)
+      ? raw.decisionOnlyModels.filter((id): id is string => typeof id === "string") : undefined,
+    modelRoles: isRecord(raw.modelRoles)
+      ? Object.fromEntries(Object.entries(raw.modelRoles).filter(
+          (entry): entry is [string, DecisionModelRole] => isDecisionModelRole(entry[1])))
+      : undefined,
   };
 }
 
@@ -101,6 +111,12 @@ export function patchDecisionDraft(
     ([key, value]) => key.trim() && value.trim()
   );
   if (descriptions.length) cleaned.descriptions = Object.fromEntries(descriptions);
+  if (next.decider === "systemone") {
+    const roles = Object.entries(next.modelRoles ?? {}).filter(([key, role]) => key.trim() && isDecisionModelRole(role));
+    if (roles.length) cleaned.modelRoles = Object.fromEntries(roles.slice(0, MAX_DECISION_DESCRIPTIONS));
+    const protectedModels = [...new Set(next.decisionOnlyModels ?? [])].filter((id) => id.trim());
+    if (protectedModels.length) cleaned.decisionOnlyModels = protectedModels.slice(0, MAX_DECISION_DESCRIPTIONS);
+  }
   return cleaned;
 }
 
@@ -138,4 +154,32 @@ export function decisionDescriptionRows(
     if (!rows.has(key)) rows.set(key, false);
   }
   return [...rows.entries()].map(([key, inMenu]) => ({ key, inMenu }));
+}
+
+/** Role assignments use current menu model IDs, not a second model inventory. */
+export function setDecisionModelRole(draft: DecisionDraft, id: string, role: DecisionModelRole): DecisionDraft {
+  const modelRoles = { ...draft.modelRoles };
+  if (role === "standard") delete modelRoles[id];
+  else modelRoles[id] = role;
+  return patchDecisionDraft(draft, { modelRoles });
+}
+
+export function setDecisionOnlyModel(draft: DecisionDraft, id: string, enabled: boolean): DecisionDraft {
+  const models = new Set(draft.decisionOnlyModels ?? []);
+  if (enabled) models.add(id);
+  else models.delete(id);
+  return patchDecisionDraft(draft, { decisionOnlyModels: [...models] });
+}
+
+/** Explicitly clear metadata for a removed model; do not silently drop protected policies. */
+export function removeDecisionModelMetadata(draft: DecisionDraft, id: string): DecisionDraft {
+  const descriptions = { ...draft.descriptions };
+  const modelRoles = { ...draft.modelRoles };
+  delete descriptions[id];
+  delete modelRoles[id];
+  return patchDecisionDraft(draft, {
+    descriptions,
+    modelRoles,
+    decisionOnlyModels: (draft.decisionOnlyModels ?? []).filter((key) => key !== id),
+  });
 }

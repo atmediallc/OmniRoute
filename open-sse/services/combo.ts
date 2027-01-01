@@ -28,6 +28,8 @@ import {
   accountPreferenceAttemptConfig,
 } from "./combo/accountPreferences.ts";
 import { parseAutoConfig } from "./combo/autoConfig.ts";
+import { markNoReplayResponse } from "../utils/noReplayResponse.ts";
+import { getDecisionOnlyModels, runWithDecisionPolicy, runWithDecisionTarget, isDecisionDispatchAllowed, restrictDecisionDispatchModels } from "./decision/modelPolicy.ts";
 import {
   resolveComboQueueDepth,
   isComboCooldownWaitEligible,
@@ -50,6 +52,7 @@ import { resolveModelAlias } from "./modelDeprecation.ts";
 import { rejectRetiredAutoComboCandidates } from "./modelLifecycle.ts";
 import { createComboContext } from "./combo/context.ts";
 import { phaseComboSetup } from "./combo/comboSetup.ts";
+import { normalizeRoutingStrategy } from "../../src/shared/constants/routingStrategies.ts";
 import { withComboServiceTier } from "./combo/comboServiceTier.ts";
 
 import { projectAccountTier, type ProviderCandidate } from "./autoCombo/scoring.ts";
@@ -476,6 +479,7 @@ export async function buildAutoCandidates(
     }
   );
 
+  const knownCosts = new Set<string>();
   const poolCosts = await resolvePoolCosts(
     fingerprintExpandedTargets.map((t) => {
       const parsed = parseModel(t.modelStr);
@@ -484,7 +488,8 @@ export async function buildAutoCandidates(
         model: parsed.model || t.modelStr,
       };
     }),
-    getPricingForModel
+    getPricingForModel,
+    knownCosts
   );
 
   const candidates = await Promise.all(
@@ -499,7 +504,8 @@ export async function buildAutoCandidates(
       const hasHistoricalSignal =
         Number.isFinite(historicalTotal) && historicalTotal >= MIN_HISTORY_SAMPLES;
 
-      const costPer1MTokens = poolCosts.get(costKey(provider, model)) ?? 1;
+      const observedPrice = poolCosts.get(costKey(provider, model));
+      const costPer1MTokens = observedPrice ?? 1;
 
       const modelMetric = metrics?.byModel?.[modelStr] || null;
       const avgLatency = Number(modelMetric?.avgLatencyMs);
@@ -539,6 +545,7 @@ export async function buildAutoCandidates(
       const contextAffinity = calculateTargetContextAffinity(target, sessionId);
       let resetWindowAffinity = 0.5;
       let quotaRemaining = 100;
+      let quotaObserved = false;
       let quotaCutoffBlocked = false;
       let quotaCutoffReason: string | undefined;
       // #10877: `provider` here may be a legacy/user-facing alias spelling
@@ -613,6 +620,7 @@ export async function buildAutoCandidates(
             quotaUnreadable = true;
           } else {
             quotaRemaining = remaining;
+            quotaObserved = true;
           }
         }
         if (!quotaCutoffBlocked && quotaCutoffEnabled) {
@@ -633,6 +641,7 @@ export async function buildAutoCandidates(
       }
 
       return {
+        resolvedTarget: target,
         stepId: target.stepId,
         executionKey: target.executionKey,
         modelStr,
@@ -642,6 +651,8 @@ export async function buildAutoCandidates(
         quotaTotal: 100,
         circuitBreakerState,
         costPer1MTokens,
+        priceKnown: knownCosts.has(costKey(provider, model)),
+        quotaObserved,
         p95LatencyMs,
         latencyAssumed,
         latencyStdDev,
@@ -825,9 +836,14 @@ export async function handleComboChat(
   // stops as terminal for this invocation. Off, the combo runs exactly as before.
   // Custom JSON API nodes: a marked business response is final, never replayed elsewhere.
   const inner = (opts: HandleComboChatOptions) =>
-    runComboWithNoReplayLatch(opts, (latchedOptions) =>
-      handleComboChatInner({ ...latchedOptions, scheduleTime, hasScheduleExclusions })
-    );
+    runComboWithNoReplayLatch(opts, (latchedOptions) => {
+      const auto = normalizeRoutingStrategy(latchedOptions.combo.strategy) === "auto" ? parseAutoConfig(latchedOptions.combo, []) : null;
+      return runWithDecisionPolicy(
+        auto?.nativeJev ? getDecisionOnlyModels(auto.decisionConfig) : new Set<string>(),
+        () => handleComboChatInner({ ...latchedOptions, scheduleTime, hasScheduleExclusions }),
+        auto?.nativeJev === true
+      );
+    });
   let response: Response;
   try {
     response = isProviderSafetyStopsEnabled()
@@ -898,7 +914,12 @@ async function handleComboChatInner({
   hasScheduleExclusions = false,
 }: HandleComboChatOptions): Promise<Response> {
   hiddenModelsByProvider ??= await getHiddenChatModels();
-  const handleSingleModel = withComboServiceTier(dispatchSingleModel, combo);
+  const dispatchWithTier = withComboServiceTier(dispatchSingleModel, combo);
+  const handleSingleModel: HandleSingleModel = async (...args) => {
+    if (nativeJev && signal?.aborted) return errorResponse(499, "Request aborted");
+    return isDecisionDispatchAllowed(args[1]) ? runWithDecisionTarget(args[1], () => dispatchWithTier(...args))
+      : errorResponse(403, "Model is not admitted by the JEV dispatch policy");
+  };
   const comboCtx = createComboContext({ body, combo, settings, relayOptions, log });
   const {
     strategy,
@@ -917,9 +938,13 @@ async function handleComboChatInner({
   body = comboCtx.body;
   const autoConfig = strategy === "auto" ? parseAutoConfig(combo, []) : null;
   const hasAccountPreferences = Object.keys(autoConfig?.accountPreferences ?? {}).length > 0;
+  const nativeJev = autoConfig?.nativeJev === true;
+  if (autoConfig?.invalidNativeJev) {
+    return errorResponse(400, "Invalid System One decision configuration");
+  }
   const config = accountPreferenceAttemptConfig(
     disableFallbackCompression ? { ...setupConfig, fallbackCompressionMode: "off" } : setupConfig,
-    hasAccountPreferences
+    hasAccountPreferences || nativeJev
   );
 
   // #10681: opaque per-invocation decision trace (safe routing metadata only).
@@ -955,7 +980,7 @@ async function handleComboChatInner({
   // combo/dispatchPrelude.ts; only the chaos + round-robin hand-offs are short
   // enough to stay inline.
   let pinnedConcurrencySaturated = false;
-  if (pinnedModel && !hasAccountPreferences) {
+  if (pinnedModel && !hasAccountPreferences && !nativeJev) {
     const pinnedDispatch = await tryPinnedModelDispatch({
       body,
       combo,
@@ -1020,7 +1045,7 @@ async function handleComboChatInner({
       ? createChaosHeaderBarrier(handleSingleModelWithTimeout, perTargetAdmission, signal)
       : null;
   const chaosBudget = autoConfig && resolveCandidateBudget(autoConfig, relayOptions);
-  const chaosDispatch = hasAccountPreferences
+  const chaosDispatch = hasAccountPreferences || nativeJev
     ? null
     : dispatchChaosFromCombo({
         cfg,
@@ -1044,7 +1069,7 @@ async function handleComboChatInner({
     return response;
   }
 
-  const pipelineDispatch = hasAccountPreferences
+  const pipelineDispatch = hasAccountPreferences || nativeJev
     ? null
     : await tryPipelineDispatch({
         body,
@@ -1059,7 +1084,7 @@ async function handleComboChatInner({
         hiddenModelsByProvider,
       });
   if (pipelineDispatch) return pipelineDispatch;
-  const runtimeUnitDispatch = await tryRuntimeUnitDispatch({
+  const runtimeUnitDispatch = nativeJev ? null : await tryRuntimeUnitDispatch({
     invocationId: traceInvocationId,
     body,
     combo,
@@ -1174,7 +1199,9 @@ async function handleComboChatInner({
       hiddenModelsByProvider,
       traceInvocationId,
     });
-    if ("earlyResponse" in targetResolution) return targetResolution.earlyResponse;
+    if ("earlyResponse" in targetResolution) return nativeJev && activeNativeTurnPin
+      ? markNoReplayResponse(targetResolution.earlyResponse)
+      : targetResolution.earlyResponse;
     const {
       stickyWeightedLimit,
       getWeightedStepKeyForTarget,
@@ -1202,6 +1229,10 @@ async function handleComboChatInner({
         activeConnectionIds
       );
       if (pinnedTargets.length === 0) {
+        if (nativeJev) {
+          targetResolution.quotaShareRelease?.();
+          return markNoReplayResponse(createPinnedModelUnavailableResponse());
+        }
         // Pinned model no longer exists in the combo — release pin and fall through
         // to full combo routing so the turn can continue with a healthy model.
         releaseNativeCodexTurnPin(body as Record<string, unknown>, combo.name);
@@ -1273,7 +1304,7 @@ async function handleComboChatInner({
               "COMBO",
               `Native Codex turn cannot continue: pinned model ${activeNativeTurnPin.modelStr} is unavailable (model-scoped); auto-resume rejected (${autoResumeEligibility.reason}); model lock: ${describePinnedTargetsLock(pinnedTargets)}; preserving turn pin and terminating turn`
             );
-            return createPinnedModelUnavailableResponse();
+            return nativeJev ? markNoReplayResponse(createPinnedModelUnavailableResponse()) : createPinnedModelUnavailableResponse();
           } else {
             // Every other rejection reason (e.g. the request body does not carry
             // the Responses-API `input`/`messages` shape #13180's eligibility
@@ -1281,6 +1312,10 @@ async function handleComboChatInner({
             // nothing about the request being unsafe. Fall back to the plain
             // release-and-route-naturally behavior (#13564) so non-native-turn or
             // legacy-shaped Codex requests keep working exactly as before #13180.
+            if (nativeJev) {
+              targetResolution.quotaShareRelease?.();
+              return markNoReplayResponse(createPinnedModelUnavailableResponse());
+            }
             releaseNativeCodexTurnPin(body as Record<string, unknown>, combo.name);
             log.warn(
               "COMBO",
@@ -1347,7 +1382,7 @@ async function handleComboChatInner({
       );
     }
 
-    if (!hasAccountPreferences)
+    if (!hasAccountPreferences && !nativeJev)
       scheduleShadowRouting(
         combo,
         config,
@@ -1482,8 +1517,9 @@ async function handleComboChatInner({
       );
     }
 
+    if (nativeJev) restrictDecisionDispatchModels(orderedTargets.map((target) => target.modelStr));
     try {
-      return resolveHeldTruncatedResponse(
+      const response = await resolveHeldTruncatedResponse(
         state,
         await withComboFamilyBudget(
           targetResolution.familyRecoveryBudget,
@@ -1491,6 +1527,10 @@ async function handleComboChatInner({
           getSettingsPricing
         )
       );
+      // A stateful native continuation cannot escape to the global fallback after dispatch.
+      return nativeJev && (activeNativeTurnPin || isAutoResuming) && !response.ok
+        ? markNoReplayResponse(response)
+        : response;
     } finally {
       quotaShareConcurrencyRelease?.();
       // #11371: release the in-flight slot quota-share ordering reserved for its

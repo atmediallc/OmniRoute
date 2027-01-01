@@ -195,3 +195,21 @@ test("blank and malformed user content produces no decision text", () => {
     );
   }
 });
+
+
+test("JEV roles are advisory, support multiple models and retain price evidence", () => {
+  const menu = describeDecisionMenu(["a", "b"], [
+    { provider: "p", model: "a", costPer1MTokens: 0 },
+    { provider: "q", model: "b", costPer1MTokens: Number.NaN },
+  ], { a: "Routine coding" }, { a: "economy", b: "economy" });
+  assert.match(menu.a, /Routine coding; role: Economic; estimated cost \$0/);
+  assert.match(menu.b, /role: Economic; estimated cost unknown/);
+});
+
+
+test("JEV does not misreport default scoring prices or unreadable quota as observed", () => {
+  const menu = describeDecisionMenu(["a"], [
+    { provider: "p", model: "a", costPer1MTokens: 1, priceKnown: false, quotaObserved: false, quotaRemaining: 100, latencyAssumed: true, p95LatencyMs: 100 },
+  ], undefined, {});
+  assert.match(menu.a, /estimated cost unknown; observed quota: unknown; measured latency: unknown/);
+});

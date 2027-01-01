@@ -145,6 +145,19 @@ describe("DecisionModelSection", () => {
     });
   });
 
+  it("persists JEV roles and Decision only without a separate candidate pool", async () => {
+    const onConfig = vi.fn();
+    render(<Harness initial={{ routerStrategy: "decision" }} onConfig={onConfig} />);
+    await screen.findByLabelText("cheap", {}, { timeout: 8000 });
+    fireEvent.change(screen.getByLabelText("Role for cheap"), { target: { value: "economy" } });
+    const checkboxes = screen.getAllByRole("checkbox", { name: "Decision only" });
+    fireEvent.click(checkboxes[1]);
+    const decision = lastDecision(onConfig);
+    expect(decision).toEqual({ decider: "systemone", modelRoles: { cheap: "economy" }, decisionOnlyModels: ["capable"] });
+    expect(comboRuntimeConfigSchema.safeParse({ routerStrategy: "decision", decision }).success).toBe(true);
+    expect(screen.queryByText("Candidate Pool")).toBeNull();
+  });
+
   it("runs a one-off test through the preview route and shows the choice", async () => {
     render(<Harness initial={{ routerStrategy: "decision" }} onConfig={() => {}} />);
     await screen.findByLabelText("cheap", {}, { timeout: 8000 });

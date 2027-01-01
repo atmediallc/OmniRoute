@@ -129,3 +129,24 @@ test("decision config: absent stays undefined; valid parses; plain-text apiKey i
   );
   assert.deepEqual(withKey.decisionConfig, { valid: false });
 });
+
+
+test("decision router with no explicit block uses the displayed native System One default", () => {
+  const config = parseAutoConfig({ name: "jev", models: [], strategy: "auto", config: { routerStrategy: "decision", candidatePool: ["stale"] } }, []);
+  assert.equal(config.nativeJev, true);
+  assert.equal(config.invalidNativeJev, false);
+  assert.deepEqual(config.candidatePool, []);
+});
+
+test("malformed native decision config is distinguished from an absent block", () => {
+  const config = parseAutoConfig({ name: "jev", models: [], strategy: "auto", config: { routerStrategy: "decision", decision: { decider: "systemone", decisionOnlyModels: [123] } } }, []);
+  assert.equal(config.nativeJev, false);
+  assert.equal(config.invalidNativeJev, true);
+});
+
+test("malformed policy metadata without a valid decider is not silently downgraded", () => {
+  const config = parseAutoConfig({ name: "jev", strategy: "auto", models: [], config: {
+    routerStrategy: "decision", decision: { decisionOnlyModels: ["premium"] },
+  } }, []);
+  assert.equal(config.invalidNativeJev, true);
+});
