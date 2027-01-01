@@ -39,6 +39,7 @@ type Scope = {
   protectedModels: ReadonlySet<string>;
   native: boolean;
   admittedModels?: ReadonlySet<string>;
+  expectedModel?: string;
   chosen?: string;
   parent?: Scope;
 };
@@ -71,7 +72,19 @@ export function hasDecisionPolicy(): boolean {
   return scope.getStore() !== undefined;
 }
 
+/** Each explicit attempt gets its own expected identity; an override is not a fallback. */
+export function runWithDecisionTarget<T>(address: string, run: () => T): T {
+  const parent = scope.getStore();
+  for (let active = parent; active; active = active.parent) {
+    if (active.native) {
+      return scope.run({ protectedModels: new Set<string>(), native: false, expectedModel: modelId(address), parent }, run);
+    }
+  }
+  return run();
+}
+
 function allowsModel(active: Scope, address: string, id: string): boolean {
+  if (active.expectedModel !== undefined && active.expectedModel !== id) return false;
   if (active.native && !active.admittedModels?.has(id)) return false;
   const protectedModel = active.protectedModels.has(address) || active.protectedModels.has(id);
   return !protectedModel || active.chosen === id;

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { runWithDecisionPolicy, authorizeDecisionModel, isDecisionDispatchAllowed, isDecisionFamilyAllowed, isDecisionResolvedDispatchAllowed, restrictDecisionDispatchModels } from "../../../open-sse/services/decision/modelPolicy.ts";
+import { runWithDecisionPolicy, authorizeDecisionModel, isDecisionDispatchAllowed, isDecisionFamilyAllowed, isDecisionResolvedDispatchAllowed, restrictDecisionDispatchModels, runWithDecisionTarget } from "../../../open-sse/services/decision/modelPolicy.ts";
 
 test("Decision only is scoped, deny by default, and never permits family recovery", async () => {
   await runWithDecisionPolicy(new Set(["premium"]), async () => {
@@ -65,4 +65,23 @@ test("concurrent native scopes and nested scopes cannot widen the parent's pool"
       resume();
     }, true),
   ]);
+});
+
+test("one attempt cannot silently substitute another admitted model; explicit fallbacks remain possible", async () => {
+  await runWithDecisionPolicy(new Set(), async () => {
+    restrictDecisionDispatchModels(["openai/ordinary", "openai/second"]);
+    await runWithDecisionTarget("openai/ordinary", async () => {
+      await Promise.resolve();
+      assert.equal(isDecisionResolvedDispatchAllowed("openai", "ordinary"), true);
+      assert.equal(isDecisionResolvedDispatchAllowed("openai", "second"), false);
+      assert.equal(isDecisionDispatchAllowed("openai/second"), false);
+    });
+    await runWithDecisionTarget("openai/second", async () => {
+      assert.equal(isDecisionResolvedDispatchAllowed("openai", "second"), true);
+      assert.equal(isDecisionResolvedDispatchAllowed("openai", "ordinary"), false);
+    });
+  }, true);
+  await runWithDecisionTarget("openai/ordinary", async () => {
+    assert.equal(isDecisionResolvedDispatchAllowed("openai", "second"), true);
+  });
 });

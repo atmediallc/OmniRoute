@@ -29,7 +29,7 @@ import {
 } from "./combo/accountPreferences.ts";
 import { parseAutoConfig } from "./combo/autoConfig.ts";
 import { markNoReplayResponse } from "../utils/noReplayResponse.ts";
-import { getDecisionOnlyModels, runWithDecisionPolicy, isDecisionDispatchAllowed, restrictDecisionDispatchModels } from "./decision/modelPolicy.ts";
+import { getDecisionOnlyModels, runWithDecisionPolicy, runWithDecisionTarget, isDecisionDispatchAllowed, restrictDecisionDispatchModels } from "./decision/modelPolicy.ts";
 import {
   resolveComboQueueDepth,
   isComboCooldownWaitEligible,
@@ -916,7 +916,7 @@ async function handleComboChatInner({
   const dispatchWithTier = withComboServiceTier(dispatchSingleModel, combo);
   const handleSingleModel: HandleSingleModel = async (...args) => {
     if (nativeJev && signal?.aborted) return errorResponse(499, "Request aborted");
-    return isDecisionDispatchAllowed(args[1]) ? dispatchWithTier(...args)
+    return isDecisionDispatchAllowed(args[1]) ? runWithDecisionTarget(args[1], () => dispatchWithTier(...args))
       : errorResponse(403, "Model is not admitted by the JEV dispatch policy");
   };
   const comboCtx = createComboContext({ body, combo, settings, relayOptions, log });
