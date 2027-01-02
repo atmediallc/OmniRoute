@@ -15,6 +15,10 @@ function modelId(address: string): string {
   return parseModel(address).model || address;
 }
 
+function targetKey(provider: string | null, id: string): string {
+  return JSON.stringify([provider, id]);
+}
+
 function compileProtectedModels(models: ReadonlySet<string>): ReadonlySet<string> {
   return new Set([...models].flatMap((model) => [model, modelId(model)]));
 }
@@ -45,7 +49,9 @@ type Scope = {
   protectedModels: ReadonlySet<string>;
   native: boolean;
   admittedModels?: ReadonlySet<string>;
+  admittedTargets?: ReadonlySet<string>;
   expectedModel?: string;
+  expectedProvider?: string | null;
   chosen?: string;
   parent?: Scope;
 };
@@ -69,9 +75,18 @@ export function authorizeDecisionModel(model: string | undefined): void {
 export function restrictDecisionDispatchModels(addresses: Iterable<string>): void {
   const active = scope.getStore();
   if (!active?.native) return;
-  const next = new Set(Array.from(addresses, modelId));
+  const next = new Set<string>();
+  const targets = new Set<string>();
+  for (const address of addresses) {
+    const parsed = parseModel(address);
+    const id = parsed.model || address;
+    next.add(id);
+    targets.add(targetKey(parsed.provider, id));
+  }
   const previous = active.admittedModels;
+  const previousTargets = active.admittedTargets;
   active.admittedModels = previous ? new Set([...previous].filter((id) => next.has(id))) : next;
+  active.admittedTargets = previousTargets ? new Set([...previousTargets].filter((key) => targets.has(key))) : targets;
 }
 
 export function hasDecisionPolicy(): boolean {
@@ -83,15 +98,18 @@ export function runWithDecisionTarget<T>(address: string, run: () => T): T {
   const parent = scope.getStore();
   for (let active = parent; active; active = active.parent) {
     if (active.native) {
-      return scope.run({ protectedModels: new Set<string>(), native: false, expectedModel: modelId(address), parent }, run);
+      const parsed = parseModel(address);
+      return scope.run({ protectedModels: new Set<string>(), native: false, expectedModel: parsed.model || address, expectedProvider: parsed.provider, parent }, run);
     }
   }
   return run();
 }
 
-function allowsModel(active: Scope, address: string, id: string): boolean {
+function allowsModel(active: Scope, address: string, id: string, provider: string | null): boolean {
   if (active.expectedModel !== undefined && active.expectedModel !== id) return false;
-  if (active.native && !active.admittedModels?.has(id)) return false;
+  if (active.expectedProvider && provider !== active.expectedProvider) return false;
+  if (active.native && (!active.admittedModels?.has(id) ||
+    (!active.admittedTargets?.has(targetKey(provider, id)) && !active.admittedTargets?.has(targetKey(null, id))))) return false;
   const protectedModel = active.protectedModels.has(address) || active.protectedModels.has(id);
   return !protectedModel || active.chosen === id;
 }
@@ -99,17 +117,63 @@ function allowsModel(active: Scope, address: string, id: string): boolean {
 export function isDecisionDispatchAllowed(model: string): boolean {
   let active = scope.getStore();
   if (!active) return true;
-  const id = modelId(model);
+  const parsed = parseModel(model);
+  const id = parsed.model || model;
   for (; active; active = active.parent) {
-    if (!allowsModel(active, model, id)) return false;
+    if (!allowsModel(active, model, id, parsed.provider)) return false;
   }
   return true;
 }
 
-/** Resolve aliases/defaults first. The actual provider model ID is already bare, including namespaces. */
-export function isDecisionResolvedDispatchAllowed(provider: string, model: string): boolean {
-  for (let active = scope.getStore(); active; active = active.parent) {
-    if (!allowsModel(active, `${provider}/${model}`, model)) return false;
+/** Server-side evidence from the existing catalog resolver, never from the request body. */
+export type DecisionEffortResolution = {
+  source: string;
+  provider: string;
+  model: string;
+  effort: string;
+};
+
+/**
+ * The vetted Step is the authorization identity. Its resolved wire model may
+ * differ only through a proved, same-provider effort fold. Do not canonicalize
+ * the whole pool: that would authorize sibling variants or unrelated fallbacks.
+ */
+export function isDecisionResolvedDispatchAllowed(
+  provider: string,
+  model: string,
+  resolution?: DecisionEffortResolution
+): boolean {
+  const current = scope.getStore();
+  if (!current) return true;
+  let address = `${provider}/${model}`;
+  let id = model;
+  if (resolution?.provider === provider && resolution.model === model && resolution.effort) {
+    const parsed = parseModel(resolution.source);
+    const original = parsed.model;
+    const effort = resolution.effort;
+    // Metadata proves the fold; exact spelling additionally prevents a stale
+    // resolver result from granting permission to a different requested variant.
+    if (parsed.provider === provider && original &&
+      (original === `${model}-${effort}` || original === `${model} (${effort})` || original === `${model}(${effort})`)) {
+      let attempted = false;
+      for (let active: Scope | undefined = current; active; active = active.parent) {
+        if (active.expectedModel !== undefined) {
+          attempted = active.expectedModel === original && active.expectedProvider === provider;
+          break;
+        }
+      }
+      if (attempted) {
+        address = resolution.source;
+        id = original;
+      }
+    }
+  }
+  for (let active: Scope | undefined = current; active; active = active.parent) {
+    if (!allowsModel(active, address, id, provider)) return false;
+    // An ordinary variant must not bypass a separately protected wire model.
+    if (id !== model &&
+      (active.protectedModels.has(model) || active.protectedModels.has(`${provider}/${model}`)) &&
+      active.chosen !== id && active.chosen !== model) return false;
   }
   return true;
 }

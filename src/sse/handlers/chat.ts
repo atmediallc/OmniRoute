@@ -2103,6 +2103,7 @@ async function handleSingleModelChat(
     model,
     modelStr,
     requireNativeVision: runtimeOptions.requireNativeVision,
+    resolvedThinkingEffort: provider === resolvedProvider ? resolvedThinkingEffort : undefined,
   });
   const modelRejection = await resolvedModelGate.initial();
   if (modelRejection) return modelRejection;
