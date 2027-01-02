@@ -85,3 +85,63 @@ test("one attempt cannot silently substitute another admitted model; explicit fa
     assert.equal(isDecisionResolvedDispatchAllowed("openai", "second"), true);
   });
 });
+
+test("live-log effort variants accept only their resolver-proved wire model", () => {
+  const examples = [
+    ["codex", "gpt-6.1-terra", "medium"],
+    ["codex", "gpt-6.2-sol", "medium"],
+    ["tokenharbor", "deepseek-v4.1-flash:free", "high"],
+  ] as const;
+  for (const [provider, model, effort] of examples) {
+    const source = `${provider}/${model}-${effort}`;
+    const proof = { source, provider, model, effort };
+    runWithDecisionPolicy(new Set(), () => {
+      restrictDecisionDispatchModels([source, `${provider}/${model}-low`]);
+      assert.equal(isDecisionResolvedDispatchAllowed(provider, model, proof), false);
+      runWithDecisionTarget(source, () => {
+        assert.equal(isDecisionResolvedDispatchAllowed(provider, model), false);
+        assert.equal(isDecisionResolvedDispatchAllowed(provider, model, proof), true);
+        assert.equal(isDecisionResolvedDispatchAllowed(provider, model, { ...proof, effort: "low" }), false);
+        assert.equal(isDecisionResolvedDispatchAllowed(provider, model, { ...proof, source: `${provider}/${model}-low`, effort: "low" }), false);
+        assert.equal(isDecisionResolvedDispatchAllowed("openai", model, proof), false);
+        assert.equal(isDecisionResolvedDispatchAllowed(provider, model + "-low", proof), false);
+      });
+    }, true);
+  }
+});
+
+test("native admission and attempt identity include the provider", () => {
+  runWithDecisionPolicy(new Set(), () => {
+    restrictDecisionDispatchModels(["openai/ordinary"]);
+    assert.equal(isDecisionDispatchAllowed("anthropic/ordinary"), false);
+    assert.equal(isDecisionResolvedDispatchAllowed("anthropic", "ordinary"), false);
+    runWithDecisionTarget("openai/ordinary", () => {
+      assert.equal(isDecisionResolvedDispatchAllowed("openai", "ordinary"), true);
+      assert.equal(isDecisionResolvedDispatchAllowed("anthropic", "ordinary"), false);
+    });
+  }, true);
+});
+
+test("effort folding cannot grant unchosen Decision only or a protected base", () => {
+  const source = "codex/gpt-6.2-sol-medium";
+  const proof = { source, provider: "codex", model: "gpt-6.2-sol", effort: "medium" };
+  runWithDecisionPolicy(new Set(["gpt-6.2-sol-medium"]), () => {
+    restrictDecisionDispatchModels([source]);
+    runWithDecisionTarget(source, () => {
+      assert.equal(isDecisionResolvedDispatchAllowed("codex", proof.model, proof), false);
+      authorizeDecisionModel("gpt-6.2-sol-medium");
+      // Authorize in the enclosing policy, not the attempt scope.
+      assert.equal(isDecisionResolvedDispatchAllowed("codex", proof.model, proof), false);
+    });
+    authorizeDecisionModel("gpt-6.2-sol-medium");
+    runWithDecisionTarget(source, () => {
+      assert.equal(isDecisionResolvedDispatchAllowed("codex", proof.model, proof), true);
+    });
+  }, true);
+  runWithDecisionPolicy(new Set(["gpt-6.2-sol"]), () => {
+    restrictDecisionDispatchModels([source]);
+    runWithDecisionTarget(source, () => {
+      assert.equal(isDecisionResolvedDispatchAllowed("codex", proof.model, proof), false);
+    });
+  }, true);
+});

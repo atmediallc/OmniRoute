@@ -10,7 +10,7 @@ import { errorResponse } from "@omniroute/open-sse/utils/error.ts";
 import { HTTP_STATUS } from "@omniroute/open-sse/config/constants.ts";
 import { supportsNativeVision } from "@/lib/providerModels/nativeVision";
 import { isConnectionDefaultPlaceholder, parseModel } from "@omniroute/open-sse/services/model.ts";
-import { hasDecisionPolicy, isDecisionResolvedDispatchAllowed } from "@omniroute/open-sse/services/decision/modelPolicy.ts";
+import { hasDecisionPolicy, isDecisionResolvedDispatchAllowed, type DecisionEffortResolution } from "@omniroute/open-sse/services/decision/modelPolicy.ts";
 import { isModelAllowedForKey, isModelBlockedByPatterns } from "@/lib/db/apiKeys";
 import { resolveEnforcedPolicyKey } from "@/shared/utils/apiKeyPolicy";
 import { usesNativeRequiredApiKeyTransport } from "@/shared/utils/requiredApiKeyContext";
@@ -297,7 +297,10 @@ export function createVisibleResolvedModelGate(
 
 /** Chat dispatch must also preserve native image support when the connection changes the model. */
 export function createDispatchModelGate(
-  opts: Parameters<typeof createResolvedModelGate>[0] & { requireNativeVision?: boolean }
+  opts: Parameters<typeof createResolvedModelGate>[0] & {
+    requireNativeVision?: boolean;
+    resolvedThinkingEffort?: string;
+  }
 ) {
   const gate = createVisibleResolvedModelGate(opts);
   // A bare alias can still take its selected connection's concrete default.
@@ -313,8 +316,11 @@ export function createDispatchModelGate(
         })
       : null;
 
+  const resolution: DecisionEffortResolution | undefined = opts.resolvedThinkingEffort
+    ? { source: opts.modelStr, provider: opts.provider, model: opts.model, effort: opts.resolvedThinkingEffort }
+    : undefined;
   const decisionRejection = (provider: string, model: string) =>
-    isDecisionResolvedDispatchAllowed(provider, model) ? null : markLocalModelPolicyResponse(
+    isDecisionResolvedDispatchAllowed(provider, model, resolution) ? null : markLocalModelPolicyResponse(
       errorResponse(HTTP_STATUS.FORBIDDEN, "Resolved model is not admitted by the JEV dispatch policy")
     );
   return {

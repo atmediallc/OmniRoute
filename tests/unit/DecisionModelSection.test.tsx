@@ -132,6 +132,9 @@ describe("DecisionModelSection", () => {
   it("shows generated text as placeholder and stores only typed descriptions", async () => {
     const onConfig = vi.fn();
     render(<Harness initial={{ routerStrategy: "decision" }} onConfig={onConfig} />);
+    const edit = await screen.findByRole("button", { name: "Edit description: cheap" });
+    expect(screen.queryByLabelText("cheap")).toBeNull();
+    fireEvent.click(edit);
     const cheap = (await screen.findByLabelText(
       "cheap",
       {},
@@ -148,19 +151,49 @@ describe("DecisionModelSection", () => {
   it("persists JEV roles and Decision only without a separate candidate pool", async () => {
     const onConfig = vi.fn();
     render(<Harness initial={{ routerStrategy: "decision" }} onConfig={onConfig} />);
-    await screen.findByLabelText("cheap", {}, { timeout: 8000 });
+    await screen.findByLabelText("Role for cheap", {}, { timeout: 8000 });
     fireEvent.change(screen.getByLabelText("Role for cheap"), { target: { value: "economy" } });
-    const checkboxes = screen.getAllByRole("checkbox", { name: "Decision only" });
-    fireEvent.click(checkboxes[1]);
+    fireEvent.click(screen.getByRole("switch", { name: "Decision only: capable" }));
+    expect(screen.getByRole("region", { name: "Decision only" }).textContent).toContain("capable");
+    expect(screen.getByRole("region", { name: "Economic models" }).textContent).toContain("cheap");
     const decision = lastDecision(onConfig);
     expect(decision).toEqual({ decider: "systemone", modelRoles: { cheap: "economy" }, decisionOnlyModels: ["capable"] });
     expect(comboRuntimeConfigSchema.safeParse({ routerStrategy: "decision", decision }).success).toBe(true);
     expect(screen.queryByText("Candidate Pool")).toBeNull();
   });
 
+  it("groups saved profiles without changing settings and opens only one description editor", async () => {
+    const onConfig = vi.fn();
+    render(<Harness initial={{ routerStrategy: "decision", decision: {
+      decider: "systemone", modelRoles: { cheap: "economy" }, decisionOnlyModels: ["capable", "removed"],
+      descriptions: { cheap: "Routine work", capable: "Complex work", removed: "Retained" },
+    } }} onConfig={onConfig} />);
+    await screen.findByRole("region", { name: "Economic models" });
+    expect(screen.getByRole("region", { name: "Decision only" }).textContent).toContain("capable");
+    expect(screen.getByRole("region", { name: "Outside current preview" }).textContent).toContain("removed");
+    expect(screen.queryByLabelText("cheap")).toBeNull();
+    expect(onConfig).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Edit description: cheap" }));
+    expect(screen.getByLabelText("cheap")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Edit description: capable" }));
+    expect(screen.queryByLabelText("cheap")).toBeNull();
+    expect(screen.getByLabelText("capable")).toBeTruthy();
+    expect(onConfig).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Remove: removed" }));
+    expect(lastDecision(onConfig).decisionOnlyModels).toEqual(["capable"]);
+    expect(lastDecision(onConfig).descriptions).toEqual({ cheap: "Routine work", capable: "Complex work" });
+  });
+
+  it("keeps the manual description editor for a non-native decider", async () => {
+    render(<Harness initial={{ routerStrategy: "decision", decision: { decider: "http" } }} onConfig={() => {}} />);
+    await screen.findByLabelText("cheap");
+    expect(screen.getByRole("button", { name: "Add" })).toBeTruthy();
+    expect(screen.queryByRole("switch", { name: "Decision only: cheap" })).toBeNull();
+  });
+
   it("runs a one-off test through the preview route and shows the choice", async () => {
     render(<Harness initial={{ routerStrategy: "decision" }} onConfig={() => {}} />);
-    await screen.findByLabelText("cheap", {}, { timeout: 8000 });
+    await screen.findByLabelText("Role for cheap", {}, { timeout: 8000 });
     fetchMock.mockResolvedValueOnce(
       Response.json({
         menu: ["cheap", "capable"],
